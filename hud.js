@@ -1,0 +1,230 @@
+// ==========================================================================
+// HUD à la LEGO (Traveller's Tales) : médaillon rond avec la vraie tête du
+// personnage rendue en direct, et cœurs de vie (assets/heart_full / heart_empty).
+//
+// Principe : le personnage `fig` est aussi placé sur le calque 1. Une seconde
+// caméra (calque 1 uniquement) le filme de près dans une texture, affichée dans
+// un disque par-dessus le jeu. Le monde, le ciel et le soleil (calque 0) n'y
+// apparaissent donc jamais, et le visage importé / changé avec F s'y voit tout seul.
+// ==========================================================================
+(()=>{
+  // ---- Réglages de cadrage (à ajuster à l'œil) ----
+  const TUNE={
+    headDrop:.14,   // centre de la tête sous le sommet du personnage, en fraction de sa hauteur (plus petit = tête plus basse dans le rond)
+    frameFrac:.40,  // hauteur visible dans le rond, en fraction de la hauteur du personnage (plus petit = zoom)
+    fov:26,         // champ de la caméra du médaillon
+    yaw:0,          // 0 = visage pile de face ; Math.PI si on voyait le dos
+    ring:8,         // épaisseur de l'anneau bleu en px (doit suivre le CSS)
+    ss:1.6          // sur-échantillonnage de la texture (anti-crénelage)
+  };
+
+
+  const portrait=document.getElementById('portrait'),heartsEl=document.getElementById('hearts');
+  if(!portrait||!heartsEl)return;
+
+  // ================= Cœurs =================
+  const heartSVG=c=>'data:image/svg+xml,'+encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M16 29C5 21 2 15 2 10a7 7 0 0 1 14-3 7 7 0 0 1 14 3c0 5-3 11-14 19z" fill="'+c+'" stroke="#000" stroke-width="2.4" stroke-linejoin="round"/></svg>');
+  let srcFull=heartSVG('#e3242b'),srcEmpty=heartSVG('#4d525a'),cur=4,max=4;
+
+  // cherche assets/<nom>.(png|webp|jpg|…) : on ne connaît pas l'extension exacte
+  function probe(name){
+    const ex=['png','webp','jpg','jpeg','svg','gif'];
+    return new Promise(res=>{let i=0;(function next(){
+      if(i>=ex.length)return res(null);
+      const url='assets/'+name+'.'+ex[i++],im=new Image();im.onload=()=>res(url);im.onerror=next;im.src=url;
+    })();});
+  }
+  function drawHearts(popFrom){
+    while(heartsEl.children.length<max){const im=document.createElement('img');im.className='heart';im.alt='';im.draggable=false;heartsEl.appendChild(im);}
+    while(heartsEl.children.length>max)heartsEl.lastChild.remove();
+    [...heartsEl.children].forEach((im,i)=>{
+      im.src=i<cur?srcFull:srcEmpty;
+      if(popFrom!==undefined&&i>=Math.min(cur,popFrom)&&i<Math.max(cur,popFrom)){im.classList.remove('pop');void im.offsetWidth;im.classList.add('pop');}
+    });
+    heartsEl.setAttribute('aria-label','Points de vie : '+cur+' sur '+max);
+  }
+  // API : setHearts(pleins, total?)  — ex. setHearts(3) quand le joueur perd un cœur
+  window.setHearts=(n,m)=>{const old=cur;if(m)max=m;cur=Math.max(0,Math.min(max,n|0));drawHearts(old);};
+  drawHearts();
+  Promise.all([probe('heart_full'),probe('heart_empty')]).then(([f,e])=>{
+    if(f)srcFull=f;if(e)srcEmpty=e;drawHearts();
+  });
+
+  // ================= Médaillon =================
+  const hudScene=new THREE.Scene(),hudCam=new THREE.OrthographicCamera(0,1,1,0,-10,10);
+  // fond : dégradé bleu nuit + étoiles, comme derrière les portraits des jeux
+  const bgCanvas=document.createElement('canvas');bgCanvas.width=bgCanvas.height=256;
+  (()=>{const g=bgCanvas.getContext('2d'),gr=g.createRadialGradient(128,112,10,128,128,150);
+    gr.addColorStop(0,'#33489f');gr.addColorStop(.55,'#1c2a6e');gr.addColorStop(1,'#0a1033');g.fillStyle=gr;g.fillRect(0,0,256,256);
+    let s=7;const rnd=()=>(s=(s*16807)%2147483647)/2147483647;
+    for(let i=0;i<46;i++){const x=rnd()*256,y=rnd()*256,r=.5+rnd()*1.3;g.fillStyle='rgba(255,255,255,'+(.35+rnd()*.5)+')';g.beginPath();g.arc(x,y,r,0,6.283);g.fill();}})();
+  const bgTex=new THREE.CanvasTexture(bgCanvas);bgTex.encoding=THREE.sRGBEncoding;
+  const circ=new THREE.CircleGeometry(1,72);
+  const bg=new THREE.Mesh(circ,new THREE.MeshBasicMaterial({map:bgTex,depthTest:false,depthWrite:false,toneMapped:false}));
+  let rt=null,face=null;
+  hudScene.add(bg);
+
+  // lumières propres au médaillon (calque 1 : n'éclairent pas le monde)
+  const pcam=new THREE.PerspectiveCamera(TUNE.fov,1,.05,60);pcam.layers.set(1);
+  const pHemi=new THREE.HemisphereLight(0xffffff,0x8a9ad0,.85),pKey=new THREE.DirectionalLight(0xfff4e0,1.5);
+  pHemi.layers.set(1);pKey.layers.set(1);scene.add(pHemi,pKey,pKey.target);
+
+  let cx=0,cy=0,R=0,frame=0,cal=null;
+  function layout(){
+    const r=portrait.getBoundingClientRect();if(!r.width)return;
+    cx=r.left+r.width/2;cy=innerHeight-(r.top+r.height/2);R=r.width/2-1;
+    hudCam.right=innerWidth;hudCam.top=innerHeight;hudCam.updateProjectionMatrix();
+    bg.position.set(cx,cy,0);bg.scale.set(R,R,1);
+    const s=Math.max(64,Math.round(r.width*Math.min(devicePixelRatio||1,2)*TUNE.ss));
+    if(!rt||rt.width!==s){
+      if(rt)rt.dispose();
+      rt=new THREE.WebGLRenderTarget(s,s,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat});
+      if(!face){face=new THREE.Mesh(circ,new THREE.MeshBasicMaterial({transparent:true,depthTest:false,depthWrite:false,toneMapped:false}));hudScene.add(face);}
+      face.material.map=rt.texture;face.material.needsUpdate=true;
+    }
+    face.position.set(cx,cy,1);face.scale.set(R,R,1);
+  }
+  addEventListener('resize',layout);
+  window.hudTune=TUNE;   // réglage en direct depuis la console : hudTune.headDrop=.25
+  const hold=new THREE.Color();
+
+  // ---- Pose figée : pendant le rendu du médaillon, le personnage est remis à l'origine,
+  //      de face, droit, bras et jambes au repos. Rien de ce que fait le joueur n'y bouge. ----
+  const limbs=()=>[].concat(typeof legs!=='undefined'?legs:[],typeof arms!=='undefined'?arms:[]);
+  let snap=null,errLogged=false,errCount=0;
+  // une erreur est signalée UNE fois dans la console (F12) ; le médaillon ne disparaît jamais à cause d'elle
+  const fail=(where,e)=>{if(!errLogged){errLogged=true;console.error('[Médaillon] '+where+' :',e);}portrait.title='Médaillon : erreur ('+where+'), voir la console';};
+  function pushPose(){
+    snap={p:fig.position.clone(),r:fig.rotation.clone(),s:fig.scale.clone(),l:[]};
+    try{snap.l=limbs().filter(o=>o&&o.rotation&&typeof o.rotation.clone==='function').map(o=>[o,o.rotation.clone()]);}catch(e){fail('membres',e);}
+    fig.position.set(0,0,0);fig.rotation.set(0,TUNE.yaw,0);fig.scale.set(1,1,1);
+    snap.l.forEach(([o])=>o.rotation.set(0,0,0));
+    fig.updateMatrixWorld(true);
+  }
+  function popPose(){
+    if(!snap)return;
+    try{fig.position.copy(snap.p);fig.rotation.copy(snap.r);fig.scale.copy(snap.s);snap.l.forEach(([o,r])=>o.rotation.copy(r));}
+    finally{snap=null;}
+  }
+
+  // ---- Calibrage : on mesure sur une image de profil le vrai sommet et le vrai bas du personnage ----
+  const crt=new THREE.WebGLRenderTarget(256,256,{minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter,format:THREE.RGBAFormat});
+  const ocam=new THREE.OrthographicCamera(-1,1,1,-1,.1,100);ocam.layers.set(1);
+  const buf=new Uint8Array(256*256*4);
+  function scan(yc,ext){
+    const D=ext*4;
+    ocam.left=-ext;ocam.right=ext;ocam.top=ext;ocam.bottom=-ext;ocam.near=.1;ocam.far=D*2;ocam.updateProjectionMatrix();
+    ocam.position.set(0,yc,D);ocam.lookAt(0,yc,0);
+    renderer.getClearColor(hold);const ca=renderer.getClearAlpha();
+    renderer.setRenderTarget(crt);renderer.setClearColor(0x000000,0);renderer.clear();renderer.render(scene,ocam);
+    renderer.readRenderTargetPixels(crt,0,0,256,256,buf);
+    renderer.setRenderTarget(null);renderer.setClearColor(hold,ca);
+    let lo=-1,hi=-1;
+    for(let r=0;r<256;r++){
+      let any=false;for(let c=0;c<256;c++)if(buf[(r*256+c)*4+3]>24){any=true;break;}
+      if(any){if(lo<0)lo=r;hi=r;}
+    }
+    if(lo<0)return null;
+    const y=r=>yc-ext+r/256*2*ext;         // la rangée 0 est en bas
+    return {bot:y(lo),top:y(hi+1)};
+  }
+  function calibrate(){
+    let b=null;
+    try{b=new THREE.Box3().setFromObject(fig);}catch(e){fail('boîte englobante',e);}
+    const box=b&&isFinite(b.min.y)&&isFinite(b.max.y)&&b.max.y>b.min.y?b:null;
+    let m=null;
+    try{
+      let yc=box?(box.min.y+box.max.y)/2:2,ext=box?Math.max(box.max.y-box.min.y,box.max.x-box.min.x,box.max.z-box.min.z)*.6:4;
+      if(!(ext>.2&&ext<60)){yc=2;ext=4;}
+      m=scan(yc,ext);
+      if(m){yc=(m.top+m.bot)/2;ext=(m.top-m.bot)*.65;m=scan(yc,ext)||m;}   // 2e passe, plus précise
+    }catch(e){fail('calibrage',e);m=null;renderer.setRenderTarget(null);}
+    cal=(m&&m.top-m.bot>.3)?m:(box&&box.max.y-box.min.y>.3&&box.max.y-box.min.y<60?{bot:box.min.y,top:box.max.y}:{bot:0,top:5});
+  }
+
+  let drew=false,lastFace=null,nextShot=0;
+  window.hudRender=function(dt){
+    if(typeof fig==='undefined'||!fig)return;
+    if(frame++%20===0){try{fig.traverse(o=>o.layers.enable(1));layout();}catch(e){fail('initialisation',e);}}   // le personnage apparaît sur le calque 1
+    if(!rt||!R||frame<4)return;
+    const ac=renderer.autoClear;renderer.getClearColor(hold);const ca=renderer.getClearAlpha();
+    // Image figée : le médaillon n'est redessiné que si le personnage est à l'arrêt (donc jamais pendant la marche
+    // ni le saut), au premier affichage, quand le visage change, et toutes les 1,5 s à l'arrêt (visage importé).
+    const now=performance.now(),fi=(typeof faceI!=='undefined')?faceI:0;
+    const still=(typeof vel==='undefined'||Math.hypot(vel.x,vel.z)<.3)&&(typeof pl==='undefined'||Math.abs(pl.vy)<.5);
+    const due=!drew||(still&&(fi!==lastFace||now>=nextShot));
+    if(errCount<60&&due){                             // après 60 échecs d'affilée, on cesse d'essayer
+      try{
+        pushPose();
+        if(!cal)calibrate();
+        const Hh=cal.top-cal.bot,hy=cal.top-TUNE.headDrop*Hh;
+        const vis=(R-TUNE.ring)/R,fh=TUNE.frameFrac*Hh/vis;
+        const d=(fh/2)/Math.tan(THREE.MathUtils.degToRad(TUNE.fov/2));
+        pcam.fov=TUNE.fov;pcam.updateProjectionMatrix();
+        pcam.position.set(0,hy,d);pcam.lookAt(0,hy,0);          // caméra fixe, regard horizontal
+        pKey.position.set(-d*.8,hy+d*.8,d*.6);pKey.target.position.set(0,hy,0);
+        renderer.setRenderTarget(rt);renderer.setClearColor(0x000000,0);renderer.clear();
+        renderer.render(scene,pcam);
+        drew=true;errCount=0;lastFace=fi;nextShot=now+1500;
+      }catch(e){errCount++;fail('rendu',e);}
+      finally{
+        try{popPose();}catch(e){fail('pose',e);}
+        renderer.setRenderTarget(null);renderer.setClearColor(hold,ca);
+      }
+    }
+    try{
+      if(face)face.visible=drew;                      // sans image valide : fond étoilé seul, jamais d'écran noir
+      renderer.autoClear=false;renderer.clearDepth();
+      renderer.render(hudScene,hudCam);
+    }catch(e){fail('affichage',e);}
+    finally{renderer.autoClear=ac;}
+  };
+
+  // ---- Rendu « propre » d'une tête (menu Personnage) : même cadrage que le médaillon, sur le fond étoilé,
+  //      renvoyé sous forme de <canvas> rond. Utilisé par customize.js pour les vignettes de têtes. ----
+  let capRT=null,capSize=0;
+  const toSRGB=new Uint8ClampedArray(256);
+  for(let i=0;i<256;i++){const v=i/255;toSRGB[i]=255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055);}
+  window.hudCapture=function(size){
+    size=size||128;
+    if(typeof fig==='undefined'||!fig||!fig.visible)return null;
+    renderer.getClearColor(hold);const ca=renderer.getClearAlpha();
+    if(!capRT||capSize!==size){
+      if(capRT)capRT.dispose();
+      capRT=new THREE.WebGLRenderTarget(size,size,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat});capSize=size;
+    }
+    let out=null;
+    try{
+      fig.traverse(o=>o.layers.enable(1));
+      pushPose();
+      if(!cal)calibrate();
+      const Hh=cal.top-cal.bot,hy=cal.top-TUNE.headDrop*Hh;
+      const fh=TUNE.frameFrac*Hh/.9,d=(fh/2)/Math.tan(THREE.MathUtils.degToRad(TUNE.fov/2));
+      pcam.fov=TUNE.fov;pcam.updateProjectionMatrix();
+      pcam.position.set(0,hy,d);pcam.lookAt(0,hy,0);
+      pKey.position.set(-d*.8,hy+d*.8,d*.6);pKey.target.position.set(0,hy,0);
+      renderer.setRenderTarget(capRT);renderer.setClearColor(0x000000,0);renderer.clear();
+      renderer.render(scene,pcam);
+      const px=new Uint8Array(size*size*4);renderer.readRenderTargetPixels(capRT,0,0,size,size,px);
+      const tmp=document.createElement('canvas');tmp.width=tmp.height=size;
+      const tg=tmp.getContext('2d'),img=tg.createImageData(size,size);
+      for(let y=0;y<size;y++){                       // la texture est à l'envers (rangée 0 en bas) ; on passe aussi de linéaire à sRGB
+        const s=(size-1-y)*size*4,t=y*size*4;
+        for(let x=0;x<size*4;x+=4){img.data[t+x]=toSRGB[px[s+x]];img.data[t+x+1]=toSRGB[px[s+x+1]];img.data[t+x+2]=toSRGB[px[s+x+2]];img.data[t+x+3]=px[s+x+3];}
+      }
+      tg.putImageData(img,0,0);
+      const cv=document.createElement('canvas');cv.width=cv.height=size;
+      const g=cv.getContext('2d');g.beginPath();g.arc(size/2,size/2,size/2,0,6.283);g.clip();
+      g.drawImage(bgCanvas,0,0,size,size);g.drawImage(tmp,0,0);
+      out=cv;
+    }catch(e){fail('capture',e);}
+    finally{
+      try{popPose();}catch(e){fail('pose',e);}
+      renderer.setRenderTarget(null);renderer.setClearColor(hold,ca);
+    }
+    return out;
+  };
+  window.hudInvalidate=()=>{nextShot=0;};   // force le médaillon du HUD à se redessiner (ex. après un changement de peau)
+  layout();
+})();

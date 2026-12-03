@@ -1,0 +1,158 @@
+/* ==========================================================================
+   Brick World : interface inspirée des menus LEGO de Traveller's Tales
+   - texte blanc / doré, contour noir épais, centré, sans cadre inutile
+   - boutons en forme de briques avec tenons
+   - police : voir --ui (remplaçable par la vraie police si vous la possédez)
+   ========================================================================== */
+
+/* Si vous avez un fichier de police LEGO, déposez-le dans /fonts et décommentez :
+@font-face{font-family:"LegoUI";src:url("fonts/LegoUI.woff2") format("woff2"),url("fonts/LegoUI.ttf") format("truetype");font-display:swap}
+*/
+
+:root{
+  --ui:"LegoUI","Bree Serif","Patua One",Rockwell,"Roboto Slab",Georgia,serif;
+  --logo-font:"Lilita One","Bree Serif",Impact,sans-serif;
+  --gold:#f5c928;--gold-deep:#b8890a;--red:#d3181e;--red-deep:#7d0d11;--ink:#0b0b0d;
+  --panel:rgba(6,8,12,.78);--fg:#fff;--accent:var(--gold);
+  /* contour noir épais, imitation du rendu des menus du jeu */
+  --outline:-1.5px -1.5px 0 #000,1.5px -1.5px 0 #000,-1.5px 1.5px 0 #000,1.5px 1.5px 0 #000,0 -2px 0 #000,0 2px 0 #000,-2px 0 0 #000,2px 0 0 #000,0 4px 5px rgba(0,0,0,.55);
+  box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--panel:rgba(3,5,8,.86)}}
+:root[data-theme="dark"]{--panel:rgba(3,5,8,.86)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+html,body{height:100%;margin:0;overflow:hidden;background:#9fd3ff;font-family:var(--ui);font-weight:400;letter-spacing:.02em;color:var(--fg);text-shadow:var(--outline)}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#vig{display:none;position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,transparent 62%,rgba(20,45,90,.2))}
+
+/* ---------- Panneau d'aide ---------- */
+.p{position:fixed;background:var(--panel);border:2px solid rgba(255,255,255,.9);border-radius:12px;padding:12px 15px;font-size:14px;line-height:1.55;box-shadow:0 0 0 2px #000,0 12px 30px rgba(0,0,0,.3)}
+#help{left:12px;top:calc(12px + env(safe-area-inset-top,0px));max-width:340px}
+#help b{color:var(--gold);font-weight:400}
+#help small{color:rgba(255,255,255,.7)}
+#help summary{cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:14px}
+#help summary::-webkit-details-marker{display:none}
+#help summary:after{content:'＋';color:var(--gold);font-size:20px;line-height:1}
+#help[open] summary:after{content:'−'}
+.help-content{margin-top:10px}
+
+/* Logo : carré rouge, lettres blanches cerclées de jaune puis de noir */
+.logo{display:inline-block;background:var(--red);padding:5px 13px 4px;border-radius:3px;box-shadow:0 0 0 2px #fff,0 0 0 4px #000}
+.logo i{display:inline-block;font-style:normal;transform:skewX(-9deg);font-family:var(--logo-font);font-size:22px;line-height:1;letter-spacing:.01em;color:#fff;
+  text-shadow:
+    2px 0 0 var(--gold),-2px 0 0 var(--gold),0 2px 0 var(--gold),0 -2px 0 var(--gold),1.5px 1.5px 0 var(--gold),-1.5px 1.5px 0 var(--gold),1.5px -1.5px 0 var(--gold),-1.5px -1.5px 0 var(--gold),
+    3.5px 0 0 #000,-3.5px 0 0 #000,0 3.5px 0 #000,0 -3.5px 0 #000,2.6px 2.6px 0 #000,-2.6px 2.6px 0 #000,2.6px -2.6px 0 #000,-2.6px -2.6px 0 #000,0 5px 0 #000}
+
+/* ---------- Barre d'outils ---------- */
+#bar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom,0px));display:flex;gap:8px;align-items:center;max-width:calc(100vw - 24px);padding:10px 10px 8px;border:2px solid rgba(255,255,255,.9);border-radius:14px;background:var(--panel);box-shadow:0 0 0 2px #000,0 12px 30px rgba(0,0,0,.35);z-index:5}
+button{font:inherit;font-size:15px;letter-spacing:.02em;color:var(--fg);text-shadow:var(--outline);background:rgba(255,255,255,.08);border:2px solid transparent;border-radius:9px;padding:7px 12px;cursor:pointer;white-space:nowrap;transition:color .12s,background .12s,transform .08s}
+button:hover{background:rgba(255,255,255,.16);color:var(--gold)}
+button:active{transform:translateY(1px)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+button.on{color:var(--gold)}
+
+/* Bouton principal : une brique avec ses deux tenons */
+#modeBtn{position:relative;background:var(--gold);color:var(--ink);text-shadow:0 1px 0 rgba(255,255,255,.45);border:2px solid #000;border-bottom-width:5px;border-bottom-color:var(--gold-deep);border-radius:6px;padding:7px 16px 5px;margin-top:3px}
+#modeBtn::before,#modeBtn::after{content:"";position:absolute;top:-7px;width:13px;height:6px;border:2px solid #000;border-bottom:0;border-radius:4px 4px 0 0;background:inherit;box-sizing:border-box}
+#modeBtn::before{left:14%}#modeBtn::after{right:14%}
+#modeBtn:hover{background:#ffd940;color:var(--ink)}
+#modeBtn.on{background:var(--red);color:#fff;text-shadow:var(--outline);border-bottom-color:var(--red-deep)}
+#modeBtn.on:hover{background:#e32a30;color:#fff}
+.toolbar-separator{width:2px;height:28px;background:rgba(255,255,255,.22);margin:0 2px;border-radius:2px}
+.icon-button{width:42px;height:42px;padding:0;font-size:18px;text-shadow:none}
+#settingsBtn[aria-expanded="true"],#charBtn[aria-expanded="true"]{background:rgba(245,201,40,.2);border-color:var(--gold)}
+#colorBtn{display:flex;align-items:center;gap:8px}
+#colorChip{position:relative;width:18px;height:18px;border:2px solid #000;border-radius:50%;box-shadow:0 0 0 1.5px #fff;
+  background-image:radial-gradient(circle at 35% 30%,rgba(255,255,255,.6),transparent 48%)}
+
+/* ---------- Menu Options (style menu pause) ---------- */
+#settingsPanel,#charPanel{position:absolute;right:0;bottom:calc(100% + 14px);width:min(360px,calc(100vw - 24px));max-height:min(65vh,500px);overflow:auto;padding:16px 20px 20px;border:2px solid rgba(255,255,255,.9);border-radius:14px;background:rgba(3,5,8,.9);box-shadow:0 0 0 2px #000,0 16px 40px rgba(0,0,0,.45);text-align:center}
+#settingsPanel[hidden],#charPanel[hidden],#netPanel[hidden]{display:none}
+#netPanel{position:absolute;right:0;bottom:calc(100% + 14px);width:min(360px,calc(100vw - 24px));max-height:min(65vh,500px);overflow:auto;padding:16px 20px 20px;border:2px solid rgba(255,255,255,.9);border-radius:14px;background:rgba(3,5,8,.9);box-shadow:0 0 0 2px #000,0 16px 40px rgba(0,0,0,.45);text-align:left}
+.network-button{display:flex;align-items:center;gap:6px}
+.network-status{max-width:210px;overflow:hidden;text-overflow:ellipsis;border-color:rgba(245,201,40,.75);color:var(--gold)}
+.net-field{display:flex;flex-direction:column;gap:5px;margin:12px 0;text-align:left}
+.net-field span{color:var(--gold);font-size:14px}
+.net-field input{width:100%;box-sizing:border-box;padding:9px 10px;border:2px solid rgba(255,255,255,.35);border-radius:7px;background:rgba(255,255,255,.1);color:var(--fg);font:inherit;text-shadow:none}
+.net-field input::placeholder{color:rgba(255,255,255,.55)}
+.net-go{width:100%;margin-top:5px;background:var(--gold);color:var(--ink);text-shadow:0 1px 0 rgba(255,255,255,.45);border:2px solid #000;border-bottom-width:5px;border-bottom-color:var(--gold-deep);border-radius:6px}
+.net-go:hover{background:#ffd940;color:var(--ink)}
+.net-tag{position:fixed;left:0;top:0;z-index:4;padding:3px 8px;border:1px solid rgba(255,255,255,.5);border-radius:6px;background:rgba(0,0,0,.72);font-size:14px;white-space:nowrap;pointer-events:none}
+#netToast{position:fixed;left:50%;bottom:calc(88px + env(safe-area-inset-bottom,0px));z-index:8;max-width:min(520px,calc(100vw - 32px));transform:translateX(-50%);padding:10px 16px;border:2px solid rgba(255,255,255,.9);border-radius:10px;background:rgba(3,5,8,.9);box-shadow:0 0 0 2px #000,0 8px 20px rgba(0,0,0,.35);text-align:center}
+#netToast[hidden]{display:none}
+.panel-title{margin:0 0 10px;font-family:var(--logo-font);font-weight:400;font-size:26px;line-height:1.1;color:var(--gold);font-style:normal;transform:skewX(-6deg)}
+.setting-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 4px;border-bottom:2px dotted rgba(255,255,255,.22);font-size:16px;cursor:pointer}
+.setting-row:hover span{color:var(--gold)}
+/* case à cocher remplacée par « Oui / Non » comme dans les options des jeux */
+.setting-row input{appearance:none;-webkit-appearance:none;margin:0;width:auto;height:auto;cursor:pointer;background:none;border:0;font:inherit;text-shadow:var(--outline)}
+.setting-row input::after{content:"Non";color:#fff}
+.setting-row input:checked::after{content:"Oui";color:var(--gold)}
+.setting-row input:disabled{opacity:.4;cursor:not-allowed}
+.option-group{margin-top:16px}
+.group-label{display:block;margin-bottom:8px;color:var(--gold);font-size:17px;letter-spacing:.04em}
+#typeOptions{display:flex;flex-direction:column;gap:0;align-items:center}
+#typeOptions button{background:none;border:0;font-size:17px;padding:5px 12px;text-align:center}
+#typeOptions button.on::before{content:"";display:inline-block;width:9px;height:9px;margin-right:9px;border:2px solid #000;border-radius:50%;background:var(--gold);vertical-align:1px}
+#colorOptions{display:grid;grid-template-columns:repeat(8,1fr);gap:8px;justify-items:center}
+.swatch{width:28px;height:28px;padding:0;border-radius:50%;border:2px solid #000;box-shadow:0 0 0 1.5px rgba(255,255,255,.55);
+  background-image:radial-gradient(circle at 35% 30%,rgba(255,255,255,.55),transparent 48%)}
+.swatch:hover{background-image:radial-gradient(circle at 35% 30%,rgba(255,255,255,.55),transparent 48%)}
+.swatch.on{box-shadow:0 0 0 2px #fff,0 0 0 5px var(--gold)}
+#colorOptions.palette,#skinOptions.palette{display:block}
+.pal-grid{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:repeat(var(--rows),22px);gap:4px}
+.pal-brick{position:relative;min-width:0;padding:0;border:2px solid #000;border-bottom-width:4px;border-bottom-color:color-mix(in srgb,var(--c) 55%,#000);border-radius:4px;background:var(--c);box-shadow:inset 0 3px 0 rgba(255,255,255,.28)}
+.pal-brick::before{content:"";position:absolute;left:50%;top:2px;width:8px;height:7px;transform:translateX(-50%);border:1px solid rgba(0,0,0,.45);border-radius:50%;background:radial-gradient(circle at 35% 30%,rgba(255,255,255,.65),rgba(0,0,0,.12))}
+.pal-brick:hover{background:var(--c);filter:brightness(1.12)}
+.pal-brick.on{box-shadow:0 0 0 2px #fff,0 0 0 5px var(--gold),inset 0 3px 0 rgba(255,255,255,.28)}
+.pal-name{min-height:1.2em;margin-top:8px;color:var(--fg);font-size:14px}
+#skinOptions .pal-grid{gap:0;padding:5px;border:2px solid #090909;border-radius:8px;background:#282828;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)}
+#skinOptions .pal-brick{border:1px solid rgba(0,0,0,.5);border-radius:0;box-shadow:none}
+#skinOptions .pal-brick::before{top:50%;width:9px;height:9px;transform:translate(-50%,-50%)}
+#skinOptions .pal-brick.on{box-shadow:0 0 0 2px #fff,0 0 0 5px var(--gold)}
+
+/* ---------- Menu Personnage : briques de peau + têtes ---------- */
+#charPanel{width:min(400px,calc(100vw - 24px))}
+#charPanel .option-group:first-of-type{margin-top:4px}
+#headOptions{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#hairOptions{display:flex;justify-content:center;gap:8px;flex-wrap:wrap}
+.hair-option{padding:7px 12px;border:2px solid rgba(255,255,255,.35);border-radius:8px;background:#282828;color:var(--fg)}
+.hair-option:hover{background:#383838}
+.hair-option.on{border-color:var(--gold);color:var(--gold);background:rgba(245,201,40,.14)}
+.head-card{display:flex;flex-direction:column;align-items:center;gap:5px;padding:7px 4px 6px;background:none;border:2px solid transparent;border-radius:12px;font-size:13px;line-height:1.15;white-space:normal}
+.head-card canvas{width:76px;height:76px;border-radius:50%;border:3px solid #1b72f2;box-shadow:0 0 0 2px #06245f,0 3px 6px rgba(0,0,0,.45);background:#1c2a6e}
+.head-card:hover{background:rgba(255,255,255,.12)}
+.head-card.on{border-color:var(--gold);background:rgba(245,201,40,.14);color:var(--gold)}
+#skinNote{margin:12px 0 0;font-size:12px;color:rgba(255,255,255,.7)}
+
+/* ---------- HUD : médaillon du personnage + cœurs ---------- */
+#hud{position:fixed;right:calc(14px + env(safe-area-inset-right,0px));top:calc(14px + env(safe-area-inset-top,0px));display:flex;align-items:flex-start;gap:6px;pointer-events:none;z-index:4}
+#hudLeft{display:flex;flex-direction:column;align-items:flex-end;gap:5px;margin-top:2px}
+#hearts{display:flex;gap:3px}
+/* compteur d'argent : tenon rond (couleur = dernière pièce ramassée) + montant */
+#studs{display:flex;align-items:center;gap:8px;font-family:var(--logo-font);font-size:26px;line-height:1;letter-spacing:.02em;font-variant-numeric:tabular-nums}
+#studIcon{--stud:#cfd4da;position:relative;width:26px;height:26px;border-radius:50%;border:2px solid #000;box-sizing:border-box;
+  background:radial-gradient(circle at 35% 30%,rgba(255,255,255,.85),transparent 42%),var(--stud);box-shadow:inset 0 -3px 0 rgba(0,0,0,.28),0 2px 3px rgba(0,0,0,.55);text-shadow:none}
+#studIcon::after{content:"";position:absolute;inset:5px;border-radius:50%;border:1.5px solid rgba(0,0,0,.28)}
+#studIcon.pop{animation:stud-pop .3s ease-out}
+@keyframes stud-pop{40%{transform:scale(1.35) rotate(-12deg)}}
+.heart{width:32px;height:32px;object-fit:contain;filter:drop-shadow(0 2px 2px rgba(0,0,0,.55));user-select:none}
+.heart.pop{animation:heart-pop .36s ease-out}
+@keyframes heart-pop{40%{transform:scale(1.4)}}
+/* le disque est dessiné par le jeu (WebGL) dessous ; ici : l'anneau bleu par-dessus */
+#portrait{position:relative;width:104px;height:104px;flex:none}
+#portrait::after{content:"";position:absolute;inset:0;box-sizing:border-box;border-radius:50%;border:8px solid #1b72f2;
+  box-shadow:0 0 0 2px #06245f,0 4px 8px rgba(0,0,0,.45),inset 0 0 0 1.5px rgba(150,200,255,.55),inset 0 0 12px rgba(0,0,50,.75)}
+
+@media(max-width:600px){
+  #portrait{width:76px;height:76px}
+  #portrait::after{border-width:6px}
+  .heart{width:24px;height:24px}
+  #studs{font-size:20px}
+  #studIcon{width:20px;height:20px}
+  #help{max-width:calc(100vw - 190px);font-size:12px;line-height:1.45}
+  #bar{left:12px;right:12px;transform:none;justify-content:flex-start;overflow-x:auto;scrollbar-width:none}
+  #bar::-webkit-scrollbar{display:none}
+  .toolbar-separator{flex:none}
+  #settingsPanel,#charPanel,#netPanel{position:fixed;left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom,0px));width:auto;max-height:55vh}
+  .network-button,.network-status{flex:none}
+}
+@media (prefers-reduced-motion:reduce){button{transition:none}.heart.pop,#studIcon.pop{animation:none}}
