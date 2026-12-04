@@ -156,7 +156,9 @@ const hairAssets=HAIR_MODELS.map(hair=>[
   {format:'dat',url:'assets/hairs/'+hair.file,file:hair.file,library:hair.library||'official'}
 ]);
 let selectedHairStyle='none',ldrawMaterialsPromise,lastLDrawRequest=0,ldrawActiveRequests=0,ldrawQueueTimer=null;
-const LDRAW_LIBRARY='https://library.ldraw.org/library/',ldrawTextCache=new Map();
+// Bibliothèque LDraw COPIÉE dans assets/ldraw/ (node tools/mirror-ldraw.mjs) : library.ldraw.org bloque les requêtes d'un autre site (CORS).
+// Pour revenir au site officiel (ex. en local), mettre 'https://library.ldraw.org/library/'.
+const LDRAW_LIBRARY='assets/ldraw/',LDRAW_LOCAL=!/^https?:/.test(LDRAW_LIBRARY),ldrawTextCache=new Map();
 const ldrawRequestQueue=[];
 let ldrawPersistentCachePromise;
 
@@ -177,8 +179,8 @@ function ldrawInstances(text){
   });
 }
 function processLDrawRequestQueue(){
-  if(ldrawActiveRequests>=1||!ldrawRequestQueue.length)return;
-  const delay=Math.max(0,180-(Date.now()-lastLDrawRequest));
+  if(ldrawActiveRequests>=(LDRAW_LOCAL?8:1)||!ldrawRequestQueue.length)return;   // fichiers locaux : pas de limite de débit à respecter
+  const delay=LDRAW_LOCAL?0:Math.max(0,180-(Date.now()-lastLDrawRequest));
   if(delay){
     if(!ldrawQueueTimer)ldrawQueueTimer=setTimeout(()=>{
       ldrawQueueTimer=null;processLDrawRequestQueue();
@@ -202,7 +204,7 @@ function requestLDrawText(path){
 }
 async function loadCachedLDrawResponse(path){
   let cache=null;
-  if(typeof caches!=='undefined'){
+  if(typeof caches!=='undefined'&&!LDRAW_LOCAL){   // inutile en local, et évite de servir d'anciens fichiers après une mise à jour
     if(!ldrawPersistentCachePromise){
       ldrawPersistentCachePromise=caches.open('brick-world-ldraw-v1').catch(error=>{
         console.warn('Cache LDraw indisponible :',error);

@@ -1,0 +1,17 @@
+{
+  "name": "Brick World",
+  "short_name": "Brick World",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#1b72f2",
+  "theme_color": "#1b72f2",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
