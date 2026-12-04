@@ -185,7 +185,7 @@
   let capRT=null,capSize=0;
   const toSRGB=new Uint8ClampedArray(256);
   for(let i=0;i<256;i++){const v=i/255;toSRGB[i]=255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055);}
-  window.hudCapture=async function(size,headIndex,hairStyle){
+  window.hudCapture=async function(size,headIndex,hairStyle,options={}){
     size=size||128;
     if(typeof fig==='undefined'||!fig||!fig.visible)return null;
     let requestedHead=null;
@@ -195,10 +195,38 @@
       if(!requestedHead)return null;
     }
     const hairRequested=typeof hairStyle==='string';
+    const helmetRequested=typeof options.helmetFile==='string';
+    const helmetFile=helmetRequested?options.helmetFile:
+      (hairRequested?'none':selectedHelmetFile);
+    if(helmetRequested&&helmetFile!=='none'){
+      if(!helmetGroups.has(helmetFile))throw new RangeError('Modèle de casque invalide : '+helmetFile);
+      if(!await window.loadCharacterHelmet(helmetFile))return null;
+    }
+    const neckRequested=typeof options.neckFile==='string';
+    const neckFile=neckRequested?options.neckFile:'none';
+    const requestedNeck=neckRequested&&neckFile!=='none'?await window.loadCharacterNeck(neckFile):null;
+    if(neckRequested&&neckFile!=='none'&&!requestedNeck)return null;
+    const torsoRequested=typeof options.torsoFile==='string';
+    const legsRequested=typeof options.legsFile==='string';
+    const fullCharacter=options.fullCharacter===true;
+    let requestedLegGroup=null;
+    if(legsRequested){
+      requestedLegGroup=await window.loadCharacterLegModel(options.legsFile);
+      if(!requestedLegGroup)return null;
+    }
+    let requestedTorsoIndex=-1;
+    if(torsoRequested){
+      requestedTorsoIndex=TORSO_MODELS.findIndex(torso=>torso.file===options.torsoFile);
+      if(requestedTorsoIndex<0)throw new RangeError('Modèle de torse invalide : '+options.torsoFile);
+      if(!await window.loadCharacterTorso(options.torsoFile))return null;
+    }
+    const previewHairStyle=hairRequested?hairStyle:selectedHairStyle;
+    const showPreviewHair=hairRequested||
+      (helmetRequested&&helmetFile==='none'&&previewHairStyle!=='none');
     const previewHead=HEAD_MODELS[Number.isInteger(headIndex)?headIndex:faceI];
-    const hideSeparateHair=Number.isInteger(headIndex)||!!(previewHead&&previewHead.customHead);
-    if(hairRequested&&hairStyle!=='none'&&!hideSeparateHair){
-      const hairGroup=await window.loadCharacterHair(hairStyle);
+    const hideSeparateHair=Number.isInteger(headIndex)||!!(previewHead&&previewHead.customHead)||helmetFile!=='none';
+    if(showPreviewHair&&previewHairStyle!=='none'&&!hideSeparateHair){
+      const hairGroup=await window.loadCharacterHair(previewHairStyle);
       if(!hairGroup)return null;
     }
     renderer.getClearColor(hold);const ca=renderer.getClearAlpha();
@@ -207,7 +235,13 @@
       capRT=new THREE.WebGLRenderTarget(size,size,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat});capSize=size;
     }
     let out=null;
-    const headVisibility=[],hairVisibility=[];
+    const headVisibility=[],hairVisibility=[],helmetVisibility=[],neckVisibility=[],torsoVisibility=[],figureVisibility=[];
+    const previousNeckParent=requestedNeck&&requestedNeck.parent;
+    const previewHeadModel=requestedHead||headModels.get(faceI<HEAD_MODELS.length?faceI:initialHeadIndex)||null;
+    const saveTransform=object=>object?{position:object.position.clone(),quaternion:object.quaternion.clone(),scale:object.scale.clone()}:null;
+    const restoreTransform=(object,saved)=>{if(object&&saved){object.position.copy(saved.position);object.quaternion.copy(saved.quaternion);object.scale.copy(saved.scale);object.updateMatrix();object.updateMatrixWorld(true);}};
+    const previousNeckTransform=saveTransform(requestedNeck);
+    const previousHeadTransform=saveTransform(previewHeadModel);
     const textureFaceVisible=face.visible,backFaceVisible=backFace.visible;
     const previousCalibration=cal;
     try{
@@ -219,22 +253,81 @@
         });
         face.visible=false;backFace.visible=false;
       }
-      if(hairRequested||hideSeparateHair){
+      if(Number.isInteger(headIndex)||hairRequested||helmetRequested){
         hairGroups.forEach((group,name)=>{
           hairVisibility.push([group,group.visible]);
-          if(!hideSeparateHair&&name===hairStyle){try{snapLDrawHairToHead(group);}catch(e){}}
-          group.visible=!hideSeparateHair&&hairRequested&&name===hairStyle&&!!group.userData.loaded;
+          if(!hideSeparateHair&&showPreviewHair&&name===previewHairStyle){try{snapLDrawHairToHead(group);}catch(e){}}
+          group.visible=!hideSeparateHair&&showPreviewHair&&name===previewHairStyle&&!!group.userData.loaded;
+        });
+        helmetGroups.forEach((group,file)=>{
+          helmetVisibility.push([group,group.visible]);
+          if(file===helmetFile&&helmetFile!=='none')try{snapLDrawHairToHead(group);}catch(e){}
+          group.visible=!Number.isInteger(headIndex)&&!hairRequested&&helmetFile!=='none'&&
+            file===helmetFile&&!!group.userData.loaded;
         });
       }
+      if(legsRequested){
+        if(fullCharacter){
+          legModels.forEach(model=>{
+            figureVisibility.push([model,model.visible]);
+            model.visible=model===requestedLegGroup;
+          });
+        }else{
+          fig.children.forEach(child=>{
+            figureVisibility.push([child,child.visible]);
+            child.visible=child===requestedLegGroup;
+          });
+        }
+        requestedLegGroup.visible=true;
+      }
+      if(torsoRequested){
+        bodyModels.forEach((rig,index)=>{
+          torsoVisibility.push([rig.group,rig.group.visible]);
+          rig.group.visible=index===requestedTorsoIndex;
+        });
+      }
+      if(neckRequested){
+        neckModels.forEach(model=>{
+          neckVisibility.push([model,model.visible]);
+          model.visible=model===requestedNeck;
+        });
+        if(requestedNeck){
+          if(requestedNeck.parent)requestedNeck.parent.remove(requestedNeck);
+          upperBody.add(requestedNeck);
+          requestedNeck.visible=true;
+        }
+        if(window.connectCharacterNeckPreview){
+          window.connectCharacterNeckPreview(requestedNeck,previewHeadModel);
+        }
+      }
       pushPose();
-      if(requestedHead){cal=null;calibrate();}
+      if(requestedHead||torsoRequested||legsRequested||helmetRequested||hairRequested||neckRequested){cal=null;calibrate();}
       else if(!cal)calibrate();
       const Hh=cal.top-cal.bot,hy=cal.top-TUNE.headDrop*Hh;
       const R=portrait.getBoundingClientRect().width/2;
-      const fh=TUNE.frameFrac*Hh/((R-TUNE.ring)/R),d=(fh/2)/Math.tan(THREE.MathUtils.degToRad(TUNE.fov/2));
+      let targetY=hy,frameHeight=TUNE.frameFrac*Hh;
+      if(legsRequested&&!fullCharacter){
+        const box=new THREE.Box3().setFromObject(requestedLegGroup);
+        if(!box.isEmpty()){
+          const size=box.getSize(new THREE.Vector3()),center=box.getCenter(new THREE.Vector3());
+          targetY=center.y;
+          frameHeight=Math.max(size.x,size.y,size.z)*1.45;
+        }
+      }else if(torsoRequested){
+        const rig=bodyModels.get(requestedTorsoIndex),box=rig&&new THREE.Box3().setFromObject(rig.group);
+        const head=requestedHead||headModels.get(faceI<HEAD_MODELS.length?faceI:initialHeadIndex);
+        if(box&&!box.isEmpty()){
+          if(head)box.expandByObject(head);
+          if(fullCharacter&&requestedLegGroup)box.expandByObject(requestedLegGroup);
+          const size=box.getSize(new THREE.Vector3()),center=box.getCenter(new THREE.Vector3());
+          targetY=center.y;
+          frameHeight=Math.max(size.x,size.y,size.z)*1.2;
+        }
+      }
+      const fh=frameHeight/((R-TUNE.ring)/R),d=(fh/2)/Math.tan(THREE.MathUtils.degToRad(TUNE.fov/2));
       pcam.fov=TUNE.fov;pcam.updateProjectionMatrix();
-      pcam.position.set(0,hy,d);pcam.lookAt(0,hy,0);
-      pKey.position.set(-d*.8,hy+d*.8,d*.6);pKey.target.position.set(0,hy,0);
+      pcam.position.set(0,targetY,d);pcam.lookAt(0,targetY,0);
+      pKey.position.set(-d*.8,targetY+d*.8,d*.6);pKey.target.position.set(0,targetY,0);
       renderer.setRenderTarget(capRT);renderer.setClearColor(0x000000,0);renderer.clear();
       renderer.render(scene,pcam);
       const px=new Uint8Array(size*size*4);renderer.readRenderTargetPixels(capRT,0,0,size,size,px);
@@ -254,8 +347,15 @@
       try{popPose();}catch(e){fail('pose',e);}
       headVisibility.forEach(([model,visible])=>{model.visible=visible;});
       hairVisibility.forEach(([group,visible])=>{group.visible=visible;});
+      helmetVisibility.forEach(([group,visible])=>{group.visible=visible;});
+      neckVisibility.forEach(([model,visible])=>{model.visible=visible;});
+      if(requestedNeck&&requestedNeck.parent!==previousNeckParent){if(requestedNeck.parent)requestedNeck.parent.remove(requestedNeck);if(previousNeckParent)previousNeckParent.add(requestedNeck);}
+      restoreTransform(requestedNeck,previousNeckTransform);
+      restoreTransform(previewHeadModel,previousHeadTransform);
+      torsoVisibility.forEach(([group,visible])=>{group.visible=visible;});
+      figureVisibility.forEach(([group,visible])=>{group.visible=visible;});
       face.visible=textureFaceVisible;backFace.visible=backFaceVisible;
-      if(requestedHead)cal=previousCalibration;
+      if(requestedHead||torsoRequested||legsRequested||helmetRequested||hairRequested||neckRequested)cal=previousCalibration;
       renderer.setRenderTarget(null);renderer.setClearColor(hold,ca);
     }
     return out;

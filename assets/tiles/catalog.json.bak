@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "parts": [
+    {
+      "id": "14769",
+      "name": "Tile 2 x 2 Round with Round Underside Stud",
+      "category": "Tuiles",
+      "file": "14769.dat",
+      "library": "official",
+      "connectors": [
+        {
+          "type": "socket",
+          "position": [
+            -10,
+            "max",
+            -10
+          ],
+          "axis": [
+            0,
+            1,
+            0
+          ],
+          "depth": 4
+        },
+        {
+          "type": "socket",
+          "position": [
+            -10,
+            "max",
+            10
+          ],
+          "axis": [
+            0,
+            1,
+            0
+          ],
+          "depth": 4
+        },
+        {
+          "type": "socket",
+          "position": [
+            10,
+            "max",
+            -10
+          ],
+          "axis": [
+            0,
+            1,
+            0
+          ],
+          "depth": 4
+        },
+        {
+          "type": "socket",
+          "position": [
+            10,
+            "max",
+            10
+          ],
+          "axis": [
+            0,
+            1,
+            0
+          ],
+          "depth": 4
+        }
+      ]
+    },
+    {
+      "id": "15570",
+      "name": "Plate 1 x 1 Round",
+      "category": "Plaques",
+      "file": "15570.dat",
+      "library": "official"
+    },
+    {
+      "id": "2456",
+      "name": "Brick 2 x 6",
+      "category": "Briques",
+      "file": "2456.dat",
+      "library": "official"
+    },
+    {
+      "id": "3001",
+      "name": "Brick 2 x 4",
+      "category": "Briques",
+      "file": "3001.dat",
+      "library": "official"
+    },
+    {
+      "id": "3002",
+      "name": "Brick 2 x 3",
+      "category": "Briques",
+      "file": "3002.dat",
+      "library": "official"
+    },
+    {
+      "id": "3003",
+      "name": "Brick 2 x 2",
+      "category": "Briques",
+      "file": "3003.dat",
+      "library": "official"
+    },
+    {
+      "id": "3005",
+      "name": "Brick 1 x 1",
+      "category": "Briques",
+      "file": "3005.dat",
+      "library": "official"
+    },
+    {
+      "id": "3020",
+      "name": "Plate 2 x 4",
+      "category": "Plaques",
+      "file": "3020.dat",
+      "library": "official"
+    },
+    {
+      "id": "3024",
+      "name": "Plate 1 x 1",
+      "category": "Plaques",
+      "file": "3024.dat",
+      "library": "official"
+    },
+    {
+      "id": "3068b",
+      "name": "Tile 2 x 2 with Groove",
+      "category": "Tuiles",
+      "file": "3068b.dat",
+      "library": "official"
+    },
+    {
+      "id": "3070b",
+      "name": "Tile 1 x 1 with Groove",
+      "category": "Tuiles",
+      "file": "3070b.dat",
+      "library": "official"
+    },
+    {
+      "id": "60474",
+      "name": "Plate 4 x 4 Round with Hole and Snapstud",
+      "category": "Pièces spéciales",
+      "file": "60474.dat",
+      "library": "official"
+    },
+    {
+      "id": "99207",
+      "name": "Bracket 1 x 2 - 2 x 2 Up",
+      "category": "Supports et équerres",
+      "file": "99207.dat",
+      "library": "official"
+    }
+  ]
+}

@@ -1,56 +1,82 @@
-TYPES.forEach((t,i)=>{
-  const b=document.createElement('button');b.type='button';b.textContent=t[0];b.onclick=()=>{type=i;ui();};
-  typeOptions.appendChild(b);typeButtons.push(b);
-});
 const colorPalette=makePalette(colorOptions,()=>color,i=>{color=i;ui();});   // palette globale (palette.js)
-modeBtn.onclick=()=>{build=!build;ui();};
-function closeSidePanels(){   // un seul menu ouvert à la fois (Personnage / Multijoueur)
+function closeTransientPanels(){
+  buildPanel.hidden=true;
+  settingsPanel.hidden=true;settingsBtn.setAttribute('aria-expanded','false');
   const cp=document.getElementById('charPanel'),cb=document.getElementById('charBtn'),np=document.getElementById('netPanel'),jb=document.getElementById('joinBtn');
   if(cp)cp.hidden=true;if(cb)cb.setAttribute('aria-expanded','false');
   if(np&&!np.hidden){np.hidden=true;if(jb)jb.setAttribute('aria-expanded','false');}
 }
-function openSettings(target){
-  closeSidePanels();settingsPanel.hidden=false;settingsBtn.setAttribute('aria-expanded','true');target.scrollIntoView({block:'nearest'});
+function setBuildMode(enabled){
+  if(build===enabled)return;
+  build=enabled;
+  closeTransientPanels();
+  ui();
 }
-pieceBtn.onclick=()=>openSettings(typeOptions);
-colorBtn.onclick=()=>openSettings(colorOptions);
+modeBtn.onclick=()=>setBuildMode(!build);
+function openBuildOptions(target){
+  closeTransientPanels();
+  buildPanel.hidden=false;
+  target.scrollIntoView({block:'nearest'});
+}
+pieceBtn.onclick=()=>openBuildOptions(typeOptions);
+colorBtn.onclick=()=>openBuildOptions(colorOptions);
 // après un clic souris, le bouton garde le focus : Espace (saut) le réactiverait et les touches de déplacement seraient ignorées
 bar.addEventListener('click',e=>{const b=e.target.closest('button');if(b&&e.detail>0)b.blur();});
-faceBtn.onclick=nextFace;
-document.getElementById('importBtn').onclick=()=>fileInput.click();
-document.getElementById('newWorldBtn').onclick=()=>newWorld();
+document.getElementById('newWorldBtn').onclick=()=>{
+  settingsPanel.hidden=true;settingsBtn.setAttribute('aria-expanded','false');newWorld();
+};
 settingsBtn.onclick=()=>{
-  if(settingsPanel.hidden)closeSidePanels();
-  settingsPanel.hidden=!settingsPanel.hidden;
+  const open=settingsPanel.hidden;
+  if(open)closeTransientPanels();
+  settingsPanel.hidden=!open;
   settingsBtn.setAttribute('aria-expanded',String(!settingsPanel.hidden));
 };
 fxToggle.onchange=()=>{useFX=fxToggle.checked;ui();};
 rotationToggle.onchange=()=>{rot=rotationToggle.checked;ui();};
 document.addEventListener('pointerdown',e=>{
-  if(!bar.contains(e.target)){settingsPanel.hidden=true;settingsBtn.setAttribute('aria-expanded','false');}
+  if(!bar.contains(e.target)){
+    buildPanel.hidden=true;
+    settingsPanel.hidden=true;settingsBtn.setAttribute('aria-expanded','false');
+  }
 });
 document.addEventListener('keydown',e=>{
-  if(e.key==='Escape'&&!settingsPanel.hidden){settingsPanel.hidden=true;settingsBtn.setAttribute('aria-expanded','false');settingsBtn.focus();}
+  if(e.key==='Escape'&&!buildPanel.hidden){buildPanel.hidden=true;pieceBtn.focus();}
+  else if(e.key==='Escape'&&!settingsPanel.hidden){settingsPanel.hidden=true;settingsBtn.setAttribute('aria-expanded','false');settingsBtn.focus();}
 });
 function ui(){
-  modeBtn.textContent=build?'🧱 Construction':'🚶 Explorer';
+  modeName.textContent=build?'Construction':'Classique';
+  modeBtn.title='Passer en mode '+(build?'Classique':'Construction');
+  modeBtn.setAttribute('aria-label',modeBtn.title);
   modeBtn.classList.toggle('on',build);modeBtn.setAttribute('aria-pressed',String(build));
-  pieceName.textContent=TYPES[type][0];
+  buildTools.hidden=!build;classicTools.hidden=build;
+  const selectedPart=window.BrickBuilder&&BrickBuilder.selectedPart();
+  pieceName.textContent=selectedPart?(selectedPart.name+(selectedPart.connectors?' · '+selectedPart.connectors.studs+' tenons / '+selectedPart.connectors.sockets+' creux':'')):'Chargement des pièces…';
+  if(window.BrickBuilder)BrickBuilder.refreshOptions(typeOptions);
   colorName.textContent=NAMES[color];colorChip.style.backgroundColor='#'+COLORS[color].toString(16).padStart(6,'0');
-  const selectedHead=HEAD_MODELS[faceI];
-  faceBtn.textContent='☺ '+(selectedHead?selectedHead.file.replace(/\.dat$/i,''):'Visage importé');
-  faceBtn.title=selectedHead?selectedHead.name:'Visage importé';
   fxToggle.checked=useFX;fxToggle.disabled=!composer;
   rotationToggle.checked=rot;
-  typeButtons.forEach((b,i)=>{b.classList.toggle('on',i===type);b.setAttribute('aria-pressed',String(i===type));});
   colorPalette.refresh();
 }
 function setupFX(){
   try{
-    if(!(THREE.EffectComposer&&THREE.SSAOPass&&THREE.ShaderPass&&THREE.UnrealBloomPass&&THREE.FXAAShader&&THREE.SimplexNoise&&THREE.MaskPass))return;
+    if(!(THREE.EffectComposer&&THREE.RenderPass&&THREE.SSAOPass&&THREE.ShaderPass&&THREE.UnrealBloomPass&&THREE.FXAAShader))return;
     composer=new THREE.EffectComposer(renderer);
+
+    // Ambient occlusion d'origine, avec la passe de normales synchronisée sur
+    // l'animation des jambes pour éviter l'ancienne silhouette fantôme.
     const ssao=new THREE.SSAOPass(scene,cam,innerWidth,innerHeight);
-    ssao.kernelRadius=1.3;ssao.minDistance=.0002;ssao.maxDistance=.006;composer.addPass(ssao);
+    ssao.kernelRadius=1.3;
+    ssao.minDistance=.0002;
+    ssao.maxDistance=.006;
+    if(window.__brickLegAnimationPatch){
+      ssao.normalMaterial.onBeforeCompile=shader=>{
+        window.__brickLegAnimationPatch(shader);
+        ssao.normalMaterial.userData.brickLegShader=shader;
+      };
+      window.__brickSSAONormalMaterial=ssao.normalMaterial;
+    }
+    composer.addPass(ssao);
+
     composer.addPass(new THREE.ShaderPass({uniforms:{tDiffuse:{value:null}},
       vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
       fragmentShader:`uniform sampler2D tDiffuse;varying vec2 vUv;
@@ -59,9 +85,17 @@ void main(){vec3 c=texture2D(tDiffuse,vUv).rgb*.98;c=mix(c,aces(c),.8);c=pow(c,v
 float l=dot(c,vec3(.299,.587,.114));c=mix(vec3(l),c,1.04);
 c+=vec3(.025,.012,-.012)*smoothstep(.45,1.,l)+vec3(-.012,.0,.03)*(1.-smoothstep(0.,.45,l));
 vec2 q=vUv-.5;c*=1.-dot(q,q)*.5;gl_FragColor=vec4(clamp(c,0.,1.),1.);}`}));
+
+    // Bloom conservé avec ses réglages d'origine : il n'était pas nécessaire
+    // de le supprimer pour corriger le décalage de la passe SSAO.
     composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.08,.55,.9));
-    fxaa=new THREE.ShaderPass(THREE.FXAAShader);composer.addPass(fxaa);
-  }catch(e){composer=null;}
+    fxaa=new THREE.ShaderPass(THREE.FXAAShader);
+    composer.addPass(fxaa);
+  }catch(e){
+    console.error('[Rendu] Initialisation des effets impossible :',e);
+    composer=null;
+    window.__brickSSAONormalMaterial=null;
+  }
 }
 function resize(ratioChanged){   // ratioChanged : composer.setPixelRatio redimensionne déjà les cibles (avant : deux réallocations à chaque ajustement)
   renderer.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();
@@ -71,6 +105,10 @@ function resize(ratioChanged){   // ratioChanged : composer.setPixelRatio redime
   }
 }
 addEventListener('resize',()=>resize());resize();setupFX();resize();ui();
+if(window.BrickBuilder){
+  BrickBuilder.initialize().then(()=>{BrickBuilder.renderOptions(typeOptions,async id=>{try{await BrickBuilder.select(id);ui();}catch(error){console.error('Chargement de la pièce impossible :',error);}});ui();})
+    .catch(error=>{console.error('Catalogue de construction indisponible :',error);typeOptions.textContent='Impossible de charger les pièces : '+error.message;});
+}
 renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;   // ombres redessinées à la demande (1 image sur 2 si la machine peine)
 const PR_MAX=Math.min(devicePixelRatio,1.5),PR_MIN=Math.min(PR_MAX,1);let prNow=renderer.getPixelRatio(),prT=0,prSum=0,prN=0,shN=0,frameN=0;
 function adaptResolution(dt){   // résolution dynamique : baisse sous ~30 i/s, remonte si > ~54 i/s
@@ -86,14 +124,15 @@ generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChu
 // Pièces LDraw du monde prêtes (world-parts.js) : on reconstruit le MÊME monde (même graine) avec les vraies formes,
 // sauf si le joueur a déjà posé des pièces ; sa position est conservée.
 if(window.WorldParts)WorldParts.ready().then(()=>{
-  if(placedBricks.size)return;
+  if(placedBricks.size||(window.BrickBuilder&&BrickBuilder.serialize().length))return;
   const s=seed,x=pl.x,y=pl.y,z=pl.z,vy=pl.vy;
   generateWorld(s);syncExtensionChunks(true);processChunkQueue(60);
   pl.x=x;pl.y=y;pl.z=z;pl.vy=vy;
 }).catch(()=>{});
 const vel={x:0,z:0},lerpK=(r,dt)=>1-Math.exp(-r*dt);
+const characterDimensions=()=>window.getCharacterDimensions?window.getCharacterDimensions():{height:4.9,offset:0};
 const ST={coyote:0,buf:0,held:false,cut:false,sq:0,st:0,lean:0,roll:0,step:0,shake:0,phase:0,airK:0,wasG:true,dust:0,t:0,
-  camX:pl.x,camY:pl.y+2.8,camZ:pl.z,fov:55,dead:false,deadTimer:0,invuln:0,deathDebris:[]};
+  camX:pl.x,camY:pl.y+2.8+characterDimensions().offset,camZ:pl.z,fov:55,dead:false,deadTimer:0,invuln:0,deathDebris:[]};
 const flashMaterials=[],seenMaterials=new Set();
 fig.traverse(mesh=>{
   if(!mesh.isMesh)return;
@@ -181,7 +220,7 @@ function updateDeath(dt){
     }
   }
 }
-function newWorld(){generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(40);vel.x=vel.z=0;ST.camX=pl.x;ST.camY=pl.y+2.8;ST.camZ=pl.z;}
+function newWorld(){if(window.BrickBuilder)BrickBuilder.clear();generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(40);vel.x=vel.z=0;ST.camX=pl.x;ST.camY=pl.y+2.8+characterDimensions().offset;ST.camZ=pl.z;}
 let slow=0;const clock=new THREE.Clock();
 (function loop(){
   requestAnimationFrame(loop);const dt=Math.min(.05,clock.getDelta());ST.t+=dt;
@@ -207,7 +246,8 @@ let slow=0;const clock=new THREE.Clock();
   if(!jd&&pl.vy>0&&!ST.cut){pl.vy*=.5;ST.cut=true;}
   if(ST.wasG&&pl.vy<=0&&g<pl.y&&pl.y-g<=STEP+.01)pl.y=g;                                          // descente de marche : on reste collé au sol
   pl.vy-=(pl.vy>0?26:40)*dt;pl.vy=Math.max(pl.vy,-34);pl.y+=pl.vy*dt;
-  if(pl.vy>0&&bricksNear(pl.x-R,pl.z-R,pl.x+R,pl.z+R).some(b=>pl.x+R>b.x-b.w/2&&pl.x-R<b.x+b.w/2&&pl.z+R>b.z-b.d/2&&pl.z-R<b.z+b.d/2&&b.y>=pl.y+4.5&&b.y<pl.y+4.8+pl.vy*dt))pl.vy=0;
+  const characterHeight=characterDimensions().height;
+  if(pl.vy>0&&bricksNear(pl.x-R,pl.z-R,pl.x+R,pl.z+R).some(b=>pl.x+R>b.x-b.w/2&&pl.x-R<b.x+b.w/2&&pl.z+R>b.z-b.d/2&&pl.z-R<b.z+b.d/2&&b.y>=pl.y+characterHeight-.4&&b.y<pl.y+characterHeight-.1+pl.vy*dt))pl.vy=0;
   let hit=0;if(pl.y<=g){hit=-pl.vy;pl.y=g;pl.vy=0;}
   const onG=pl.y<=g+.02;
   if(hit>6){ST.sq=-Math.min(.2,hit*.012);ST.shake=Math.min(.12,hit*.004);puff(hit>12?9:5,3,1.6);}
@@ -234,22 +274,22 @@ let slow=0;const clock=new THREE.Clock();
   ST.sq+=(0-ST.sq)*lerpK(11,dt);ST.st+=(Math.max(-.07,Math.min(.09,pl.vy*.008))-ST.st)*lerpK(14,dt);
   const sc=ST.sq+ST.st+Math.sin(ST.t*2)*.006*(1-Math.min(1,sf));
   fig.scale.set(1-sc*.5,1+sc,1-sc*.5);
-  fig.position.set(pl.x,pl.y+ST.step+Math.abs(Math.sin(ST.phase))*.07*sf*(1-A),pl.z);
+  fig.position.set(pl.x,pl.y+characterDimensions().offset+ST.step+Math.abs(Math.sin(ST.phase))*.07*sf*(1-A),pl.z);
   updateDeath(dt);
   if(!ST.dead){
     fig.visible=true;
     if(ST.invuln>0){
-      ST.invuln=Math.max(0,ST.invuln-dt);
+      ST.invuln=Math.max(0,ST.invuln-dt);ST.flashing=true;
       const tone=Math.sin(ST.t*24)>0?1:.3;
       flashMaterials.forEach(o=>o.material.color.copy(o.color).multiplyScalar(tone));
-    }else flashMaterials.forEach(o=>o.material.color.copy(o.color));
+    }else if(ST.flashing){ST.flashing=false;flashMaterials.forEach(o=>o.material.color.copy(o.color));}   // restauration une seule fois, à la fin du clignotement
   }
   if(!air&&hv>8){ST.dust-=dt;if(ST.dust<=0){puff(1,1.2,.8);ST.dust=.11;}}
   dust.forEach(o=>{if(o.life>0){o.life-=dt;o.vy-=6*dt;o.m.position.x+=o.vx*dt;o.m.position.z+=o.vz*dt;o.m.position.y+=o.vy*dt;
     const a=Math.max(0,o.life/o.max);o.m.material.opacity=a;o.m.scale.setScalar(.6+a*.8);if(o.life<=0)o.m.visible=false;}});
   // ---- caméra souple : suivi amorti, anticipation, FOV dynamique, léger tremblement à l'atterrissage ----
   const lk=lerpK(9,dt);
-  ST.camX+=(pl.x+vel.x*.12-ST.camX)*lk;ST.camZ+=(pl.z+vel.z*.12-ST.camZ)*lk;ST.camY+=((pl.y+2.8)-ST.camY)*lerpK(air?4:9,dt);
+  ST.camX+=(pl.x+vel.x*.12-ST.camX)*lk;ST.camZ+=(pl.z+vel.z*.12-ST.camZ)*lk;ST.camY+=((pl.y+2.8+characterDimensions().offset)-ST.camY)*lerpK(air?4:9,dt);
   const f=55+Math.min(1,hv/11)*7;ST.fov+=(f-ST.fov)*lerpK(4,dt);if(Math.abs(cam.fov-ST.fov)>.05){cam.fov=ST.fov;cam.updateProjectionMatrix();}
   ST.shake*=Math.exp(-9*dt);const sh=Math.sin(ST.t*70)*ST.shake;
   const tx=ST.camX,ty=ST.camY,tz=ST.camZ;
@@ -262,6 +302,7 @@ let slow=0;const clock=new THREE.Clock();
   processChunkQueue(dt>.034?1.5:(chunkQueue.length+waterQueue.length>30?5:3));   // budget en ms : réduit si l'image est déjà lente, augmenté si beaucoup de chunks attendent
   updateGhost();
   moneyUpdate(dt);
+  if(window.NPCs)NPCs.update(dt);   // PNJ qui se promènent (npc.js)
   frameN++;if((frameN&3)===0)updateStudVisibility();
   adaptResolution(dt);
   if(++shN>=(dt>.022?2:1)){shN=0;renderer.shadowMap.needsUpdate=true;}

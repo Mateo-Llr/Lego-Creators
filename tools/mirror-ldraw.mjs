@@ -6,7 +6,7 @@
 //
 //   node tools/mirror-ldraw.mjs           → analyse tous les .dat de assets/ (hors assets/ldraw), télécharge ce qui manque
 //   node tools/mirror-ldraw.mjs --force   → retélécharge tout
-// À relancer après avoir ajouté de nouveaux .dat dans assets/ (têtes, coiffures, objets, tuiles…). Node 18+.
+// Workflow complet après ajout de modèles/pièces : node tools/update-assets.mjs. Node 18+.
 // Les fichiers LDraw sont sous licence CC BY 4.0 (crédit déjà présent dans le jeu).
 import {readdir,readFile,writeFile,mkdir} from 'node:fs/promises';
 import path from 'node:path';
@@ -22,7 +22,7 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function references(text){
   const refs=new Set();
   text.split(/\r?\n/).forEach(line=>{
-    if(!/^1\s/.test(line))return;
+    if(!/^\s*1\s/.test(line))return;
     const f=line.trim().split(/\s+/);
     if(f.length>=15)refs.add(f.slice(14).join(' ').replace(/\\/g,'/'));
   });
@@ -31,7 +31,7 @@ function references(text){
 function dependencyPaths(ref,library){
   const file=ref.toLowerCase(),channels=library==='unofficial'?['unofficial','official']:['official','unofficial'];
   if(file.startsWith('s/'))return channels.map(c=>c+'/parts/'+file);
-  const primitive=!/^\d{3,}/.test(file),pc=library==='unofficial'?['official','unofficial']:channels;
+  const primitive=!/^\d{3,}/.test(file)&&!/^u\d/.test(file),pc=library==='unofficial'?['official','unofficial']:channels;
   if(file.startsWith('48/'))return pc.map(c=>c+'/p/'+file);
   if(file.startsWith('p/'))return pc.map(c=>c+'/'+file);
   if(file.startsWith('parts/')||file.startsWith('models/'))return channels.map(c=>c+'/'+file);

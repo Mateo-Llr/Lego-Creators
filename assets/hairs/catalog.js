@@ -1,5 +1,15 @@
 window.BRICKWORLD_HAIRS = Object.freeze([
   {
+    "file": "11255.dat",
+    "name": "Minifig Hair Long with Curls",
+    "library": "official"
+  },
+  {
+    "file": "11256.dat",
+    "name": "Minifig Hair Short, Wavy with Side Part",
+    "library": "official"
+  },
+  {
     "file": "113605.dat",
     "name": "Minifig Hair Short and Curly with Top Hat",
     "library": "unofficial"
@@ -17,11 +27,6 @@ window.BRICKWORLD_HAIRS = Object.freeze([
   {
     "file": "24076p01.dat",
     "name": "Minifig Headdress Shark with Tail and Fin with Black Eye and White Teeth Pattern",
-    "library": "official"
-  },
-  {
-    "file": "27956px1.dat",
-    "name": "Minifig Head Alien E. T. with Blue Eyes and Grin Pattern",
     "library": "official"
   },
   {
@@ -47,6 +52,11 @@ window.BRICKWORLD_HAIRS = Object.freeze([
   {
     "file": "8495.dat",
     "name": "Minifig Hair Updo with Elaborate Curls",
+    "library": "unofficial"
+  },
+  {
+    "file": "87990p02.dat",
+    "name": "Minifig Hair with Ponytail and Swept Sideways Fringe with Yellow Hairband Pattern",
     "library": "unofficial"
   },
   {

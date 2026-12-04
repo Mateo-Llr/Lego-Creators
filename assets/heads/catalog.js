@@ -1,5 +1,15 @@
 window.BRICKWORLD_HEADS = Object.freeze([
   {
+    "file": "28621p11.dat",
+    "name": "Minifig Head with Dark Brown Eyebrows and Full Beard, Open Mouth Smile / Neutral 2-Sided Pattern",
+    "library": "official"
+  },
+  {
+    "file": "28621pct3.dat",
+    "name": "Minifig Head with Balaclava, Bright Pink Headband and Smirk Pattern",
+    "library": "unofficial"
+  },
+  {
     "file": "3626bp01.dat",
     "name": "Minifig Head with Standard Grin Pattern (Blocked Hollow Stud)",
     "library": "official"
@@ -102,6 +112,31 @@ window.BRICKWORLD_HEADS = Object.freeze([
   {
     "file": "3626bp8h.dat",
     "name": "Minifig Head with White Pupils, Black Eyebrows Closed/Scared Mouth 2-sided Pattern",
+    "library": "official"
+  },
+  {
+    "file": "3626bp8p.dat",
+    "name": "Minifig Head with Black and Nougat Beard, Sideburns and Bushy Eyebrows Pattern",
+    "library": "unofficial"
+  },
+  {
+    "file": "3626bpaq.dat",
+    "name": "Minifig Head with Black Skull Type 1 (Smiling) (Blocked Hollow Stud) Pattern",
+    "library": "official"
+  },
+  {
+    "file": "3626bpc94.dat",
+    "name": "Minifig Head Alien with Lower Fangs, Single Orange Eye Open / Eye Half Closed 2-sided Pattern",
+    "library": "official"
+  },
+  {
+    "file": "3626cp10.dat",
+    "name": "Minifig Head with Bright Light Orange Eyes, Dark Brown Nose, White Face and Closed/Open Mouth 2-Sided Pattern",
+    "library": "unofficial"
+  },
+  {
+    "file": "3626cpap.dat",
+    "name": "Minifig Head Wolf with Yellow Eyes, Black Scars, Fangs, Closed / Open Mouth 2-Sided Pattern",
     "library": "official"
   }
 ]);

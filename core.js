@@ -14,12 +14,21 @@ const lin=h=>new THREE.Color(h).convertSRGBToLinear();
 const TYPES=[['Brique 1×1',1,1,H],['Brique 2×2',2,2,H],['Brique 2×4',4,2,H],['Plaque 2×4',4,2,P]];
 const R=.45, STEP=.45, BASE=P, HALF=48;
 
-const renderer=new THREE.WebGLRenderer({antialias:true});
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance',stencil:false});   // GPU dédié si disponible ; le stencil n'est jamais utilisé
 renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
 renderer.shadowMap.enabled=true; renderer.outputEncoding=THREE.sRGBEncoding;
 document.body.appendChild(renderer.domElement);
 renderer.shadowMap.type=THREE.PCFSoftShadowMap;
 const scene=new THREE.Scene(); scene.fog=new THREE.Fog(lin(0xd6ecff),160,320);
+// Matrices figées : la scène ne bouge jamais, donc elle ne force plus le recalcul de tout l'arbre à chaque rendu (3-4 par image).
+// Les objets dynamiques (matrixAutoUpdate=true) se mettent à jour comme avant ; les briques posées sont figées dans addBrick().
+// Si une pièce ou le « fantôme » de pose s'affiche mal, mettre FREEZE_MATRICES à false.
+const FREEZE_MATRICES=true;
+if(FREEZE_MATRICES){
+  scene.matrixAutoUpdate=false;
+  const sceneAdd=scene.add;
+  scene.add=function(){sceneAdd.apply(this,arguments);for(let i=0;i<arguments.length;i++){const o=arguments[i];if(o&&o.isObject3D)o.matrixWorldNeedsUpdate=true;}return this;};   // tout objet ajouté est calculé au moins une fois
+}
 const cam=new THREE.PerspectiveCamera(55,1,.5,400);
 // Ciel dégradé avec halo de soleil (comme les journées claires de Lego Worlds)
 const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:false,uniforms:{sun:{value:new THREE.Vector3(24,38,16).normalize()}},
@@ -116,11 +125,12 @@ function bricksNear(x0,z0,x1,z1){   // pièces dont une cellule touche le rectan
   }
   return out;
 }
-const placedBricks=new Map();
+const placedBricks=new Map();let placedVersion=0;   // placedVersion : incrémenté à chaque pose / retrait (évite des scans inutiles côté réseau)
 let activeChunkBuild=null,liteBricks=false;
 function chunkKeyForWorld(x,z){return Math.floor((x+HALF)/CHUNK_SIZE)+','+Math.floor((z+HALF)/CHUNK_SIZE);}
 function addBrick(w,d,h,cx,y,cz,color,persisted=null){
   const g=brickMesh(w,d,h,color,false,liteBricks||!!activeChunkBuild); g.position.set(cx,y,cz); scene.add(g);
+  if(FREEZE_MATRICES){g.updateMatrix();g.children.forEach(c=>{c.updateMatrix();c.matrixAutoUpdate=false;});g.updateMatrixWorld(true);g.matrixAutoUpdate=false;}   // brique statique
   const b={g,x:cx,y,z:cz,w,d,h,persisted}; g.userData.brick=b; b.idx=bricks.push(b)-1; gridAdd(b);
   if(activeChunkBuild){b.chunkOwner=activeChunkBuild;activeChunkBuild.bricks.push(b);}
   if(persisted)persisted.object=b;
@@ -212,10 +222,13 @@ function cellHex(x,z,t){
   if(t===3)return 0xFFFFFF;if(t===2)return hsh(x,z,seed)>.5?0x646464:0x969696;if(t===1)return 0xD7BA8C;
   return fbm((x-HALF)*.15,(z-HALF)*.15,seed+5)>.55?0x00852B:0x58AB41;
 }
-const studMeshes=new Set(),STUD_DIST=40;
+const studMeshes=new Set(),waterBlocks=new Set(),STUD_DIST=40;
 function updateStudVisibility(){   // appelée toutes les quelques images : un chunk garde ses tenons seulement s'il est proche
   const lim=(STUD_DIST+18)*(STUD_DIST+18);
   studMeshes.forEach(m=>{const c=m.geometry.boundingSphere.center,dx=c.x-pl.x,dz=c.z-pl.z;m.visible=dx*dx+dz*dz<lim;});
+  // blocs d'eau : leur dessus est coplanaire au plan d'eau (même matériau) ; loin du joueur (hors zone d'ombre) ils sont indiscernables du plan
+  const lim2=(STUD_DIST+18+24)*(STUD_DIST+18+24);
+  waterBlocks.forEach(m=>{const c=m.geometry.boundingSphere.center,dx=c.x-pl.x,dz=c.z-pl.z;m.visible=dx*dx+dz*dz<lim2;});
 }
 const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.5,envMapIntensity:.3});
 const LIN_CACHE={};
@@ -235,7 +248,7 @@ function writeColumn(ma,sa,col,k,wx,wz,top,rgb){
 function attachColors(blocks,studs,col){
   blocks.instanceColor=new THREE.InstancedBufferAttribute(col,3);studs.instanceColor=new THREE.InstancedBufferAttribute(col,3);
 }
-function disposeMesh(m){studMeshes.delete(m);scene.remove(m);m.geometry.dispose();if(m.dispose)m.dispose();}   // m.dispose() libère aussi les buffers d'instances (fuite GPU avant)
+function disposeMesh(m){studMeshes.delete(m);waterBlocks.delete(m);scene.remove(m);m.geometry.dispose();if(m.dispose)m.dispose();}   // m.dispose() libère aussi les buffers d'instances (fuite GPU avant)
 function buildTerrain(){   // une brique-cellule par tenon (instanciée) + son tenon, par chunk de 32×32
   terrainMeshes.forEach(disposeMesh);terrainMeshes=[];
   const nc=GN/CS;
@@ -310,7 +323,7 @@ function makeWaterChunk(cx,cz){
     sa[o]=1;sa[o+5]=1;sa[o+10]=1;sa[o+12]=wx;sa[o+13]=P+SH/2;sa[o+14]=wz;sa[o+15]=1;k++;
   }
   blocks.receiveShadow=studs.receiveShadow=true;
-  scene.add(blocks,studs);
+  scene.add(blocks,studs);waterBlocks.add(blocks);
   return{meshes:[blocks,studs]};
 }
 function syncWaterChunks(force){
@@ -486,6 +499,7 @@ function removeBrick(b){
 }
 function forgetPlacedBrick(b){
   if(!b.persisted)return;
+  placedVersion++;
   const key=chunkKeyForWorld(b.x,b.z),items=placedBricks.get(key);
   if(items){const i=items.indexOf(b.persisted);if(i>=0)items.splice(i,1);if(!items.length)placedBricks.delete(key);}
   b.persisted.object=null;b.persisted=null;
@@ -548,7 +562,7 @@ function pickSpawn(){
 function generateWorld(newSeed){
   extensionChunks.forEach(clearExtensionChunk);extensionChunks.clear();disposeQueue.forEach(clearExtensionChunk);
   chunkQueue=[];decorQueue=[];disposeQueue=[];waterQueue=[];extCenter.x=NaN;waterCenter.x=NaN;resetLevelCache(false);
-  seed=newSeed;rs=seed;bricks.slice().forEach(removeBrick);placedBricks.clear();occ.fill(0);genTerrain();
+  seed=newSeed;rs=seed;bricks.slice().forEach(removeBrick);placedBricks.clear();placedVersion++;occ.fill(0);genTerrain();
   const lock=new Uint8Array(GN*GN),wallC=[2,12,16,31,32,42,18],roofC=[31,9,18,13,14],hs=[];
   const nh=1+Math.floor(rnd()*3);
   for(let h=0;h<nh;h++){const sp=flatSpot(12,8,3);if(!sp)break;

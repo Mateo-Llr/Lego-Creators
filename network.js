@@ -12,7 +12,7 @@
 // Ce qui est synchronisé :
 //   · le monde (même graine => même île, maisons, arbres, relief)
 //   · la position / l'animation de chaque joueur (avatars + pseudo au-dessus)
-//   · l'apparence de chaque joueur : tête, couleur de peau, coiffure, couleur des cheveux, objet tenu
+//   · l'apparence de chaque joueur : tête, peau, coiffure ou casque, torse, jambes et objet tenu
 //     (le visage importé depuis un PNG n'est pas transmis : les autres voient la tête par défaut)
 //   · les pièces posées / retirées par les joueurs (placedBricks)
 //   · « nouveau monde » (touche N / bouton 🎲) : tout le monde change de monde
@@ -50,6 +50,11 @@
     const c=(m?m[1]:s.trim()).toUpperCase().replace(/[^A-Z0-9]/g,'');
     return c.length>=4&&c.length<=12?c:'';
   }
+  // PeerJS n'est chargé qu'au premier usage du multijoueur (n'alourdit plus le démarrage)
+  const PEER_URL='https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js';let peerLoad=null;
+  const loadPeer=()=>window.Peer?Promise.resolve():(peerLoad||(peerLoad=new Promise((ok,ko)=>{
+    const s=document.createElement('script');s.src=PEER_URL;s.onload=ok;s.onerror=()=>{peerLoad=null;ko(new Error('PeerJS'));};document.head.appendChild(s);})));
+  const PEER_FAIL='Le module multijoueur (PeerJS) n’a pas pu être chargé : vérifie ta connexion.';
   const genCode=()=>{let s='';for(let i=0;i<6;i++)s+=ALPHABET[Math.floor(Math.random()*ALPHABET.length)];return s;};
 
   // ---------- état ----------
@@ -60,31 +65,58 @@
   let known=new Map(),applying=false,lastSeed=seed,needSync=false;
 
   // ---------- pièces posées par les joueurs ----------
-  const specId=s=>s.w+'x'+s.d+'x'+(+s.h).toFixed(3)+'@'+(+s.x).toFixed(3)+','+(+s.y).toFixed(3)+','+(+s.z).toFixed(3);
-  const pack=s=>({w:s.w,d:s.d,h:s.h,x:s.x,y:s.y,z:s.z,color:s.color});
+  const matrixKey=m=>m.map(v=>Number(v).toFixed(4)).join(',');
+  const specId=s=>s.kind==='part'?'part:'+s.id+'@'+matrixKey(s.matrix):s.w+'x'+s.d+'x'+(+s.h).toFixed(3)+'@'+(+s.x).toFixed(3)+','+(+s.y).toFixed(3)+','+(+s.z).toFixed(3);
+  const pack=s=>s.kind==='part'?{kind:'part',id:s.id,color:s.color,matrix:s.matrix.slice()}:{w:s.w,d:s.d,h:s.h,x:s.x,y:s.y,z:s.z,color:s.color};
   function cleanBrick(b){
-    if(!b||![b.w,b.d,b.h,b.x,b.y,b.z,b.color].every(num))return null;
+    if(!b||typeof b!=='object')return null;
+    if(b.kind==='part'){
+      if(typeof b.id!=='string'||!/^[a-z0-9][a-z0-9_.-]{0,39}$/i.test(b.id)||!num(b.color)||b.color<0||b.color>0xffffff||
+        !Number.isInteger(b.color)||!Array.isArray(b.matrix)||b.matrix.length!==16||!b.matrix.every(v=>num(v)&&Math.abs(v)<=50000)||
+        Math.abs(b.matrix[3])>1e-5||Math.abs(b.matrix[7])>1e-5||Math.abs(b.matrix[11])>1e-5||Math.abs(b.matrix[15]-1)>1e-5)return null;
+      return {kind:'part',id:b.id,color:b.color|0,matrix:b.matrix.slice()};
+    }
+    if(![b.w,b.d,b.h,b.x,b.y,b.z,b.color].every(num))return null;
     if(b.w<1||b.w>16||b.d<1||b.d>16||b.h<=0||b.h>4||Math.abs(b.x)>5e4||Math.abs(b.z)>5e4||Math.abs(b.y)>300)return null;
     return {w:b.w,d:b.d,h:b.h,x:b.x,y:b.y,z:b.z,color:b.color|0};
   }
-  function snapshotKnown(){const m=new Map();placedBricks.forEach(a=>a.forEach(s=>m.set(specId(s),s)));return m;}
+  function snapshotKnown(){
+    const m=new Map();placedBricks.forEach(a=>a.forEach(s=>m.set(specId(s),s)));
+    if(window.BrickBuilder)BrickBuilder.serialize().forEach(s=>m.set(specId(s),s));
+    return m;
+  }
   function remoteAdd(b){
     const id=specId(b);if(known.has(id))return;
+    if(b.kind==='part'){
+      const spec={kind:'part',id:b.id,color:b.color,matrix:b.matrix.slice()};known.set(id,spec);
+      if(window.BrickBuilder)BrickBuilder.addRemote(spec).catch(error=>console.warn('Pièce distante impossible à charger :',error));
+      return;
+    }
     const spec={w:b.w,d:b.d,h:b.h,x:b.x,y:b.y,z:b.z,color:b.color,object:null},key=chunkKeyForWorld(spec.x,spec.z);
     let arr=placedBricks.get(key);if(!arr)placedBricks.set(key,arr=[]);arr.push(spec);known.set(id,spec);
   }
   function remoteRemove(b){
     const id=specId(b),s=known.get(id);if(!s)return;known.delete(id);
+    if(s.kind==='part'){if(window.BrickBuilder)BrickBuilder.removeRemote(s);return;}
     placedBricks.forEach((arr,key)=>{const i=arr.indexOf(s);if(i>=0){arr.splice(i,1);if(!arr.length)placedBricks.delete(key);}});
     if(s.object)removeBrick(s.object);
   }
-  function scanBricks(){   // compare ce que le joueur a posé / retiré depuis la dernière fois
+  let lastPV=-1,lastBV=null;
+  function bricksChanged(){   // compteurs de version : on ne reconstruit les identifiants de toutes les pièces que si quelque chose a changé
+    const builder=window.BrickBuilder,bv=builder?builder.version:null;
+    if(builder&&typeof bv!=='number')return true;   // BrickBuilder sans compteur (BrickBuilder.version) : on scanne comme avant
+    if(bv===lastBV&&placedVersion===lastPV)return false;
+    lastBV=bv;lastPV=placedVersion;return true;
+  }
+  function scanBricks(){
     const cur=new Map();placedBricks.forEach(a=>a.forEach(s=>cur.set(specId(s),s)));
+    if(window.BrickBuilder)BrickBuilder.serialize().forEach(s=>cur.set(specId(s),s));
     cur.forEach((s,id)=>{if(!known.has(id)){known.set(id,s);sendAll({t:'add',b:pack(s)});}});
     known.forEach((s,id)=>{if(!cur.has(id)){known.delete(id);sendAll({t:'rm',b:pack(s)});}});
   }
   function sendBricks(c){
     const list=[];placedBricks.forEach(a=>a.forEach(s=>list.push(pack(s))));
+    if(window.BrickBuilder)BrickBuilder.serialize().forEach(s=>list.push(pack(s)));
     for(let i=0;i<list.length;i+=150)safeSend(c,{t:'bricks',list:list.slice(i,i+150)});
   }
 
@@ -92,24 +124,35 @@
   function applyWorld(s,list){
     applying=true;
     try{
-      generateWorld(s|0);known=new Map();
+      generateWorld(s|0);if(window.BrickBuilder)BrickBuilder.clear();known=new Map();
       (list||[]).forEach(b=>{b=cleanBrick(b);if(b)remoteAdd(b);});
       if(role==='guest'&&typeof pl!=='undefined'){pl.x+=(Math.random()-.5)*1.4;pl.z+=(Math.random()-.5)*1.4;}   // évite d'apparaître pile sur l'hôte
       if(typeof vel!=='undefined'){vel.x=vel.z=0;}
-      if(typeof ST!=='undefined'&&typeof pl!=='undefined'){ST.camX=pl.x;ST.camY=pl.y+2.8;ST.camZ=pl.z;}
+      if(typeof ST!=='undefined'&&typeof pl!=='undefined'){
+        const dimensions=window.getCharacterDimensions?window.getCharacterDimensions():{offset:0};
+        ST.camX=pl.x;ST.camY=pl.y+2.8+dimensions.offset;ST.camZ=pl.z;
+      }
       lastSeed=seed;syncExtensionChunks(true);
     }finally{applying=false;}
   }
 
-  // ---------- apparence (tête, peau, coiffure, couleur des cheveux, objet tenu) ----------
-  const DEFAULT_LOOK={skinColor:0xFAC80A,hairColor:0xD7BA8C,hairStyle:'none',head:null,item:null};
+  // ---------- apparence (tête, peau, coiffure, casque, torse, jambes, objet tenu) ----------
+  const DEFAULT_LOOK={skinColor:0xFAC80A,hairColor:0xD7BA8C,hairStyle:'none',helmetFile:'none',
+    head:null,torsoFile:'76382.dat',legsFile:'73200b.dat',item:null};
   const hexOk=v=>Number.isInteger(v)&&v>=0&&v<=0xFFFFFF;
   const nameOk=(s,n)=>typeof s==='string'&&s.length<=n&&/^[\w.\-]+$/.test(s)?s:null;
   function cleanLook(l){   // données reçues du réseau : on ne garde que des noms de fichiers sûrs, qui servent à chercher dans NOS catalogues
     if(!l||typeof l!=='object')return null;
     const head=l.head&&typeof l.head==='object'&&nameOk(l.head.file,40)?{file:l.head.file,custom:!!l.head.custom}:null;
+    const helmetFile=nameOk(l.helmetFile,40);
+    const neckFile=nameOk(l.neckFile,40);
+    const torsoFile=nameOk(l.torsoFile,40);
     return {skinColor:hexOk(l.skinColor)?l.skinColor:DEFAULT_LOOK.skinColor,hairColor:hexOk(l.hairColor)?l.hairColor:DEFAULT_LOOK.hairColor,
-      hairStyle:nameOk(l.hairStyle,40)||'none',head,item:nameOk(l.item,40)};
+      hairStyle:nameOk(l.hairStyle,40)||'none',
+      helmetFile:helmetFile&& (helmetFile==='none'||HELMET_MODELS.some(model=>model.file===helmetFile))?helmetFile:'none',
+      neckFile:neckFile&&(neckFile==='none'||NECK_MODELS.some(model=>model.file===neckFile))?neckFile:'none',
+      head,torsoFile:torsoFile&&TORSO_MODELS.some(model=>model.file===torsoFile)?torsoFile:DEFAULT_LOOK.torsoFile,
+      legsFile:nameOk(l.legsFile,40)||DEFAULT_LOOK.legsFile,item:nameOk(l.item,40)};
   }
   const sRGBhex=col=>col.clone().convertLinearToSRGB().getHex();
   function myLook(){
@@ -123,8 +166,11 @@
     return {
       skinColor:hexOk(ap.skinColor)?ap.skinColor:sRGBhex(headMaterial.color),
       hairColor:hexOk(ap.hairColor)?ap.hairColor:sRGBhex(hairMaterial.color),
-      hairStyle:typeof ap.hairStyle==='string'?ap.hairStyle:(typeof selectedHairStyle==='string'?selectedHairStyle:'none'),
-      head,item
+      hairStyle:ap.helmetFile&&ap.helmetFile!=='none'?'none':
+        (typeof ap.hairStyle==='string'?ap.hairStyle:(typeof selectedHairStyle==='string'?selectedHairStyle:'none')),
+      helmetFile:nameOk(ap.helmetFile,40)||'none',neckFile:nameOk(ap.neckFile,40)||'none',
+      head,torsoFile:nameOk(ap.torsoFile,40)||DEFAULT_LOOK.torsoFile,
+      legsFile:nameOk(ap.legsFile,40)||DEFAULT_LOOK.legsFile,item
     };
   }
   let lastLookSig='';
@@ -137,7 +183,7 @@
       axis:new THREE.Vector3(...q.axis).transformDirection(head.matrix)})).filter(q=>q.axis.y>.9).sort((x,y)=>y.position.y-x.position.y)[0];
     return m?m.position.clone().addScaledVector(m.axis,-m.q.depth*LDRAW_SCALE):null;
   }
-  // Copie de la figurine locale, réduite à ce que le joueur distant porte : une seule tête, une coiffure, un objet ;
+  // Copie de la figurine locale, réduite à l'apparence distante : tête, coiffure ou casque, torse, jambes et objet ;
   // matériaux propres à l'avatar (couleurs de peau et de cheveux) ; jambes animées par des uniformes propres à l'avatar.
   function cloneFigure(look,assets){
     if(typeof fig==='undefined'||!fig)return null;
@@ -148,10 +194,26 @@
     const drop=[face,backFace];
     headModels.forEach(m=>{if(m!==assets.head)drop.push(m);});
     hairGroups.forEach(g=>{if(g!==assets.hair)drop.push(g);});
+    helmetGroups.forEach(g=>{if(g!==assets.helmet)drop.push(g);});
+    if(typeof neckModels!=='undefined')neckModels.forEach(m=>{if(m!==assets.neck)drop.push(m);});
     heldItems.forEach(m=>{if(m!==assets.item)drop.push(m);});
+    legModels.forEach(m=>{if(m!==assets.legs)drop.push(m);});
+    bodyModels.forEach(rig=>{if(rig!==assets.torso)drop.push(rig.group);});
     drop.forEach(o=>{const d=node.get(o);if(d&&d.parent)d.parent.remove(d);});   // détachées : ni rendues, ni clonées, ni comptées dans la hauteur
-    [assets.head,assets.hair,assets.item].forEach(m=>{const d=m&&node.get(m);if(d)d.visible=true;});
-    if(assets.hair&&assets.head){const pos=hairPosition(assets.head),d=node.get(assets.hair);if(pos&&d)d.position.copy(pos);}
+    [assets.head,assets.hair,assets.helmet,assets.neck,assets.item,assets.legs,assets.torso&&assets.torso.group]
+      .forEach(m=>{const d=m&&node.get(m);if(d)d.visible=true;});
+    if(assets.neck&&assets.torso){
+      const target=node.get(assets.torso.group);
+      let neckCopy=node.get(assets.neck);
+      if(!neckCopy)neckCopy=assets.neck.clone(true);
+      if(neckCopy.parent)neckCopy.parent.remove(neckCopy);
+      if(target)target.add(neckCopy);
+      neckCopy.visible=true;
+    }
+    if((assets.hair||assets.helmet)&&assets.head){
+      const pos=hairPosition(assets.head),d=node.get(assets.hair||assets.helmet);
+      if(pos&&d)d.position.copy(pos);
+    }
     const mats=new Map(),extra=[],legMeshes=[];
     const conv=m=>{if(!mats.has(m))mats.set(m,m.clone());return mats.get(m);};
     root.traverse(o=>{
@@ -166,23 +228,77 @@
     const skinC=lin(look.skinColor),hairC=lin(look.hairColor);
     (Array.isArray(window.characterSkinMaterials)?window.characterSkinMaterials:[headMaterial]).forEach(m=>{const cl=mats.get(m);if(cl)cl.color.copy(skinC);});
     const hm=mats.get(hairMaterial);if(hm)hm.color.copy(hairC);
-    const uAL={value:0},uAR={value:0},patch=(sh,norm)=>{legPatch(sh,norm);sh.uniforms.uAL=uAL;sh.uniforms.uAR=uAR;};
+    const uAL={value:0},uAR={value:0},legOffset=assets.legs?assets.legs.userData.legAnimationOffset||0:0,
+      uLegMin={value:1.1+legOffset},uLegMax={value:1.7+legOffset},uLegPivot={value:1.45+legOffset},
+      patch=(sh,norm)=>{
+        legPatch(sh,norm);sh.uniforms.uAL=uAL;sh.uniforms.uAR=uAR;
+        sh.uniforms.uLegMin=uLegMin;sh.uniforms.uLegMax=uLegMax;sh.uniforms.uLegPivot=uLegPivot;
+      };
     const hips=mats.get(hipsMat);if(hips)hips.onBeforeCompile=sh=>patch(sh,true);
     if(legMeshes.length){
       const dm=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});dm.onBeforeCompile=sh=>patch(sh,false);
       legMeshes.forEach(o=>{o.customDepthMaterial=dm;});extra.push(dm);   // l'ombre des jambes suit aussi l'animation
     }
-    const A=(typeof arms!=='undefined'?arms:[]).map(o=>node.get(o)).filter(Boolean);
-    root.position.set(0,0,0);root.rotation.set(0,0,0);root.scale.set(1,1,1);root.visible=true;
+    const A=(assets.torso?assets.torso.arms:(typeof arms!=='undefined'?arms:[])).map(o=>node.get(o)).filter(Boolean);
+    if(assets.item&&assets.torso){
+      const itemObject=node.get(assets.item),hand=node.get(assets.torso.hands[0]);
+      if(itemObject&&hand&&itemObject.parent!==hand){
+        const grip=(hand.userData.legoConnectors||[]).find(connector=>
+          connector.type==='clip'&&connector.role==='input');
+        const match=grip&&BrickConnectors.findCompatible([grip],itemObject.userData.legoConnectors||[]);
+        if(!match)throw new Error('Aucun raccord distant entre la main et l’objet tenu.');
+        if(itemObject.parent)itemObject.parent.remove(itemObject);
+        hand.add(itemObject);
+        BrickConnectors.connect(hand,match.parent,itemObject,match.child);
+      }
+    }
+    root.position.set(0,assets.legs?assets.legs.userData.characterYOffset||0:0,0);root.rotation.set(0,0,0);root.scale.set(1,1,1);root.visible=true;
     A.forEach(o=>o.rotation.set(0,0,0));
     let top=4.6;try{const bx=new THREE.Box3().setFromObject(root);if(isFinite(bx.max.y)&&bx.max.y>1&&bx.max.y<20)top=bx.max.y;}catch(e){}
-    return {root,arms:A,uAL,uAR,top,mats:[...mats.values(),...extra]};
+    return {root,upper:node.get(upperBody),arms:A,uAL,uAR,top,mats:[...mats.values(),...extra]};
   }
   function makeAvatar(p){
     const col='hsl('+hue(p.id)+' 85% 64%)',g=new THREE.Group();g.rotation.order='YXZ';scene.add(g);
     const tag=document.createElement('div');tag.className='net-tag';tag.textContent=p.name;tag.style.color=col;tagsEl.appendChild(tag);
     return {g,root:null,arms:[],uAL:null,uAR:null,top:4.6,mats:[],tag,lookReq:0,
       tx:0,ty:0,tz:0,tr:0,air:false,dead:false,init:false,hv:0,phase:0,airK:0};
+  }
+  function makeBrickFallback(p){
+    const root=new THREE.Group();
+    const plastic=(hex)=>new THREE.MeshPhysicalMaterial({
+      color:lin(hex),roughness:.5,clearcoat:.22,clearcoatRoughness:.28,envMapIntensity:.3
+    });
+    const skin=plastic(p.look&&p.look.skinColor!=null?p.look.skinColor:0xFAC80A);
+    const torso=plastic(0x1E5AA8);
+    const leg=plastic(0x1E5AA8);
+    const mats=[skin,torso,leg];
+
+    const legGeo=new THREE.BoxGeometry(.95,1.7,.95);
+    [-.5,.5].forEach(x=>{
+      const mesh=new THREE.Mesh(legGeo,leg);
+      mesh.position.set(x,.85,0);mesh.castShadow=mesh.receiveShadow=true;root.add(mesh);
+    });
+
+    const torsoMesh=new THREE.Mesh(new THREE.BoxGeometry(2,1.75,1.15),torso);
+    torsoMesh.position.y=2.625;torsoMesh.castShadow=torsoMesh.receiveShadow=true;root.add(torsoMesh);
+
+    const arms=[];
+    [-1,1].forEach(side=>{
+      const pivot=new THREE.Group();
+      pivot.position.set(side*1.25,3.32,0);pivot.rotation.order='XYZ';root.add(pivot);
+      const arm=new THREE.Mesh(new THREE.BoxGeometry(.5,1.45,.75),torso);
+      arm.position.y=-.725;arm.castShadow=arm.receiveShadow=true;pivot.add(arm);
+      const hand=new THREE.Mesh(new THREE.SphereGeometry(.28,14,10),skin);
+      hand.position.set(0,-1.35,.04);hand.scale.y=1.05;hand.castShadow=true;pivot.add(hand);
+      arms.push(pivot);
+    });
+
+    const head=new THREE.Mesh(new THREE.CylinderGeometry(.68,.68,.85,36),skin);
+    head.position.y=4.075;head.castShadow=head.receiveShadow=true;root.add(head);
+    const stud=new THREE.Mesh(new THREE.CylinderGeometry(.3,.3,.17,20),skin);
+    stud.position.y=4.585;stud.castShadow=true;root.add(stud);
+
+    return {root,arms,uAL:null,uAR:null,top:4.9,mats};
   }
   function disposeBody(a){
     if(a.root)a.g.remove(a.root);
@@ -192,7 +308,7 @@
   function disposeAvatar(a){
     if(!a)return;a.lookReq++;scene.remove(a.g);disposeBody(a);a.tag.remove();
   }
-  // (Re)construit le corps d'un joueur d'après son apparence : charge au besoin sa tête / coiffure / objet, puis copie la figurine.
+  // (Re)construit le corps d'un joueur d'après son apparence, puis copie les modèles chargés dans la figurine.
   async function applyLook(p){
     const a=p.av;if(!a)return;
     const req=++a.lookReq,look=p.look||DEFAULT_LOOK;let part=null;
@@ -201,21 +317,53 @@
       let hi=look.head?HEAD_MODELS.findIndex(h=>h.file===look.head.file&&!!h.customHead===look.head.custom):-1;
       if(hi<0)hi=initialHeadIndex;
       const head=HEAD_MODELS.length?await loadHeadModel(hi):null;
+      const torso=typeof window.loadCharacterTorso==='function'?await window.loadCharacterTorso(look.torsoFile):null;
+      const legs=typeof window.loadCharacterLegModel==='function'?await window.loadCharacterLegModel(look.legsFile):null;
       const integrated=!!(HEAD_MODELS[hi]&&HEAD_MODELS[hi].customHead);
-      const hair=!integrated&&look.hairStyle!=='none'?await window.loadCharacterHair(look.hairStyle):null;
+      const helmet=look.helmetFile!=='none'&&typeof window.loadCharacterHelmet==='function'?
+        await window.loadCharacterHelmet(look.helmetFile):null;
+      const hair=!helmet&&!integrated&&look.hairStyle!=='none'?await window.loadCharacterHair(look.hairStyle):null;
       const ii=look.item?ITEM_MODELS.findIndex(q=>q.file===look.item):-1;
       const item=ii>=0?await loadHeldItem(ii):null;
       if(p.av!==a||req!==a.lookReq)return;   // joueur parti ou apparence plus récente entre-temps
-      part=cloneFigure(look,{head:head||headModels.get(initialHeadIndex)||null,hair,item});
+      const legoHead=head||headModels.get(initialHeadIndex)||null;
+      const legoTorso=torso||bodyModels.get(0)||null;
+      const legoLegs=legs||legModels.get(0)||null;
+      if(legoHead||legoTorso||legoLegs){
+        part=cloneFigure(look,{
+          head:legoHead,hair,helmet,neck,item,
+          torso:legoTorso,legs:legoLegs
+        });
+      }
     }catch(e){console.warn('[Multijoueur] apparence de '+p.name+' :',e);}
     if(p.av!==a||req!==a.lookReq)return;
-    if(!part){   // plan B : simple bonhomme en briques si la figurine n'a pas pu être copiée
-      const m=new THREE.Mesh(new THREE.BoxGeometry(.9,2.4,.9),new THREE.MeshStandardMaterial({color:new THREE.Color().setHSL(hue(p.id)/360,.7,.55)}));
-      m.position.y=1.2;m.castShadow=true;part={root:m,arms:[],uAL:null,uAR:null,top:2.6,mats:[m.material]};
-    }
+    if(!part)part=makeBrickFallback(p);
     disposeBody(a);
     a.root=part.root;a.arms=part.arms;a.uAL=part.uAL;a.uAR=part.uAR;a.top=part.top;a.mats=part.mats;a.g.add(a.root);
   }
+  window.createNpcFigure=async appearance=>{
+    await characterModelsPromise;
+    const look=Object.assign({},myLook(),appearance||{});
+    let hi=look.head?HEAD_MODELS.findIndex(h=>h.file===look.head.file&&!!h.customHead===!!look.head.custom):-1;
+    if(hi<0)hi=initialHeadIndex;
+    const head=HEAD_MODELS.length?await loadHeadModel(hi):null;
+    const torso=typeof window.loadCharacterTorso==='function'?await window.loadCharacterTorso(look.torsoFile):null;
+    const legs=typeof window.loadCharacterLegModel==='function'?await window.loadCharacterLegModel(look.legsFile):null;
+    const integrated=!!(HEAD_MODELS[hi]&&HEAD_MODELS[hi].customHead);
+    const helmet=look.helmetFile!=='none'&&typeof window.loadCharacterHelmet==='function'?
+      await window.loadCharacterHelmet(look.helmetFile):null;
+    const hair=!helmet&&!integrated&&look.hairStyle!=='none'?await window.loadCharacterHair(look.hairStyle):null;
+    const neck=look.neckFile!=='none'&&typeof window.loadCharacterNeck==='function'?
+      await window.loadCharacterNeck(look.neckFile):null;
+    const ii=look.item?ITEM_MODELS.findIndex(item=>item.file===look.item):-1;
+    const item=ii>=0?await loadHeldItem(ii):null;
+    const part=cloneFigure(look,{
+      head:head||headModels.get(initialHeadIndex)||null,hair,helmet,neck,item,
+      torso:torso||bodyModels.get(0)||null,legs:legs||legModels.get(0)||null
+    });
+    if(!part)throw new Error('Impossible de créer la figurine LEGO du PNJ.');
+    return part;
+  };
   function addPlayer(id,name,look){
     if(!id||id===myId)return null;if(players.has(id))return players.get(id);
     const p={id,name:cleanName(name)||'Joueur',look:cleanLook(look),av:null};p.av=makeAvatar(p);players.set(id,p);applyLook(p);return p;
@@ -259,8 +407,8 @@
       tmp.set(a.g.position.x,a.g.position.y+a.top+.9,a.g.position.z);
       const dist=tmp.distanceTo(cam.position);tmp.project(cam);
       const vis=a.g.visible&&tmp.z<1&&dist<150&&Math.abs(tmp.x)<1.2&&Math.abs(tmp.y)<1.2;
-      a.tag.style.display=vis?'':'none';
-      if(vis)a.tag.style.transform='translate('+((tmp.x*.5+.5)*w).toFixed(1)+'px,'+((-tmp.y*.5+.5)*h).toFixed(1)+'px) translate(-50%,-100%)';
+      if(a.tagV!==vis){a.tagV=vis;a.tag.style.display=vis?'':'none';}
+      if(vis){const t='translate('+((tmp.x*.5+.5)*w).toFixed(1)+'px,'+((-tmp.y*.5+.5)*h).toFixed(1)+'px) translate(-50%,-100%)';if(a.tagT!==t){a.tagT=t;a.tag.style.transform=t;}}
     });
   }
 
@@ -319,7 +467,6 @@
   // ---------- créer / rejoindre / quitter ----------
   function startHost(){
     return new Promise(resolve=>{
-      if(!window.Peer){toast('Le module multijoueur (PeerJS) n’a pas pu être chargé : vérifie ta connexion.');return resolve(false);}
       if(connecting)return resolve(false);
       connecting=true;let tries=0;
       const attempt=()=>{
@@ -341,13 +488,13 @@
           }else if(e.type!=='peer-unavailable')console.warn('[Multijoueur]',e);
         });
       };
-      attempt();
+      loadPeer().then(attempt,()=>{connecting=false;toast(PEER_FAIL);resolve(false);});
     });
   }
   function joinRoom(raw){
     const c=normalizeCode(raw);
     if(!c){toast('Colle le lien d’invitation ou le code à 6 caractères de ton ami.');return;}
-    if(!window.Peer){toast('Le module multijoueur (PeerJS) n’a pas pu être chargé : vérifie ta connexion.');return;}
+    if(!window.Peer){toast('Connexion à la partie '+c+'…',15000);loadPeer().then(()=>joinRoom(raw),()=>toast(PEER_FAIL));return;}
     if(role||peer)leave(true);
     connecting=true;welcomed=false;toast('Connexion à la partie '+c+'…',15000);updateUI();
     const p=new Peer(undefined,PEER_OPTS);peer=p;
@@ -372,7 +519,7 @@
     if(hostConn){try{hostConn.close();}catch(e){}hostConn=null;}
     if(peer){try{peer.destroy();}catch(e){}peer=null;}
     players.forEach(p=>disposeAvatar(p.av));players.clear();
-    code='';hostId='';myId='';known=new Map();lastLookSig='';
+    code='';hostId='';myId='';known=new Map();lastLookSig='';lastPV=-1;lastBV=null;
     updateUI();
     if(!quiet&&was)toast('Tu as quitté la partie. Le monde reste sur ton écran.');
   }
@@ -399,7 +546,7 @@
   }
   function closePanel(){panel.hidden=true;joinBtn.setAttribute('aria-expanded','false');}
   function openPanel(){
-    ['settingsPanel','charPanel'].forEach(id=>{const el=$(id);if(el)el.hidden=true;});
+    ['buildPanel','settingsPanel','charPanel'].forEach(id=>{const el=$(id);if(el)el.hidden=true;});
     ['settingsBtn','charBtn'].forEach(id=>{const el=$(id);if(el)el.setAttribute('aria-expanded','false');});
     panel.hidden=false;joinBtn.setAttribute('aria-expanded','true');codeIn.focus();
   }
@@ -450,7 +597,7 @@
     }
     scanT+=dt*1000;
     if(scanT>=SCAN_MS){
-      scanT=0;scanBricks();
+      scanT=0;if(bricksChanged())scanBricks();
       try{const look=myLook(),sig=JSON.stringify(look);if(sig!==lastLookSig){lastLookSig=sig;sendAll({t:'look',look});}}   // apparence modifiée : on prévient les autres
       catch(e){}
     }

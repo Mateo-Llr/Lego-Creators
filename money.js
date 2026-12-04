@@ -12,12 +12,41 @@
     {v:1000,  css:'#1e5aa8',hex:0x1E5AA8,rough:.4,w:5.5},
     {v:10000, css:'#a23fd0',hex:0x8A2BC0,rough:.4,w:.5}
   ];
-  const TARGET=14,RMIN=4,RMAX=20,DESPAWN=46,PICK=1.3;
+  const TARGET=14,RMIN=4,RMAX=20,DESPAWN=46,PICK=1.3,FLIGHT_DURATION=.28,SFX_VOLUME=.25;
 
   // ================= Compteur (HUD) =================
   const studsEl=document.getElementById('studs'),iconEl=document.getElementById('studIcon'),countEl=document.getElementById('studCount');
   let total=0,shown=0;
-  const fmt=n=>Math.round(n).toLocaleString('fr-FR');
+  const nf=new Intl.NumberFormat('fr-FR'),fmt=n=>nf.format(Math.round(n));let lastTxt='0';
+  const coinSounds=Array.from({length:6},(_,i)=>new Audio('assets/sounds/coin'+(i+1)+'.WAV'));
+  const blueCoinSound=new Audio('assets/sounds/coinblue.WAV');
+  const purpleCoinSound=new Audio('assets/sounds/coinpurple.WAV');
+  const counterSound=new Audio('assets/sounds/counter1.WAV');
+  const blueCounterSound=new Audio('assets/sounds/counterblue.WAV');
+  [...coinSounds,blueCoinSound,purpleCoinSound,counterSound,blueCounterSound].forEach(sound=>{sound.preload='auto';});
+  function playSound(sound,label){
+    const playback=sound.cloneNode();
+    playback.volume=SFX_VOLUME;
+    playback.play().catch(error=>console.warn('Lecture du son '+label+' impossible :',error));
+  }
+  function playPickupSound(tier){
+    if(tier===2)playSound(blueCoinSound,'coinblue');
+    else if(tier===3)playSound(purpleCoinSound,'coinpurple');
+    else playSound(coinSounds[Math.floor(Math.random()*coinSounds.length)],'coin');
+  }
+  function playCounterSound(tier){
+    if(tier===2)playSound(blueCounterSound,'counterblue');
+    else playSound(counterSound,'counter1');
+  }
+  function hudTarget(){
+    const r=iconEl.getBoundingClientRect(),x=(r.left+r.width/2)/innerWidth*2-1,y=1-(r.top+r.height/2)/innerHeight*2;
+    const distance=12,halfHeight=Math.tan(THREE.MathUtils.degToRad(cam.fov/2))*distance;
+    const direction=cam.getWorldDirection(new THREE.Vector3());
+    const right=new THREE.Vector3(1,0,0).applyQuaternion(cam.quaternion);
+    const up=new THREE.Vector3(0,1,0).applyQuaternion(cam.quaternion);
+    return cam.position.clone().addScaledVector(direction,distance)
+      .addScaledVector(right,x*halfHeight*cam.aspect).addScaledVector(up,y*halfHeight);
+  }
   function setIcon(tier){iconEl.style.setProperty('--stud',TIERS[tier].css);iconEl.classList.remove('pop');void iconEl.offsetWidth;iconEl.classList.add('pop');}
   window.addStuds=(n,tier)=>{total=Math.max(0,total+(n|0));if(tier!==undefined)setIcon(tier);};
   window.getStuds=()=>total;
@@ -64,9 +93,14 @@
           coin=new THREE.Mesh(tile?BrickTile.geometry:coinGeo,tierMat(tier)),y=g+(tile?BrickTile.size.x/2:4*MM)+.1;   // pièce debout : hauteur = diamètre
     coin.castShadow=true;coin.receiveShadow=true;coin.rotation.x=Math.PI/2;
     m.add(coin);m.position.set(x,y,z);m.rotation.y=Math.random()*6.283;scene.add(m);
-    items.push({m,coin,tier,y,ph:Math.random()*6.283,life:-1});
+    items.push({m,coin,tier,y,ph:Math.random()*6.283});
   }
-  function remove(i){scene.remove(items[i].m);items.splice(i,1);}
+  function remove(i){
+    const it=items[i];
+    scene.remove(it.m);
+    if(it.flightMaterial)it.flightMaterial.dispose();
+    items.splice(i,1);
+  }
 
   window.moneyUpdate=function(dt){
     if(typeof pl==='undefined'||typeof ground!=='function'||typeof blocked!=='function')return;
@@ -75,20 +109,36 @@
     if(spawnT<=0&&items.length<TARGET&&tileState!=='wait'){spawnT=.12;try{trySpawn();}catch(e){}}
     for(let i=items.length-1;i>=0;i--){
       const it=items[i],m=it.m;
-      if(it.life>=0){                                                                  // animation de ramassage
-        it.life-=dt;m.position.y+=dt*7;m.rotation.y+=dt*18;m.scale.setScalar(Math.max(.001,it.life/.25));
-        if(it.life<=0)remove(i);continue;
+      if(it.flight!==undefined){
+        it.flight+=dt;
+        const progress=Math.min(1,it.flight/FLIGHT_DURATION),ease=progress*progress*(3-2*progress);
+        m.position.copy(it.start).lerp(hudTarget(),ease);
+        m.position.addScaledVector(cam.up,Math.sin(progress*Math.PI)*2);
+        m.rotation.y+=dt*18;
+        m.scale.copy(it.startScale).multiplyScalar(Math.max(.01,1-ease*.8));
+        if(progress>=1){
+          addStuds(TIERS[it.tier].v,it.tier);
+          playCounterSound(it.tier);
+          remove(i);
+        }
+        continue;
       }
       const dx=m.position.x-pl.x,dz=m.position.z-pl.z,d2=dx*dx+dz*dz;
       if(d2>DESPAWN*DESPAWN){remove(i);continue;}
       m.rotation.y+=dt*3.2;m.position.y=it.y+Math.sin(t*3+it.ph)*.08;
-      if(d2<PICK*PICK&&Math.abs(it.y-(pl.y+1))<2.8){it.life=.25;addStuds(TIERS[it.tier].v,it.tier);}
+      if(d2<PICK*PICK&&Math.abs(it.y-(pl.y+1))<2.8){
+        it.flight=0;it.start=m.position.clone();it.startScale=m.scale.clone();
+        playPickupSound(it.tier);
+        it.flightMaterial=it.coin.material.clone();
+        it.coin.material=it.flightMaterial;it.flightMaterial.depthTest=false;it.flightMaterial.depthWrite=false;
+        it.coin.renderOrder=1000;it.coin.castShadow=false;it.coin.receiveShadow=false;
+      }
     }
     // le chiffre « roule » vers le total, comme dans les jeux
     if(shown!==total){
       const diff=total-shown;shown+=Math.abs(diff)<1?diff:diff*Math.min(1,dt*9);
       if(Math.abs(total-shown)<.5)shown=total;
-      countEl.textContent=fmt(shown);
+      const txt=fmt(shown);if(txt!==lastTxt){lastTxt=txt;countEl.textContent=txt;}
     }
   };
 })();
