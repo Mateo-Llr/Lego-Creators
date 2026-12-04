@@ -1,16 +1,108 @@
 <!DOCTYPE html>
-<html lang="fr">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="0;url=Brick%20World.html">
-  <title>Brick World</title>
-</head>
-<body>
-  <p><a id="gameLink" href="Brick%20World.html">Ouvrir Brick World</a></p>
-  <script>
-    const target = new URL('Brick%20World.html' + location.search + location.hash, location.href);
-    location.replace(target.href);
-  </script>
-</body>
-</html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#1b72f2">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Brick World">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<title>Brick World</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bree+Serif&family=Lilita+One&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head><body>
+<details class="p" id="help">
+  <summary><span class="logo"><i>Brick World</i></span></summary>
+  <div class="help-content">ZQSD / flèches : marcher · Maj : courir · Espace : sauter (maintenir = plus haut)<br>Glisser : caméra (ou A / E) · Molette : zoom<br>Le monde s'étend en explorant : proche détaillé, lointain simplifié.<br><b>B</b> : mode construction · clic : poser · clic droit : retirer<br>1-4 : pièce · C : couleur · T / F : texture suivante · <b>I</b> : objet suivant (réappuyer pour libérer) · <b>R</b> : se casser en pièces puis réapparaître · G : effets · glisser un PNG sur la page pour importer un visage (+ / − : taille) · N : nouveau monde<br>Multijoueur : <b>Inviter</b> pour créer une partie, <b>Rejoindre</b> pour saisir le code reçu.<br>Pièces à ramasser : gris 10 · or 100 · bleu 1 000 · violet 10 000<br><small id="seed"></small></div>
+</details>
+<div id="vig"></div>
+<div id="hud">
+  <div id="hudLeft">
+    <div id="studs" role="status" aria-label="Argent"><span id="studIcon" aria-hidden="true"></span><span id="studCount">0</span></div>
+    <div id="hearts" role="img" aria-label="Points de vie"></div>
+  </div>
+  <div id="portrait" aria-hidden="true"></div>
+</div>
+<div id="bar" role="toolbar" aria-label="Contrôles du jeu">
+  <button id="modeBtn" type="button" aria-pressed="false"></button>
+  <span class="toolbar-separator" aria-hidden="true"></span>
+  <button id="pieceBtn" type="button" title="Choisir le type de pièce"><span id="pieceName"></span></button>
+  <button id="colorBtn" type="button" title="Choisir la couleur"><span id="colorChip"></span><span id="colorName"></span></button>
+  <button id="faceBtn" type="button" title="Changer de visage"></button>
+  <button id="importBtn" class="icon-button" type="button" title="Importer un visage" aria-label="Importer un visage">📁</button>
+  <button id="newWorldBtn" class="icon-button" type="button" title="Nouveau monde" aria-label="Nouveau monde">🎲</button>
+  <button id="charBtn" class="icon-button" type="button" title="Personnage" aria-label="Personnage" aria-expanded="false" aria-controls="charPanel">🧍</button>
+  <button id="settingsBtn" class="icon-button" type="button" title="Options" aria-label="Options" aria-expanded="false" aria-controls="settingsPanel">⚙</button>
+  <section id="settingsPanel" aria-label="Options du jeu" hidden>
+    <h2 class="panel-title">Options du jeu</h2>
+    <label class="setting-row"><span>Effets visuels</span><input id="fxToggle" type="checkbox"></label>
+    <label class="setting-row"><span>Tourner les pièces</span><input id="rotationToggle" type="checkbox"></label>
+    <div class="option-group"><span class="group-label">Type de pièce</span><div id="typeOptions"></div></div>
+    <div class="option-group"><span class="group-label">Couleur</span><div id="colorOptions"></div></div>
+  </section>
+  <span class="toolbar-separator" aria-hidden="true"></span>
+  <button id="inviteBtn" class="network-button" type="button" title="Créer une partie et inviter un ami" aria-label="Créer une partie et inviter un ami"><span class="ico" aria-hidden="true">👥</span><span class="lbl"> Inviter</span></button>
+  <button id="joinBtn" class="network-button" type="button" title="Rejoindre la partie d’un ami" aria-label="Rejoindre la partie d’un ami" aria-expanded="false" aria-controls="netPanel"><span class="ico" aria-hidden="true">🚪</span><span class="lbl"> Rejoindre</span></button>
+  <button id="netStatus" class="network-status" type="button" title="Copier le lien d’invitation" aria-label="Copier le lien d’invitation" hidden></button>
+  <section id="netPanel" aria-label="Rejoindre une partie" hidden>
+    <h2 class="panel-title">Multijoueur</h2>
+    <label class="net-field"><span>Ton pseudo</span><input id="netName" type="text" maxlength="16" autocomplete="nickname" placeholder="Joueur"></label>
+    <label class="net-field"><span>Code ou lien d’invitation</span><input id="netCode" type="text" maxlength="120" autocomplete="off" autocapitalize="characters" placeholder="Ex. ABC123"></label>
+    <button id="netGo" class="net-go" type="button"><span class="ico" aria-hidden="true">🚪</span> Rejoindre</button>
+  </section>
+</div>
+<section id="charPanel" aria-label="Personnalisation du personnage" hidden>
+  <div id="charTabs" role="tablist" aria-label="Catégories">
+    <button type="button" class="char-tab" data-tab="skin" role="tab" title="Couleur de peau" aria-label="Couleur de peau"><span class="tab-dot tab-skin"></span></button>
+    <button type="button" class="char-tab" data-tab="head" role="tab" title="Tête" aria-label="Tête"><span class="tab-ico" aria-hidden="true">☺</span></button>
+    <button type="button" class="char-tab" data-tab="hair" role="tab" title="Coiffure" aria-label="Coiffure"><span class="tab-ico" aria-hidden="true">💇</span></button>
+    <button type="button" class="char-tab" data-tab="hairColor" role="tab" title="Couleur des cheveux" aria-label="Couleur des cheveux"><span class="tab-dot tab-hairc"></span></button>
+    <button id="charClose" class="char-close" type="button" title="Fermer" aria-label="Fermer">✕</button>
+  </div>
+  <div class="char-body">
+    <div class="option-group" data-tab="skin"><div id="skinOptions"></div></div>
+    <div class="option-group" data-tab="head"><div id="headOptions"></div></div>
+    <div class="option-group" data-tab="hair"><div id="hairOptions"></div></div>
+    <div class="option-group" data-tab="hairColor"><div id="hairColorOptions"></div></div>
+    <p id="skinNote" hidden>Aucune partie « peau » n'a été détectée sur le personnage : voir la console (F12).</p>
+  </div>
+  <p id="hairCredit">Modèles LDraw : torse 76382 et jambes 73200b (Magnus Forsberg), têtes et coiffures disponibles dans leurs dossiers (auteurs indiqués dans les fichiers), licence <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. <a href="https://library.ldraw.org/" target="_blank" rel="noopener noreferrer">Bibliothèque LDraw</a>.</p>
+</section>
+<div id="charTitle" aria-live="polite"><span id="charKicker"></span><strong id="charName"></strong></div>
+<div id="netTags" aria-hidden="true"></div>
+<div id="netToast" role="status" aria-live="polite" hidden></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/OBJLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/LDrawLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/math/SimplexNoise.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/SSAOShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/FXAAShader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/MaskPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/SSAOPass.js"></script>
+<script src="core.js"></script>
+<script src="palette.js"></script>
+<script src="connectors.js"></script>
+<script src="assets/heads/catalog.js"></script>
+<script src="assets/custom_heads/catalog.js"></script>
+<script src="assets/hairs/catalog.js"></script>
+<script src="assets/items/catalog.js"></script>
+<script src="figure.js"></script>
+<script src="world-parts.js"></script>
+<script src="tiles.js"></script>
+<script src="hud.js"></script>
+<script src="money.js"></script>
+<script src="app.js"></script>
+<script src="customize.js"></script>
+<script src="touch.js"></script>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="network.js"></script>
+</body></html>

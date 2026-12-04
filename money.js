@@ -45,7 +45,13 @@
     return g;
   }
   const coinGeo=roundPlate1x1();
-  const mats=TIERS.map(t=>new THREE.MeshStandardMaterial({color:t.hex,roughness:t.rough}));
+  // Forme : la vraie tuile LDraw 15570 (tiles.js). L'ancien modèle généré ne sert plus que de repli si le fichier est introuvable.
+  // Matière : METALLIC=true → encre métallique de la tuile (même couleur que l'icône du HUD) ; false → plastique mat d'origine.
+  const METALLIC=true;
+  const plain=TIERS.map(t=>new THREE.MeshStandardMaterial({color:t.hex,roughness:t.rough}));
+  const tierMat=i=>METALLIC&&window.BrickTile?BrickTile.material(TIERS[i].css):plain[i];
+  let tileState=window.BrickTile?'wait':'fail';   // aucune pièce n'apparaît tant que la tuile charge : jamais le mauvais modèle à l'écran
+  if(window.BrickTile)BrickTile.ready().then(()=>{tileState='ok';},()=>{tileState='fail';});
   const items=[];let t=0,spawnT=0;
   const pickTier=()=>{const sum=TIERS.reduce((a,x)=>a+x.w,0);let r=Math.random()*sum;for(let i=0;i<TIERS.length;i++){r-=TIERS[i].w;if(r<=0)return i;}return 0;};
 
@@ -54,7 +60,8 @@
     const g=ground(x,pl.y+STEP+.01,z);
     if(typeof g!=='number'||!isFinite(g)||g>pl.y+STEP*2.5||g<pl.y-6)return;            // surface atteignable seulement
     if(blocked(x,g+.1,z))return;                                                       // pas dans une brique
-    const tier=pickTier(),m=new THREE.Group(),coin=new THREE.Mesh(coinGeo,mats[tier]),y=g+4*MM+.1;
+    const tier=pickTier(),m=new THREE.Group(),tile=tileState==='ok',
+          coin=new THREE.Mesh(tile?BrickTile.geometry:coinGeo,tierMat(tier)),y=g+(tile?BrickTile.size.x/2:4*MM)+.1;   // pièce debout : hauteur = diamètre
     coin.castShadow=true;coin.receiveShadow=true;coin.rotation.x=Math.PI/2;
     m.add(coin);m.position.set(x,y,z);m.rotation.y=Math.random()*6.283;scene.add(m);
     items.push({m,coin,tier,y,ph:Math.random()*6.283,life:-1});
@@ -65,7 +72,7 @@
     if(typeof pl==='undefined'||typeof ground!=='function'||typeof blocked!=='function')return;
     t+=dt;
     spawnT-=dt;
-    if(spawnT<=0&&items.length<TARGET){spawnT=.12;try{trySpawn();}catch(e){}}
+    if(spawnT<=0&&items.length<TARGET&&tileState!=='wait'){spawnT=.12;try{trySpawn();}catch(e){}}
     for(let i=items.length-1;i>=0;i--){
       const it=items[i],m=it.m;
       if(it.life>=0){                                                                  // animation de ramassage

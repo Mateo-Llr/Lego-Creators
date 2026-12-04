@@ -12,6 +12,8 @@
 // Ce qui est synchronisé :
 //   · le monde (même graine => même île, maisons, arbres, relief)
 //   · la position / l'animation de chaque joueur (avatars + pseudo au-dessus)
+//   · l'apparence de chaque joueur : tête, couleur de peau, coiffure, couleur des cheveux, objet tenu
+//     (le visage importé depuis un PNG n'est pas transmis : les autres voient la tête par défaut)
 //   · les pièces posées / retirées par les joueurs (placedBricks)
 //   · « nouveau monde » (touche N / bouton 🎲) : tout le monde change de monde
 // Pas synchronisé : l'argent ramassé, les vies, les effets de mort.
@@ -99,45 +101,128 @@
     }finally{applying=false;}
   }
 
+  // ---------- apparence (tête, peau, coiffure, couleur des cheveux, objet tenu) ----------
+  const DEFAULT_LOOK={skinColor:0xFAC80A,hairColor:0xD7BA8C,hairStyle:'none',head:null,item:null};
+  const hexOk=v=>Number.isInteger(v)&&v>=0&&v<=0xFFFFFF;
+  const nameOk=(s,n)=>typeof s==='string'&&s.length<=n&&/^[\w.\-]+$/.test(s)?s:null;
+  function cleanLook(l){   // données reçues du réseau : on ne garde que des noms de fichiers sûrs, qui servent à chercher dans NOS catalogues
+    if(!l||typeof l!=='object')return null;
+    const head=l.head&&typeof l.head==='object'&&nameOk(l.head.file,40)?{file:l.head.file,custom:!!l.head.custom}:null;
+    return {skinColor:hexOk(l.skinColor)?l.skinColor:DEFAULT_LOOK.skinColor,hairColor:hexOk(l.hairColor)?l.hairColor:DEFAULT_LOOK.hairColor,
+      hairStyle:nameOk(l.hairStyle,40)||'none',head,item:nameOk(l.item,40)};
+  }
+  const sRGBhex=col=>col.clone().convertLinearToSRGB().getHex();
+  function myLook(){
+    const ap=typeof window.getCharacterAppearance==='function'?window.getCharacterAppearance():{};
+    let head=null,item=null;
+    try{
+      const h=HEAD_MODELS[faceI<HEAD_MODELS.length?faceI:initialHeadIndex];   // visage importé (PNG) : non transmis, tête par défaut
+      if(h)head={file:h.file,custom:!!h.customHead};
+      if(heldItemIndex>=0&&ITEM_MODELS[heldItemIndex])item=ITEM_MODELS[heldItemIndex].file;
+    }catch(e){}
+    return {
+      skinColor:hexOk(ap.skinColor)?ap.skinColor:sRGBhex(headMaterial.color),
+      hairColor:hexOk(ap.hairColor)?ap.hairColor:sRGBhex(hairMaterial.color),
+      hairStyle:typeof ap.hairStyle==='string'?ap.hairStyle:(typeof selectedHairStyle==='string'?selectedHairStyle:'none'),
+      head,item
+    };
+  }
+  let lastLookSig='';
+
   // ---------- avatars ----------
-  function cloneFigure(){
+  function hairPosition(head){   // même calcul que snapLDrawHairToHead (figure.js), mais pour la tête de l'autre joueur
+    head.updateMatrix();
+    const m=(head.userData.legoConnectors||[]).filter(q=>q.type==='stud'&&q.role==='output').map(q=>({q,
+      position:new THREE.Vector3(...q.position).applyMatrix4(head.matrix),
+      axis:new THREE.Vector3(...q.axis).transformDirection(head.matrix)})).filter(q=>q.axis.y>.9).sort((x,y)=>y.position.y-x.position.y)[0];
+    return m?m.position.clone().addScaledVector(m.axis,-m.q.depth*LDRAW_SCALE):null;
+  }
+  // Copie de la figurine locale, réduite à ce que le joueur distant porte : une seule tête, une coiffure, un objet ;
+  // matériaux propres à l'avatar (couleurs de peau et de cheveux) ; jambes animées par des uniformes propres à l'avatar.
+  function cloneFigure(look,assets){
     if(typeof fig==='undefined'||!fig)return null;
     const src=[];fig.traverse(o=>src.push(o));
     const root=fig.clone(true),dst=[];root.traverse(o=>dst.push(o));
     if(src.length!==dst.length)return null;
-    const mats=new Map(),flashing=typeof ST!=='undefined'&&ST.invuln>0;
-    dst.forEach((o,i)=>{
+    const node=new Map(),origin=new Map();src.forEach((o,i)=>{node.set(o,dst[i]);origin.set(dst[i],o);});
+    const drop=[face,backFace];
+    headModels.forEach(m=>{if(m!==assets.head)drop.push(m);});
+    hairGroups.forEach(g=>{if(g!==assets.hair)drop.push(g);});
+    heldItems.forEach(m=>{if(m!==assets.item)drop.push(m);});
+    drop.forEach(o=>{const d=node.get(o);if(d&&d.parent)d.parent.remove(d);});   // détachées : ni rendues, ni clonées, ni comptées dans la hauteur
+    [assets.head,assets.hair,assets.item].forEach(m=>{const d=m&&node.get(m);if(d)d.visible=true;});
+    if(assets.hair&&assets.head){const pos=hairPosition(assets.head),d=node.get(assets.hair);if(pos&&d)d.position.copy(pos);}
+    const mats=new Map(),extra=[],legMeshes=[];
+    const conv=m=>{if(!mats.has(m))mats.set(m,m.clone());return mats.get(m);};
+    root.traverse(o=>{
       o.layers.set(0);                       // calque 0 seulement : ne doit jamais apparaître dans le médaillon (calque 1)
       if(!o.isMesh)return;
-      const conv=m=>{if(!mats.has(m))mats.set(m,m.clone());return mats.get(m);},sm=src[i].material;
+      const so=origin.get(o),sm=so?so.material:o.material;
       o.material=Array.isArray(sm)?sm.map(conv):conv(sm);
+      if(so&&so.customDepthMaterial)legMeshes.push(o);
     });
-    if(flashing&&typeof flashMaterials!=='undefined')mats.forEach((c,orig)=>{const f=flashMaterials.find(q=>q.material===orig);if(f&&c.color)c.color.copy(f.color);});
-    const map=o=>{const i=src.indexOf(o);return i>=0?dst[i]:null;};
-    const L=(typeof legs!=='undefined'?legs:[]).map(map).filter(Boolean),A=(typeof arms!=='undefined'?arms:[]).map(map).filter(Boolean);
+    const flashing=typeof ST!=='undefined'&&ST.invuln>0;
+    if(flashing&&typeof flashMaterials!=='undefined')mats.forEach((cl,orig)=>{const f=flashMaterials.find(q=>q.material===orig);if(f&&cl.color)cl.color.copy(f.color);});
+    const skinC=lin(look.skinColor),hairC=lin(look.hairColor);
+    (Array.isArray(window.characterSkinMaterials)?window.characterSkinMaterials:[headMaterial]).forEach(m=>{const cl=mats.get(m);if(cl)cl.color.copy(skinC);});
+    const hm=mats.get(hairMaterial);if(hm)hm.color.copy(hairC);
+    const uAL={value:0},uAR={value:0},patch=(sh,norm)=>{legPatch(sh,norm);sh.uniforms.uAL=uAL;sh.uniforms.uAR=uAR;};
+    const hips=mats.get(hipsMat);if(hips)hips.onBeforeCompile=sh=>patch(sh,true);
+    if(legMeshes.length){
+      const dm=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});dm.onBeforeCompile=sh=>patch(sh,false);
+      legMeshes.forEach(o=>{o.customDepthMaterial=dm;});extra.push(dm);   // l'ombre des jambes suit aussi l'animation
+    }
+    const A=(typeof arms!=='undefined'?arms:[]).map(o=>node.get(o)).filter(Boolean);
     root.position.set(0,0,0);root.rotation.set(0,0,0);root.scale.set(1,1,1);root.visible=true;
-    L.concat(A).forEach(o=>o.rotation.set(0,0,0));
-    let top=4.6;try{const b=new THREE.Box3().setFromObject(root);if(isFinite(b.max.y)&&b.max.y>1&&b.max.y<20)top=b.max.y;}catch(e){}
-    return {root,legs:L,arms:A,top,mats:[...mats.values()]};
+    A.forEach(o=>o.rotation.set(0,0,0));
+    let top=4.6;try{const bx=new THREE.Box3().setFromObject(root);if(isFinite(bx.max.y)&&bx.max.y>1&&bx.max.y<20)top=bx.max.y;}catch(e){}
+    return {root,arms:A,uAL,uAR,top,mats:[...mats.values(),...extra]};
   }
   function makeAvatar(p){
-    const col='hsl('+hue(p.id)+' 85% 64%)',g=new THREE.Group();g.rotation.order='YXZ';
-    let part=null;try{part=cloneFigure();}catch(e){console.warn('[Multijoueur] avatar :',e);}
-    if(!part){   // plan B : simple bonhomme en briques si la figurine n'a pas pu être copiée
-      const m=new THREE.Mesh(new THREE.BoxGeometry(.9,2.4,.9),new THREE.MeshStandardMaterial({color:new THREE.Color().setHSL(hue(p.id)/360,.7,.55)}));
-      m.position.y=1.2;m.castShadow=true;part={root:m,legs:[],arms:[],top:2.6,mats:[m.material]};
-    }
-    g.add(part.root);scene.add(g);
+    const col='hsl('+hue(p.id)+' 85% 64%)',g=new THREE.Group();g.rotation.order='YXZ';scene.add(g);
     const tag=document.createElement('div');tag.className='net-tag';tag.textContent=p.name;tag.style.color=col;tagsEl.appendChild(tag);
-    return {g,root:part.root,legs:part.legs,arms:part.arms,top:part.top,mats:part.mats,tag,
+    return {g,root:null,arms:[],uAL:null,uAR:null,top:4.6,mats:[],tag,lookReq:0,
       tx:0,ty:0,tz:0,tr:0,air:false,dead:false,init:false,hv:0,phase:0,airK:0};
   }
-  function disposeAvatar(a){
-    if(!a)return;scene.remove(a.g);a.mats.forEach(m=>{try{m.dispose();}catch(e){}});a.tag.remove();
+  function disposeBody(a){
+    if(a.root)a.g.remove(a.root);
+    a.mats.forEach(m=>{try{m.dispose();}catch(e){}});
+    a.root=null;a.mats=[];a.arms=[];a.uAL=a.uAR=null;
   }
-  function addPlayer(id,name){
+  function disposeAvatar(a){
+    if(!a)return;a.lookReq++;scene.remove(a.g);disposeBody(a);a.tag.remove();
+  }
+  // (Re)construit le corps d'un joueur d'après son apparence : charge au besoin sa tête / coiffure / objet, puis copie la figurine.
+  async function applyLook(p){
+    const a=p.av;if(!a)return;
+    const req=++a.lookReq,look=p.look||DEFAULT_LOOK;let part=null;
+    try{
+      await characterModelsPromise;
+      let hi=look.head?HEAD_MODELS.findIndex(h=>h.file===look.head.file&&!!h.customHead===look.head.custom):-1;
+      if(hi<0)hi=initialHeadIndex;
+      const head=HEAD_MODELS.length?await loadHeadModel(hi):null;
+      const integrated=!!(HEAD_MODELS[hi]&&HEAD_MODELS[hi].customHead);
+      const hair=!integrated&&look.hairStyle!=='none'?await window.loadCharacterHair(look.hairStyle):null;
+      const ii=look.item?ITEM_MODELS.findIndex(q=>q.file===look.item):-1;
+      const item=ii>=0?await loadHeldItem(ii):null;
+      if(p.av!==a||req!==a.lookReq)return;   // joueur parti ou apparence plus récente entre-temps
+      part=cloneFigure(look,{head:head||headModels.get(initialHeadIndex)||null,hair,item});
+    }catch(e){console.warn('[Multijoueur] apparence de '+p.name+' :',e);}
+    if(p.av!==a||req!==a.lookReq)return;
+    if(!part){   // plan B : simple bonhomme en briques si la figurine n'a pas pu être copiée
+      const m=new THREE.Mesh(new THREE.BoxGeometry(.9,2.4,.9),new THREE.MeshStandardMaterial({color:new THREE.Color().setHSL(hue(p.id)/360,.7,.55)}));
+      m.position.y=1.2;m.castShadow=true;part={root:m,arms:[],uAL:null,uAR:null,top:2.6,mats:[m.material]};
+    }
+    disposeBody(a);
+    a.root=part.root;a.arms=part.arms;a.uAL=part.uAL;a.uAR=part.uAR;a.top=part.top;a.mats=part.mats;a.g.add(a.root);
+  }
+  function addPlayer(id,name,look){
     if(!id||id===myId)return null;if(players.has(id))return players.get(id);
-    const p={id,name:cleanName(name)||'Joueur',av:null};p.av=makeAvatar(p);players.set(id,p);return p;
+    const p={id,name:cleanName(name)||'Joueur',look:cleanLook(look),av:null};p.av=makeAvatar(p);players.set(id,p);applyLook(p);return p;
+  }
+  function setLook(p,look){
+    const l=cleanLook(look);if(!l||JSON.stringify(l)===JSON.stringify(p.look))return;
+    p.look=l;applyLook(p);
   }
   function removePlayer(id){const p=players.get(id);if(!p)return null;disposeAvatar(p.av);players.delete(id);return p;}
   function setState(id,m){
@@ -159,8 +244,7 @@
       a.airK+=((a.air?1:0)-a.airK)*lerpK(12,dt);const A=a.airK;
       if(!a.air)a.phase+=a.hv*dt*1.25;
       const sw=Math.sin(a.phase)*sf;
-      if(a.legs[0])a.legs[0].rotation.x=sw*(1-A)-.6*A;
-      if(a.legs[1])a.legs[1].rotation.x=-sw*(1-A)+.4*A;
+      if(a.uAL){a.uAL.value=(sw*(1-A)-.6*A)*.62;a.uAR.value=(-sw*(1-A)+.4*A)*.62;}   // jambes (même facteur que app.js)
       if(a.arms[0]){a.arms[0].rotation.x=-sw*.85*(1-A)-1.2*A;a.arms[0].rotation.z=-.4*A;}
       if(a.arms[1]){a.arms[1].rotation.x=sw*.85*(1-A)-1.2*A;a.arms[1].rotation.z=.4*A;}
       a.g.rotation.x=a.hv*.016;
@@ -191,6 +275,7 @@
       case 'p':setState(id,m);return true;
       case 'add':{const b=cleanBrick(m.b);if(b){remoteAdd(b);needSync=true;}return true;}
       case 'rm':{const b=cleanBrick(m.b);if(b)remoteRemove(b);return true;}
+      case 'look':{const p=players.get(id);if(p)setLook(p,m.look);return true;}
       case 'name':{const p=players.get(id);if(p){p.name=cleanName(m.name)||p.name;if(p.av)p.av.tag.textContent=p.name;}return true;}
       case 'world':if(Number.isInteger(m.seed))applyWorld(m.seed,[]);return true;
     }
@@ -202,11 +287,11 @@
     if(m.t==='hi'){
       if(players.has(id))return;
       if(players.size+1>=MAX_PLAYERS){safeSend(c,{t:'full'});setTimeout(()=>{try{c.close();}catch(e){}},500);return;}
-      const name=cleanName(m.name)||'Joueur',list=[{id:hostId,name:myName}];
-      players.forEach(p=>list.push({id:p.id,name:p.name}));
+      const name=cleanName(m.name)||'Joueur',look=cleanLook(m.look),list=[{id:hostId,name:myName,look:myLook()}];
+      players.forEach(p=>list.push({id:p.id,name:p.name,look:p.look}));
       safeSend(c,{t:'welcome',seed:seed,players:list});sendBricks(c);
-      conns.set(id,c);broadcast({t:'join',id,name},id);
-      addPlayer(id,name);toast(name+' a rejoint la partie');updateUI();return;
+      conns.set(id,c);broadcast({t:'join',id,name,look},id);
+      addPlayer(id,name,look);toast(name+' a rejoint la partie');updateUI();return;
     }
     if(!players.has(id))return;
     if(applyMsg(m,id))broadcast(Object.assign({},m,{id}),id);   // l'hôte relaie aux autres invités
@@ -216,11 +301,11 @@
     switch(m.t){
       case 'welcome':{
         welcomed=true;clearTimeout(joinTimer);connecting=false;role='guest';
-        (Array.isArray(m.players)?m.players:[]).forEach(q=>{if(q&&typeof q.id==='string')addPlayer(q.id,q.name);});
+        (Array.isArray(m.players)?m.players:[]).forEach(q=>{if(q&&typeof q.id==='string')addPlayer(q.id,q.name,q.look);});
         applyWorld(Number.isInteger(m.seed)?m.seed:0,[]);
         const h=players.get(hostId);toast('Connecté'+(h?' à la partie de '+h.name:'')+' !');updateUI();return;}
       case 'bricks':if(Array.isArray(m.list)){m.list.forEach(b=>{b=cleanBrick(b);if(b)remoteAdd(b);});needSync=true;}return;
-      case 'join':if(typeof m.id==='string'){const p=addPlayer(m.id,m.name);if(p)toast(p.name+' a rejoint la partie');updateUI();}return;
+      case 'join':if(typeof m.id==='string'){const p=addPlayer(m.id,m.name,m.look);if(p)toast(p.name+' a rejoint la partie');updateUI();}return;
       case 'leave':{const p=removePlayer(m.id);if(p)toast(p.name+' a quitté la partie');updateUI();return;}
       case 'full':toast('Cette partie est pleine ('+MAX_PLAYERS+' joueurs max).');leave(true);return;
       default:if(typeof m.id==='string')applyMsg(m,m.id);
@@ -270,7 +355,7 @@
     p.on('open',id=>{
       myId=id;hostId=PREFIX+c;code=c;
       const conn=p.connect(PREFIX+c,{reliable:true});
-      conn.on('open',()=>{hostConn=conn;safeSend(conn,{t:'hi',name:myName});});
+      conn.on('open',()=>{hostConn=conn;safeSend(conn,{t:'hi',name:myName,look:myLook()});});
       conn.on('data',onGuestData);
       const lost=()=>{if(role==='guest'){toast('L’hôte a quitté la partie.');leave(true);}};
       conn.on('close',lost);conn.on('error',lost);
@@ -287,7 +372,7 @@
     if(hostConn){try{hostConn.close();}catch(e){}hostConn=null;}
     if(peer){try{peer.destroy();}catch(e){}peer=null;}
     players.forEach(p=>disposeAvatar(p.av));players.clear();
-    code='';hostId='';myId='';known=new Map();
+    code='';hostId='';myId='';known=new Map();lastLookSig='';
     updateUI();
     if(!quiet&&was)toast('Tu as quitté la partie. Le monde reste sur ton écran.');
   }
@@ -363,7 +448,12 @@
       const st=typeof ST!=='undefined'?ST:null;
       sendAll({t:'p',x:r2(pl.x),y:r2(pl.y),z:r2(pl.z),r:r2(fig.rotation.y),a:st&&st.airK>.5?1:0,d:st&&st.dead?1:0});
     }
-    scanT+=dt*1000;if(scanT>=SCAN_MS){scanT=0;scanBricks();}
+    scanT+=dt*1000;
+    if(scanT>=SCAN_MS){
+      scanT=0;scanBricks();
+      try{const look=myLook(),sig=JSON.stringify(look);if(sig!==lastLookSig){lastLookSig=sig;sendAll({t:'look',look});}}   // apparence modifiée : on prévient les autres
+      catch(e){}
+    }
     updateAvatars(dt);updateTags();
   })(last);
 

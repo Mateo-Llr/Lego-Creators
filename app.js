@@ -4,12 +4,23 @@ TYPES.forEach((t,i)=>{
 });
 const colorPalette=makePalette(colorOptions,()=>color,i=>{color=i;ui();});   // palette globale (palette.js)
 modeBtn.onclick=()=>{build=!build;ui();};
-pieceBtn.onclick=()=>{settingsPanel.hidden=false;settingsBtn.setAttribute('aria-expanded','true');typeOptions.scrollIntoView({block:'nearest'});};
-colorBtn.onclick=()=>{settingsPanel.hidden=false;settingsBtn.setAttribute('aria-expanded','true');colorOptions.scrollIntoView({block:'nearest'});};
+function closeSidePanels(){   // un seul menu ouvert à la fois (Personnage / Multijoueur)
+  const cp=document.getElementById('charPanel'),cb=document.getElementById('charBtn'),np=document.getElementById('netPanel'),jb=document.getElementById('joinBtn');
+  if(cp)cp.hidden=true;if(cb)cb.setAttribute('aria-expanded','false');
+  if(np&&!np.hidden){np.hidden=true;if(jb)jb.setAttribute('aria-expanded','false');}
+}
+function openSettings(target){
+  closeSidePanels();settingsPanel.hidden=false;settingsBtn.setAttribute('aria-expanded','true');target.scrollIntoView({block:'nearest'});
+}
+pieceBtn.onclick=()=>openSettings(typeOptions);
+colorBtn.onclick=()=>openSettings(colorOptions);
+// après un clic souris, le bouton garde le focus : Espace (saut) le réactiverait et les touches de déplacement seraient ignorées
+bar.addEventListener('click',e=>{const b=e.target.closest('button');if(b&&e.detail>0)b.blur();});
 faceBtn.onclick=nextFace;
 document.getElementById('importBtn').onclick=()=>fileInput.click();
 document.getElementById('newWorldBtn').onclick=()=>newWorld();
 settingsBtn.onclick=()=>{
+  if(settingsPanel.hidden)closeSidePanels();
   settingsPanel.hidden=!settingsPanel.hidden;
   settingsBtn.setAttribute('aria-expanded',String(!settingsPanel.hidden));
 };
@@ -26,18 +37,19 @@ function ui(){
   modeBtn.classList.toggle('on',build);modeBtn.setAttribute('aria-pressed',String(build));
   pieceName.textContent=TYPES[type][0];
   colorName.textContent=NAMES[color];colorChip.style.backgroundColor='#'+COLORS[color].toString(16).padStart(6,'0');
-  faceBtn.textContent='☺ '+(FACES[faceI]||'Visage importé');
+  const selectedHead=HEAD_MODELS[faceI];
+  faceBtn.textContent='☺ '+(selectedHead?selectedHead.file.replace(/\.dat$/i,''):'Visage importé');
+  faceBtn.title=selectedHead?selectedHead.name:'Visage importé';
   fxToggle.checked=useFX;fxToggle.disabled=!composer;
   rotationToggle.checked=rot;
   typeButtons.forEach((b,i)=>{b.classList.toggle('on',i===type);b.setAttribute('aria-pressed',String(i===type));});
   colorPalette.refresh();
 }
-ui();
 function setupFX(){
   try{
     if(!(THREE.EffectComposer&&THREE.SSAOPass&&THREE.ShaderPass&&THREE.UnrealBloomPass&&THREE.FXAAShader&&THREE.SimplexNoise&&THREE.MaskPass))return;
     composer=new THREE.EffectComposer(renderer);
-    const ssao=new THREE.SSAOPass(scene,cam,innerWidth,innerHeight);   // occlusion ambiante : coins et contacts assombris
+    const ssao=new THREE.SSAOPass(scene,cam,innerWidth,innerHeight);
     ssao.kernelRadius=1.3;ssao.minDistance=.0002;ssao.maxDistance=.006;composer.addPass(ssao);
     composer.addPass(new THREE.ShaderPass({uniforms:{tDiffuse:{value:null}},
       vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
@@ -51,14 +63,34 @@ vec2 q=vUv-.5;c*=1.-dot(q,q)*.5;gl_FragColor=vec4(clamp(c,0.,1.),1.);}`}));
     fxaa=new THREE.ShaderPass(THREE.FXAAShader);composer.addPass(fxaa);
   }catch(e){composer=null;}
 }
-function resize(){
+function resize(ratioChanged){   // ratioChanged : composer.setPixelRatio redimensionne déjà les cibles (avant : deux réallocations à chaque ajustement)
   renderer.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();
-  if(composer){composer.setSize(innerWidth,innerHeight);const pr=renderer.getPixelRatio();fxaa.material.uniforms['resolution'].value.set(1/(innerWidth*pr),1/(innerHeight*pr));}
+  if(composer){
+    if(ratioChanged===true&&composer.setPixelRatio)composer.setPixelRatio(renderer.getPixelRatio());else composer.setSize(innerWidth,innerHeight);
+    const pr=renderer.getPixelRatio();fxaa.material.uniforms['resolution'].value.set(1/(innerWidth*pr),1/(innerHeight*pr));
+  }
 }
-addEventListener('resize',resize);resize();setupFX();resize();ui();
+addEventListener('resize',()=>resize());resize();setupFX();resize();ui();
+renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;   // ombres redessinées à la demande (1 image sur 2 si la machine peine)
+const PR_MAX=Math.min(devicePixelRatio,1.5),PR_MIN=Math.min(PR_MAX,1);let prNow=renderer.getPixelRatio(),prT=0,prSum=0,prN=0,shN=0,frameN=0;
+function adaptResolution(dt){   // résolution dynamique : baisse sous ~30 i/s, remonte si > ~54 i/s
+  prSum+=dt;prN++;prT+=dt;if(prT<1.2)return;
+  const avg=prSum/prN;let next=prNow;
+  if(avg>.033)next=Math.max(PR_MIN,prNow-.05);else if(avg<.0185)next=Math.min(PR_MAX,prNow+.05);
+  prT=prSum=prN=0;
+  if(Math.abs(next-prNow)>.01){prNow=next;renderer.setPixelRatio(prNow);resize(true);}
+}
 
 // ---------- Mouvement : inertie, course, saut variable, animations procédurales ----------
-generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(4);
+generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(60);   // premier remplissage : on charge d'abord les chunks proches
+// Pièces LDraw du monde prêtes (world-parts.js) : on reconstruit le MÊME monde (même graine) avec les vraies formes,
+// sauf si le joueur a déjà posé des pièces ; sa position est conservée.
+if(window.WorldParts)WorldParts.ready().then(()=>{
+  if(placedBricks.size)return;
+  const s=seed,x=pl.x,y=pl.y,z=pl.z,vy=pl.vy;
+  generateWorld(s);syncExtensionChunks(true);processChunkQueue(60);
+  pl.x=x;pl.y=y;pl.z=z;pl.vy=vy;
+}).catch(()=>{});
 const vel={x:0,z:0},lerpK=(r,dt)=>1-Math.exp(-r*dt);
 const ST={coyote:0,buf:0,held:false,cut:false,sq:0,st:0,lean:0,roll:0,step:0,shake:0,phase:0,airK:0,wasG:true,dust:0,t:0,
   camX:pl.x,camY:pl.y+2.8,camZ:pl.z,fov:55,dead:false,deadTimer:0,invuln:0,deathDebris:[]};
@@ -86,16 +118,26 @@ function puff(n,spread,up){
 function die(){
   if(ST.dead)return;
   fig.updateMatrixWorld(true);
+  const isVisibleInFigure=object=>{
+    for(let current=object;current;current=current.parent){
+      if(!current.visible)return false;
+      if(current===fig)return true;
+    }
+    return false;
+  };
   fig.traverse(mesh=>{
-    if(!mesh.isMesh)return;
+    if(!mesh.isMesh||!isVisibleInFigure(mesh))return;
     const center=new THREE.Vector3();
     mesh.geometry.computeBoundingBox();
     mesh.geometry.boundingBox.getCenter(center);
     const part=mesh.clone();
     part.geometry=mesh.geometry.clone();
     part.geometry.translate(-center.x,-center.y,-center.z);
-    part.material=mesh.material.clone();
-    part.material.transparent=true;part.material.depthWrite=false;
+    part.material=Array.isArray(mesh.material)?mesh.material.map(material=>material.clone()):mesh.material.clone();
+    (Array.isArray(part.material)?part.material:[part.material]).forEach(material=>{
+      material.transparent=true;material.depthWrite=false;
+    });
+    part.layers.set(0);part.customDepthMaterial=undefined;   // hors du calque du médaillon ; ombre standard (le shader des jambes déformerait l'ombre des éclats)
     part.position.copy(center.applyMatrix4(mesh.matrixWorld));
     mesh.matrixWorld.decompose(new THREE.Vector3(),part.quaternion,part.scale);
     scene.add(part);
@@ -130,19 +172,26 @@ function updateDeath(dt){
         if(o.vy<1.1){o.settled=true;o.vx=o.vy=o.vz=o.rx=o.ry=o.rz=0;}
       }
     }
-    if(o.life<.5)m.material.opacity=Math.max(0,o.life/.5);
-    if(o.life<=0){scene.remove(m);m.geometry.dispose();m.material.dispose();ST.deathDebris.splice(i,1);}
+    const materials=Array.isArray(m.material)?m.material:[m.material];
+    if(o.life<.5)materials.forEach(material=>material.opacity=Math.max(0,o.life/.5));
+    if(o.life<=0){
+      scene.remove(m);m.geometry.dispose();
+      new Set(materials).forEach(material=>material.dispose());
+      ST.deathDebris.splice(i,1);
+    }
   }
 }
-function newWorld(){generateWorld((Math.random()*2147483647)|0);vel.x=vel.z=0;ST.camX=pl.x;ST.camY=pl.y+2.8;ST.camZ=pl.z;}
+function newWorld(){generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(40);vel.x=vel.z=0;ST.camX=pl.x;ST.camY=pl.y+2.8;ST.camZ=pl.z;}
 let slow=0;const clock=new THREE.Clock();
 (function loop(){
   requestAnimationFrame(loop);const dt=Math.min(.05,clock.getDelta());ST.t+=dt;
   if(k.a)yaw+=1.8*dt;if(k.e)yaw-=1.8*dt;
-  const ix=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0), iz=(k.z||k.w||k.arrowup?1:0)-(k.s||k.arrowdown?1:0);
+  if(window.touchInput&&touchInput.look){yaw-=touchInput.lx*2.6*dt;pitch=Math.max(.05,Math.min(1.4,pitch+touchInput.ly*1.5*dt));}   // joystick droit : caméra
+  let ix=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0), iz=(k.z||k.w||k.arrowup?1:0)-(k.s||k.arrowdown?1:0);
+  const TI=window.touchInput,ta=!!(TI&&TI.active);if(ta){ix=TI.x;iz=TI.z;}   // joystick gauche : déplacement analogique
   const sy=Math.sin(yaw),cy=Math.cos(yaw);
   let mx=-sy*iz+cy*ix, mz=-cy*iz-sy*ix;const il=Math.hypot(mx,mz);if(il>0){mx/=il;mz/=il;}
-  const run=!!k.shift, maxV=!ST.dead&&il>0?(run?11:6.8):0, y0=pl.y;
+  const run=!!k.shift||(ta&&TI.run), maxV=!ST.dead&&il>0?(run?11:6.8)*(ta?Math.min(1,il/.8):1):0, y0=pl.y;
   let g=ground(pl.x,pl.y,pl.z);
   const grounded=pl.y<=g+.02&&pl.vy<=0;
   ST.coyote=grounded?.1:ST.coyote-dt;
@@ -158,7 +207,7 @@ let slow=0;const clock=new THREE.Clock();
   if(!jd&&pl.vy>0&&!ST.cut){pl.vy*=.5;ST.cut=true;}
   if(ST.wasG&&pl.vy<=0&&g<pl.y&&pl.y-g<=STEP+.01)pl.y=g;                                          // descente de marche : on reste collé au sol
   pl.vy-=(pl.vy>0?26:40)*dt;pl.vy=Math.max(pl.vy,-34);pl.y+=pl.vy*dt;
-  if(pl.vy>0&&bricks.some(b=>pl.x+R>b.x-b.w/2&&pl.x-R<b.x+b.w/2&&pl.z+R>b.z-b.d/2&&pl.z-R<b.z+b.d/2&&b.y>=pl.y+4.5&&b.y<pl.y+4.8+pl.vy*dt))pl.vy=0;
+  if(pl.vy>0&&bricksNear(pl.x-R,pl.z-R,pl.x+R,pl.z+R).some(b=>pl.x+R>b.x-b.w/2&&pl.x-R<b.x+b.w/2&&pl.z+R>b.z-b.d/2&&pl.z-R<b.z+b.d/2&&b.y>=pl.y+4.5&&b.y<pl.y+4.8+pl.vy*dt))pl.vy=0;
   let hit=0;if(pl.y<=g){hit=-pl.vy;pl.y=g;pl.vy=0;}
   const onG=pl.y<=g+.02;
   if(hit>6){ST.sq=-Math.min(.2,hit*.012);ST.shake=Math.min(.12,hit*.004);puff(hit>12?9:5,3,1.6);}
@@ -209,9 +258,13 @@ let slow=0;const clock=new THREE.Clock();
   sun.position.set(tx+24,38,tz+16);skyMesh.position.copy(cam.position);
   clouds.forEach(c=>{c.position.x+=dt*.9;if(c.position.x>tx+130)c.position.x=tx-130;if(c.position.x<tx-130)c.position.x=tx+130;
     if(c.position.z>tz+130)c.position.z=tz-130;if(c.position.z<tz-130)c.position.z=tz+130;});sun.target.position.set(tx,0,tz);
-  syncWaterChunks();syncExtensionChunks();processChunkQueue(4);
+  syncWaterChunks();syncExtensionChunks();
+  processChunkQueue(dt>.034?1.5:(chunkQueue.length+waterQueue.length>30?5:3));   // budget en ms : réduit si l'image est déjà lente, augmenté si beaucoup de chunks attendent
   updateGhost();
   moneyUpdate(dt);
+  frameN++;if((frameN&3)===0)updateStudVisibility();
+  adaptResolution(dt);
+  if(++shN>=(dt>.022?2:1)){shN=0;renderer.shadowMap.needsUpdate=true;}
   if(composer&&useFX){
     try{composer.render(dt);}catch(e){composer=null;ui();renderer.render(scene,cam);}
     slow=dt>.045?slow+1:Math.max(0,slow-1);if(slow>150&&useFX){useFX=false;ui();}   // machine lente : on coupe les effets

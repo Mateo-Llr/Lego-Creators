@@ -10,7 +10,7 @@
 (()=>{
   // ---- Réglages de cadrage (à ajuster à l'œil) ----
   const TUNE={
-    headDrop:.14,   // centre de la tête sous le sommet du personnage, en fraction de sa hauteur (plus petit = tête plus basse dans le rond)
+    headDrop:.15,   // centre de la tête sous le sommet du personnage, en fraction de sa hauteur (plus petit = tête plus basse dans le rond)
     frameFrac:.40,  // hauteur visible dans le rond, en fraction de la hauteur du personnage (plus petit = zoom)
     fov:26,         // champ de la caméra du médaillon
     yaw:0,          // 0 = visage pile de face ; Math.PI si on voyait le dos
@@ -62,7 +62,7 @@
   const bgTex=new THREE.CanvasTexture(bgCanvas);bgTex.encoding=THREE.sRGBEncoding;
   const circ=new THREE.CircleGeometry(1,72);
   const bg=new THREE.Mesh(circ,new THREE.MeshBasicMaterial({map:bgTex,depthTest:false,depthWrite:false,toneMapped:false}));
-  let rt=null,face=null;
+  let rt=null,hudFace=null;
   hudScene.add(bg);
 
   // lumières propres au médaillon (calque 1 : n'éclairent pas le monde)
@@ -80,10 +80,10 @@
     if(!rt||rt.width!==s){
       if(rt)rt.dispose();
       rt=new THREE.WebGLRenderTarget(s,s,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat});
-      if(!face){face=new THREE.Mesh(circ,new THREE.MeshBasicMaterial({transparent:true,depthTest:false,depthWrite:false,toneMapped:false}));hudScene.add(face);}
-      face.material.map=rt.texture;face.material.needsUpdate=true;
+      if(!hudFace){hudFace=new THREE.Mesh(circ,new THREE.MeshBasicMaterial({transparent:true,depthTest:false,depthWrite:false,toneMapped:false}));hudScene.add(hudFace);}
+      hudFace.material.map=rt.texture;hudFace.material.needsUpdate=true;
     }
-    face.position.set(cx,cy,1);face.scale.set(R,R,1);
+    hudFace.position.set(cx,cy,1);hudFace.scale.set(R,R,1);
   }
   addEventListener('resize',layout);
   window.hudTune=TUNE;   // réglage en direct depuis la console : hudTune.headDrop=.25
@@ -142,7 +142,6 @@
     }catch(e){fail('calibrage',e);m=null;renderer.setRenderTarget(null);}
     cal=(m&&m.top-m.bot>.3)?m:(box&&box.max.y-box.min.y>.3&&box.max.y-box.min.y<60?{bot:box.min.y,top:box.max.y}:{bot:0,top:5});
   }
-
   let drew=false,lastFace=null,nextShot=0;
   window.hudRender=function(dt){
     if(typeof fig==='undefined'||!fig)return;
@@ -174,7 +173,7 @@
       }
     }
     try{
-      if(face)face.visible=drew;                      // sans image valide : fond étoilé seul, jamais d'écran noir
+      if(hudFace)hudFace.visible=drew;                // sans image valide : fond étoilé seul, jamais d'écran noir
       renderer.autoClear=false;renderer.clearDepth();
       renderer.render(hudScene,hudCam);
     }catch(e){fail('affichage',e);}
@@ -186,21 +185,53 @@
   let capRT=null,capSize=0;
   const toSRGB=new Uint8ClampedArray(256);
   for(let i=0;i<256;i++){const v=i/255;toSRGB[i]=255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055);}
-  window.hudCapture=function(size){
+  window.hudCapture=async function(size,headIndex,hairStyle){
     size=size||128;
     if(typeof fig==='undefined'||!fig||!fig.visible)return null;
+    let requestedHead=null;
+    if(Number.isInteger(headIndex)){
+      if(headIndex<0||headIndex>=HEAD_MODELS.length)throw new RangeError('Index de tête invalide : '+headIndex);
+      requestedHead=await loadHeadModel(headIndex);
+      if(!requestedHead)return null;
+    }
+    const hairRequested=typeof hairStyle==='string';
+    const previewHead=HEAD_MODELS[Number.isInteger(headIndex)?headIndex:faceI];
+    const hideSeparateHair=Number.isInteger(headIndex)||!!(previewHead&&previewHead.customHead);
+    if(hairRequested&&hairStyle!=='none'&&!hideSeparateHair){
+      const hairGroup=await window.loadCharacterHair(hairStyle);
+      if(!hairGroup)return null;
+    }
     renderer.getClearColor(hold);const ca=renderer.getClearAlpha();
     if(!capRT||capSize!==size){
       if(capRT)capRT.dispose();
       capRT=new THREE.WebGLRenderTarget(size,size,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat});capSize=size;
     }
     let out=null;
+    const headVisibility=[],hairVisibility=[];
+    const textureFaceVisible=face.visible,backFaceVisible=backFace.visible;
+    const previousCalibration=cal;
     try{
       fig.traverse(o=>o.layers.enable(1));
+      if(requestedHead){
+        headModels.forEach(model=>{
+          headVisibility.push([model,model.visible]);
+          model.visible=model===requestedHead;
+        });
+        face.visible=false;backFace.visible=false;
+      }
+      if(hairRequested||hideSeparateHair){
+        hairGroups.forEach((group,name)=>{
+          hairVisibility.push([group,group.visible]);
+          if(!hideSeparateHair&&name===hairStyle){try{snapLDrawHairToHead(group);}catch(e){}}
+          group.visible=!hideSeparateHair&&hairRequested&&name===hairStyle&&!!group.userData.loaded;
+        });
+      }
       pushPose();
-      if(!cal)calibrate();
+      if(requestedHead){cal=null;calibrate();}
+      else if(!cal)calibrate();
       const Hh=cal.top-cal.bot,hy=cal.top-TUNE.headDrop*Hh;
-      const fh=TUNE.frameFrac*Hh/.9,d=(fh/2)/Math.tan(THREE.MathUtils.degToRad(TUNE.fov/2));
+      const R=portrait.getBoundingClientRect().width/2;
+      const fh=TUNE.frameFrac*Hh/((R-TUNE.ring)/R),d=(fh/2)/Math.tan(THREE.MathUtils.degToRad(TUNE.fov/2));
       pcam.fov=TUNE.fov;pcam.updateProjectionMatrix();
       pcam.position.set(0,hy,d);pcam.lookAt(0,hy,0);
       pKey.position.set(-d*.8,hy+d*.8,d*.6);pKey.target.position.set(0,hy,0);
@@ -221,10 +252,17 @@
     }catch(e){fail('capture',e);}
     finally{
       try{popPose();}catch(e){fail('pose',e);}
+      headVisibility.forEach(([model,visible])=>{model.visible=visible;});
+      hairVisibility.forEach(([group,visible])=>{group.visible=visible;});
+      face.visible=textureFaceVisible;backFace.visible=backFaceVisible;
+      if(requestedHead)cal=previousCalibration;
       renderer.setRenderTarget(null);renderer.setClearColor(hold,ca);
     }
     return out;
   };
-  window.hudInvalidate=()=>{nextShot=0;};   // force le médaillon du HUD à se redessiner (ex. après un changement de peau)
+  window.hudInvalidate=recalibrate=>{
+    if(recalibrate){cal=null;drew=false;}
+    nextShot=0;
+  };   // force le médaillon du HUD à se redessiner (ex. après un changement de peau)
   layout();
 })();

@@ -25,7 +25,8 @@ const cam=new THREE.PerspectiveCamera(55,1,.5,400);
 const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:false,uniforms:{sun:{value:new THREE.Vector3(24,38,16).normalize()}},
   vertexShader:'varying vec3 v;void main(){v=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
   fragmentShader:'varying vec3 v;uniform vec3 sun;void main(){float h=clamp(v.y,0.,1.);vec3 c=mix(vec3(.84,.93,1.),vec3(.27,.58,.93),pow(h,.55));float d=max(dot(v,sun),0.);c+=vec3(1.,.9,.7)*(pow(d,220.)*1.2+pow(d,8.)*.16);gl_FragColor=vec4(pow(c,vec3(2.2)),1.);\n#include <encodings_fragment>\n}'});
-const skyMesh=new THREE.Mesh(new THREE.SphereGeometry(300,32,16),skyMat);skyMesh.frustumCulled=false;scene.add(skyMesh);
+const skyMesh=new THREE.Mesh(new THREE.SphereGeometry(300,32,16),skyMat);skyMesh.frustumCulled=false;skyMesh.renderOrder=-1000;   // dessiné en premier : ne masque jamais le terrain lointain
+scene.add(skyMesh);
 try{ // reflets doux du ciel sur le plastique
   const pm=new THREE.PMREMGenerator(renderer),es=new THREE.Scene();es.add(new THREE.Mesh(new THREE.SphereGeometry(100,32,16),skyMat));
   const sb=new THREE.Mesh(new THREE.PlaneGeometry(70,34),new THREE.MeshBasicMaterial({color:new THREE.Color(2.2,2,1.8),side:THREE.DoubleSide}));
@@ -43,11 +44,14 @@ const fill=new THREE.DirectionalLight(0x9cc8ff,.28);fill.position.set(-20,14,-18
 // Océan en tuiles LEGO instanciées + nuages bas-polygones qui dérivent
 const cloudMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:1,flatShading:true,emissive:0xffffff,emissiveIntensity:.4});
 const clouds=[];
-for(let i=0;i<16;i++){const g=new THREE.Group(),n=3+Math.floor(Math.random()*3);
-  for(let j=0;j<n;j++){const m=new THREE.Mesh(new THREE.IcosahedronGeometry(3+Math.random()*2.5,1),cloudMat);m.position.set(j*3.6-n*1.8,Math.random()*1.2,Math.random()*2-1);m.scale.y=.65;g.add(m);}
+for(let i=0;i<16;i++){const n=3+Math.floor(Math.random()*3),parts=[];
+  for(let j=0;j<n;j++){const ico=new THREE.IcosahedronGeometry(3+Math.random()*2.5,1);ico.scale(1,.65,1);ico.translate(j*3.6-n*1.8,Math.random()*1.2,Math.random()*2-1);parts.push(ico);}
+  const g=new THREE.Mesh(mergeGeos(parts),cloudMat);
   g.position.set((Math.random()-.5)*240,32+Math.random()*12,(Math.random()-.5)*240);clouds.push(g);scene.add(g);}
 
 const studGeo=new THREE.CylinderGeometry(SR,SR,SH,20);
+// Tenon de terrain : 12 segments, sans disque du dessous (invisible) → ~2,2× moins de triangles que le tenon des briques
+let terrainStudGeo=(()=>{const g=new THREE.CylinderGeometry(SR,SR,SH,12);g.setIndex(Array.from(g.index.array).slice(0,g.groups[2].start));g.clearGroups();return g;})();
 // Brique réelle : parois de 1,2 mm, plafond de 1 mm, dessous creux avec tubes (⌀ 6,51 mm) et tenons de 4,8 mm.
 // Les tenons de la brique du dessous entrent dans le creux : aucune pièce ne traverse l'autre.
 const geoCache={};
@@ -58,8 +62,13 @@ function mergeGeos(list){
   const g=new THREE.BufferGeometry();
   g.setAttribute('position',new THREE.BufferAttribute(cat(PA),3));g.setAttribute('normal',new THREE.BufferAttribute(cat(NA),3));return g;
 }
-function brickGeo(w,d,h){
-  const key=w+'x'+d+'x'+h;if(geoCache[key])return geoCache[key];
+function brickGeo(w,d,h,lite){
+  const key=w+'x'+d+'x'+h+(lite?'L':'');if(geoCache[key])return geoCache[key];
+  if(lite){   // décor lointain : pas de dessous creux ni de tubes (invisibles) → 4 à 6× moins de triangles
+    const parts=[new THREE.BoxGeometry(w,h,d).translate(0,h/2,0)];
+    for(let i=0;i<w;i++)for(let j=0;j<d;j++)parts.push(terrainStudGeo.clone().translate(-w/2+i+.5,h+SH/2,-d/2+j+.5));
+    return geoCache[key]=mergeGeos(parts);
+  }
   const W=1.2*MM,T=1*MM,r=.05,iw=w/2-W,id=d/2-W,list=[];
   const x=w/2,y=d/2,out=new THREE.Shape();  // contour extérieur à coins arrondis
   out.moveTo(-x+r,-y);out.lineTo(x-r,-y);out.quadraticCurveTo(x,-y,x,-y+r);out.lineTo(x,y-r);out.quadraticCurveTo(x,y,x-r,y);
@@ -74,19 +83,45 @@ function brickGeo(w,d,h){
   for(let i=0;i<w;i++)for(let j=0;j<d;j++)list.push(studGeo.clone().translate(-w/2+i+.5,h+SH/2,-d/2+j+.5)); // tenons
   return geoCache[key]=mergeGeos(list);
 }
-function brickMesh(w,d,h,color,ghost){
+const liteMats={};
+function brickMesh(w,d,h,color,ghost,lite){
   const g=new THREE.Group();
+  if(lite){
+    const m=liteMats[color]||(liteMats[color]=Object.assign(new THREE.MeshStandardMaterial({color:lin(color),roughness:.55,envMapIntensity:.3}),{userData:{shared:true}}));
+    const b=new THREE.Mesh(brickGeo(w,d,h,true),m);b.castShadow=b.receiveShadow=true;b.matrixAutoUpdate=false;g.add(b);
+    return g;
+  }
   const m=new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.5,clearcoat:.22,clearcoatRoughness:.28,envMapIntensity:.3,transparent:!!ghost,opacity:ghost?.55:1});
   const b=new THREE.Mesh(brickGeo(w,d,h),m);b.castShadow=b.receiveShadow=true;g.add(b);
   return g;
 }
 const bricks=[];
+// Grille spatiale : collisions, pose et génération n'examinent plus que les pièces voisines (avant : toutes les pièces, plusieurs fois par image)
+const BRICK_CELL=8,brickGrid=new Map(),bgKey=(i,j)=>(i+4096)*8192+(j+4096);let brickStamp=0;
+function gridAdd(b){
+  const i0=Math.floor((b.x-b.w/2)/BRICK_CELL),i1=Math.floor((b.x+b.w/2)/BRICK_CELL),j0=Math.floor((b.z-b.d/2)/BRICK_CELL),j1=Math.floor((b.z+b.d/2)/BRICK_CELL);
+  b.cellKeys=[];
+  for(let i=i0;i<=i1;i++)for(let j=j0;j<=j1;j++){const k=bgKey(i,j);let s=brickGrid.get(k);if(!s)brickGrid.set(k,s=new Set());s.add(b);b.cellKeys.push(k);}
+}
+function gridRemove(b){
+  if(!b.cellKeys)return;
+  b.cellKeys.forEach(k=>{const s=brickGrid.get(k);if(s){s.delete(b);if(!s.size)brickGrid.delete(k);}});
+  b.cellKeys=null;
+}
+function bricksNear(x0,z0,x1,z1){   // pièces dont une cellule touche le rectangle (sur-ensemble ; les tests précis restent à l'appelant)
+  const out=[],st=++brickStamp,i1=Math.floor(x1/BRICK_CELL),j1=Math.floor(z1/BRICK_CELL);
+  for(let i=Math.floor(x0/BRICK_CELL);i<=i1;i++)for(let j=Math.floor(z0/BRICK_CELL);j<=j1;j++){
+    const s=brickGrid.get(bgKey(i,j));if(!s)continue;
+    for(const b of s)if(b.stamp!==st){b.stamp=st;out.push(b);}
+  }
+  return out;
+}
 const placedBricks=new Map();
-let activeChunkBuild=null;
+let activeChunkBuild=null,liteBricks=false;
 function chunkKeyForWorld(x,z){return Math.floor((x+HALF)/CHUNK_SIZE)+','+Math.floor((z+HALF)/CHUNK_SIZE);}
 function addBrick(w,d,h,cx,y,cz,color,persisted=null){
-  const g=brickMesh(w,d,h,color); g.position.set(cx,y,cz); scene.add(g);
-  const b={g,x:cx,y,z:cz,w,d,h,persisted}; g.userData.brick=b; bricks.push(b);
+  const g=brickMesh(w,d,h,color,false,liteBricks||!!activeChunkBuild); g.position.set(cx,y,cz); scene.add(g);
+  const b={g,x:cx,y,z:cz,w,d,h,persisted}; g.userData.brick=b; b.idx=bricks.push(b)-1; gridAdd(b);
   if(activeChunkBuild){b.chunkOwner=activeChunkBuild;activeChunkBuild.bricks.push(b);}
   if(persisted)persisted.object=b;
   return b;
@@ -94,8 +129,13 @@ function addBrick(w,d,h,cx,y,cz,color,persisted=null){
 // ================= Monde procédural (graine aléatoire à chaque partie, touche N = nouveau monde) =================
 const GN=HALF*2,Lv=new Int8Array(GN*GN),Ty=new Uint8Array(GN*GN),occ=new Uint8Array(GN*GN);
 let seed=0,rs=0,terrainMeshes=[];
-const CHUNK_SIZE=32,DETAIL_RADIUS=1.5,RENDER_RADIUS=8.5,LOD_STEP=4,DISTANT_LOD_STEP=8;
-const extensionChunks=new Map();let chunkQueue=[],lastChunkX=NaN,lastChunkZ=NaN;
+// Streaming : 5 niveaux de détail concentriques (distances en chunks, mesurées depuis la position réelle du joueur)
+const CHUNK_SIZE=32,CS=CHUNK_SIZE,RENDER_RADIUS=8.5,LOD_HYST=.35;
+const LOD_TIERS=[{name:'detail',max:1.5,step:1},{name:'mid',max:3.0,step:2},{name:'far',max:4.5,step:4},{name:'distant',max:RENDER_RADIUS,step:8}];
+const DETAIL_RADIUS=LOD_TIERS[0].max;
+const extensionChunks=new Map();
+let chunkQueue=[],decorQueue=[],disposeQueue=[],waterQueue=[];
+const extCenter={x:NaN,z:NaN,fx:0,fz:0},waterCenter={x:NaN,z:NaN,fx:0,fz:0};
 const rnd=()=>{rs=rs+0x6D2B79F5|0;let t=Math.imul(rs^rs>>>15,1|rs);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};
 const hsh=(x,z,s)=>{let h=Math.imul(x|0,374761393)+Math.imul(z|0,668265263)+Math.imul(s|0,1442695041)|0;h=Math.imul(h^h>>>13,1274126177);return((h^h>>>16)>>>0)/4294967296;};
 const vn=(x,z,s)=>{const xi=Math.floor(x),zi=Math.floor(z),xf=x-xi,zf=z-zi,u=xf*xf*(3-2*xf),v=zf*zf*(3-2*zf),
@@ -109,7 +149,7 @@ const rawExtensionLevel=(ix,iz)=>{
   return Math.round(level*fade);
 };
 const NEIGHBORS=[[-1,0],[1,0],[0,-1],[0,1]];
-const cellL=(ix,iz)=>{
+const cellLSlow=(ix,iz)=>{
   if(ix>=0&&iz>=0&&ix<GN&&iz<GN)return Lv[iz*GN+ix];
   let level=rawExtensionLevel(ix,iz);
   for(const [dx,dz] of NEIGHBORS){
@@ -117,7 +157,38 @@ const cellL=(ix,iz)=>{
     level=Math.min(level,neighbor+1);
   }
   return level;
-};   // niveau en plaques, calculé sans limite hors de l'île de départ
+};
+// Cache : les niveaux d'un chunk sont calculés UNE fois (grille de bruit (32+2)² au lieu de 5 évaluations par cellule),
+// puis réutilisés par le terrain, l'eau, les LOD lointains, les collisions et la pose de pièces.
+const levelCache=new Map();let cacheOn=false,lastLvKey=-1,lastLv=null;
+function computeExtLevels(cx,cz){
+  const sx=cx*CS,sz=cz*CS,W=CS+2,G=new Int8Array(W*W),out=new Int8Array(CS*CS);
+  for(let z=0;z<W;z++)for(let x=0;x<W;x++){
+    const ix=sx+x-1,iz=sz+z-1;
+    G[z*W+x]=(ix>=0&&iz>=0&&ix<GN&&iz<GN)?Lv[iz*GN+ix]:rawExtensionLevel(ix,iz);
+  }
+  for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
+    const i=(z+1)*W+x+1;
+    out[z*CS+x]=Math.min(G[i],G[i-1]+1,G[i+1]+1,G[i-W]+1,G[i+W]+1);
+  }
+  return out;
+}
+function extLevels(cx,cz){
+  const key=(cx+32768)*65536+(cz+32768);
+  if(key===lastLvKey)return lastLv;
+  let arr=levelCache.get(key);
+  if(!arr){
+    arr=computeExtLevels(cx,cz);levelCache.set(key,arr);
+    if(levelCache.size>2400){let n=600;for(const k of levelCache.keys()){levelCache.delete(k);if(--n<=0)break;}}
+  }
+  lastLvKey=key;lastLv=arr;return arr;
+}
+function resetLevelCache(on){levelCache.clear();lastLvKey=-1;lastLv=null;cacheOn=on;}
+const cellL=(ix,iz)=>{
+  if(ix>=0&&iz>=0&&ix<GN&&iz<GN)return Lv[iz*GN+ix];
+  if(!cacheOn)return cellLSlow(ix,iz);   // pendant la génération de l'île, Lv change : pas de cache
+  return extLevels(ix>>5,iz>>5)[((iz&31)<<5)|(ix&31)];   // niveau en plaques, sans limite hors de l'île de départ
+};
 const moist=(wx,wz)=>fbm(wx*.03+50,wz*.03+50,seed+99);
 
 function genTerrain(){   // île : bruit fractal + masque radial, puis lissage (pente max 1 plaque = toujours franchissable)
@@ -141,29 +212,58 @@ function cellHex(x,z,t){
   if(t===3)return 0xFFFFFF;if(t===2)return hsh(x,z,seed)>.5?0x646464:0x969696;if(t===1)return 0xD7BA8C;
   return fbm((x-HALF)*.15,(z-HALF)*.15,seed+5)>.55?0x00852B:0x58AB41;
 }
-function buildTerrain(){   // une brique-cellule par tenon (instanciée) + son tenon
-  terrainMeshes.forEach(m=>{scene.remove(m);m.dispose();});terrainMeshes=[];
-  let n=0;for(let i=0;i<GN*GN;i++)if(Lv[i]>=1)n++;
-  const bg=new THREE.BoxGeometry(.998,1,.998);bg.translate(0,.5,0);
-  bg.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,3,0),75);
-  const sg=studGeo.clone();sg.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,3,0),75);
-  const mat=new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.6,clearcoat:.2,clearcoatRoughness:.32,envMapIntensity:.3});
-  const bx=new THREE.InstancedMesh(bg,mat,n),st=new THREE.InstancedMesh(sg,mat,n);
-  const M=new THREE.Matrix4(),S=new THREE.Vector3(),Q=new THREE.Quaternion(),Pp=new THREE.Vector3();let k2=0;
-  for(let z=0;z<GN;z++)for(let x=0;x<GN;x++){const i=z*GN+x,L=Lv[i];if(L<1)continue;
-    const wx=x-HALF+.5,wz=z-HALF+.5,top=L*P,c=lin(cellHex(x,z,Ty[i]));
-    M.compose(Pp.set(wx,0,wz),Q,S.set(1,top,1));bx.setMatrixAt(k2,M);
-    M.compose(Pp.set(wx,top+SH/2,wz),Q,S.set(1,1,1));st.setMatrixAt(k2,M);
-    bx.setColorAt(k2,c);st.setColorAt(k2,c);k2++;}
-  [bx,st].forEach(m=>{m.castShadow=m.receiveShadow=true;m.frustumCulled=true;scene.add(m);terrainMeshes.push(m);});
+const studMeshes=new Set(),STUD_DIST=40;
+function updateStudVisibility(){   // appelée toutes les quelques images : un chunk garde ses tenons seulement s'il est proche
+  const lim=(STUD_DIST+18)*(STUD_DIST+18);
+  studMeshes.forEach(m=>{const c=m.geometry.boundingSphere.center,dx=c.x-pl.x,dz=c.z-pl.z;m.visible=dx*dx+dz*dz<lim;});
+}
+const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.5,envMapIntensity:.3});
+const LIN_CACHE={};
+function linRGB(hex){let c=LIN_CACHE[hex];if(!c){const o=lin(hex);c=LIN_CACHE[hex]=[o.r,o.g,o.b];}return c;}
+function columnPair(count,cx,cz,mat,blockSrc,studSrc,cy,rad){   // bloc + tenon instanciés, avec sphère englobante propre au chunk
+  const bs=new THREE.Sphere(new THREE.Vector3(cx*CS-HALF+CS/2,cy,cz*CS-HALF+CS/2),rad);
+  const bg=blockSrc.clone(),sg=studSrc.clone();bg.boundingSphere=bs.clone();sg.boundingSphere=bs.clone();
+  const blocks=new THREE.InstancedMesh(bg,mat,count),studs=new THREE.InstancedMesh(sg,mat,count);
+  [blocks,studs].forEach(m=>{m.matrixAutoUpdate=false;m.instanceMatrix.setUsage(THREE.StaticDrawUsage);});studMeshes.add(studs);
+  return{blocks,studs};
+}
+function writeColumn(ma,sa,col,k,wx,wz,top,rgb){
+  const o=k*16;ma[o]=1;ma[o+5]=top;ma[o+10]=1;ma[o+12]=wx;ma[o+14]=wz;ma[o+15]=1;
+  sa[o]=1;sa[o+5]=1;sa[o+10]=1;sa[o+12]=wx;sa[o+13]=top+SH/2;sa[o+14]=wz;sa[o+15]=1;
+  col[k*3]=rgb[0];col[k*3+1]=rgb[1];col[k*3+2]=rgb[2];
+}
+function attachColors(blocks,studs,col){
+  blocks.instanceColor=new THREE.InstancedBufferAttribute(col,3);studs.instanceColor=new THREE.InstancedBufferAttribute(col,3);
+}
+function disposeMesh(m){studMeshes.delete(m);scene.remove(m);m.geometry.dispose();if(m.dispose)m.dispose();}   // m.dispose() libère aussi les buffers d'instances (fuite GPU avant)
+function buildTerrain(){   // une brique-cellule par tenon (instanciée) + son tenon, par chunk de 32×32
+  terrainMeshes.forEach(disposeMesh);terrainMeshes=[];
+  const nc=GN/CS;
+  for(let cj=0;cj<nc;cj++)for(let ci=0;ci<nc;ci++){
+    const sx=ci*CS,sz=cj*CS;let n=0;
+    for(let z=0;z<CS;z++)for(let x=0;x<CS;x++)if(Lv[(sz+z)*GN+sx+x]>=1)n++;
+    if(!n)continue;
+    const {blocks,studs}=columnPair(n,ci,cj,terrainMat,extBlockGeo,terrainStudGeo,3,26);
+    const ma=blocks.instanceMatrix.array,sa=studs.instanceMatrix.array,col=new Float32Array(n*3);let k=0;
+    for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
+      const ix=sx+x,iz=sz+z,i=iz*GN+ix,L=Lv[i];if(L<1)continue;
+      writeColumn(ma,sa,col,k++,ix-HALF+.5,iz-HALF+.5,L*P,linRGB(cellHex(ix,iz,Ty[i])));
+    }
+    attachColors(blocks,studs,col);
+    blocks.castShadow=true;studs.castShadow=false;blocks.receiveShadow=studs.receiveShadow=true;   // les tenons ne projettent pas d'ombre : −85 % de triangles dans la passe d'ombre
+    scene.add(blocks,studs);terrainMeshes.push(blocks,studs);
+  }
 }
 const extBlockGeo=new THREE.BoxGeometry(.998,1,.998);
 extBlockGeo.translate(0,.5,0);
-const extTerrainMat=new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.58,clearcoat:.16,clearcoatRoughness:.3,envMapIntensity:.25});
+extBlockGeo.setIndex(Array.from(extBlockGeo.index.array).filter((_,i)=>i<18||i>=24));extBlockGeo.clearGroups();   // face du dessous supprimée
+const extTerrainMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.5,envMapIntensity:.3});
 const farTerrainMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:1});
 const waterTileMat=new THREE.MeshPhysicalMaterial({color:lin(0x3aa6d8),roughness:.48,clearcoat:.18,clearcoatRoughness:.3,envMapIntensity:.25});
-const waterChunks=new Map(),WATER_RADIUS=8;
-let lastWaterChunkX=NaN,lastWaterChunkZ=NaN;
+const waterChunks=new Map(),WATER_RADIUS=5;   // tuiles détaillées dans la zone visible ; le plan couvre l'horizon
+const waterPlane=new THREE.Mesh(new THREE.PlaneGeometry(1200,1200),waterTileMat);
+waterPlane.rotation.x=-Math.PI/2;waterPlane.position.y=P/2-.012;waterPlane.frustumCulled=false;scene.add(waterPlane);
+function updateWaterPlane(){waterPlane.position.x=Math.round(pl.x/8)*8;waterPlane.position.z=Math.round(pl.z/8)*8;}
 function terrainType(ix,iz,L){
   if(L<1)return 0;
   const mo=moist(ix-HALF+.5,iz-HALF+.5);
@@ -182,74 +282,80 @@ function treeBricks(wx,baseY,wz,trunkHeight,leaf,trunk){
   [6,4,2].forEach((size,i)=>list.push([size,size,H,wx+.5,baseY+(trunkHeight+i)*H,wz+.5,leaf]));
   return list;
 }
-function clearWaterChunk(chunk){
-  chunk.meshes.forEach(m=>{scene.remove(m);m.geometry.dispose();});
+// ---------- Streaming des chunks ----------
+// Recentrage quand le joueur s'est déplacé d'un demi-chunk (au lieu de changer d'index de chunk : pas d'aller-retour sur une frontière)
+function updateCenter(st,force,thr){
+  const fx=(pl.x+HALF)/CS,fz=(pl.z+HALF)/CS;
+  if(!force&&!isNaN(st.x)&&Math.hypot(fx-st.fx,fz-st.fz)<thr)return false;
+  st.fx=fx;st.fz=fz;st.x=Math.floor(fx);st.z=Math.floor(fz);return true;
 }
+function isStartingChunk(cx,cz){return cx>=0&&cz>=0&&cx<GN/CS&&cz<GN/CS;}
+function chunkLevels(cx,cz){
+  if(!isStartingChunk(cx,cz))return extLevels(cx,cz);
+  const a=new Int8Array(CS*CS),sx=cx*CS,sz=cz*CS;
+  for(let z=0;z<CS;z++)for(let x=0;x<CS;x++)a[z*CS+x]=Lv[(sz+z)*GN+sx+x];
+  return a;
+}
+function clearWaterChunk(chunk){chunk.meshes.forEach(disposeMesh);}
 function makeWaterChunk(cx,cz){
-  const sx=cx*CHUNK_SIZE,sz=cz*CHUNK_SIZE;
-  let count=0;
-  for(let z=0;z<CHUNK_SIZE;z++)for(let x=0;x<CHUNK_SIZE;x++)if(cellL(sx+x,sz+z)<1)count++;
+  const lv=chunkLevels(cx,cz);let count=0;
+  for(let i=0;i<CS*CS;i++)if(lv[i]<1)count++;
   if(!count)return null;
-  const bounds=new THREE.Sphere(new THREE.Vector3(sx-HALF+CHUNK_SIZE/2,P,sz-HALF+CHUNK_SIZE/2),24);
-  const blockGeo=extBlockGeo.clone(),waterStudGeo=studGeo.clone();
-  blockGeo.boundingSphere=bounds.clone();waterStudGeo.boundingSphere=bounds.clone();
-  const blocks=new THREE.InstancedMesh(blockGeo,waterTileMat,count);
-  const studs=new THREE.InstancedMesh(waterStudGeo,waterTileMat,count);
-  const M=new THREE.Matrix4(),S=new THREE.Vector3(),Q=new THREE.Quaternion(),Pp=new THREE.Vector3();let k=0;
-  for(let z=0;z<CHUNK_SIZE;z++)for(let x=0;x<CHUNK_SIZE;x++){
-    const ix=sx+x,iz=sz+z;if(cellL(ix,iz)>=1)continue;
-    const wx=ix-HALF+.5,wz=iz-HALF+.5;
-    M.compose(Pp.set(wx,-P/2,wz),Q,S.set(1,P,1));blocks.setMatrixAt(k,M);
-    M.compose(Pp.set(wx,P+SH/2,wz),Q,S.set(1,1,1));studs.setMatrixAt(k,M);k++;
+  const {blocks,studs}=columnPair(count,cx,cz,waterTileMat,extBlockGeo,terrainStudGeo,0,24);
+  const ma=blocks.instanceMatrix.array,sa=studs.instanceMatrix.array,sx=cx*CS,sz=cz*CS;let k=0;
+  for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
+    if(lv[z*CS+x]>=1)continue;
+    const wx=sx+x-HALF+.5,wz=sz+z-HALF+.5,o=k*16;
+    ma[o]=1;ma[o+5]=P;ma[o+10]=1;ma[o+12]=wx;ma[o+13]=-P/2;ma[o+14]=wz;ma[o+15]=1;
+    sa[o]=1;sa[o+5]=1;sa[o+10]=1;sa[o+12]=wx;sa[o+13]=P+SH/2;sa[o+14]=wz;sa[o+15]=1;k++;
   }
-  const meshes=[blocks,studs];
-  meshes.forEach(m=>{m.castShadow=false;m.receiveShadow=true;m.frustumCulled=true;scene.add(m);});
-  return{meshes};
+  blocks.receiveShadow=studs.receiveShadow=true;
+  scene.add(blocks,studs);
+  return{meshes:[blocks,studs]};
 }
 function syncWaterChunks(force){
-  if(force){
-    waterChunks.forEach(clearWaterChunk);
-    waterChunks.clear();
+  updateWaterPlane();
+  if(force){waterChunks.forEach(clearWaterChunk);waterChunks.clear();waterQueue=[];waterCenter.x=NaN;}
+  if(!updateCenter(waterCenter,force,.5))return;
+  const fx=waterCenter.fx,fz=waterCenter.fz,span=Math.ceil(WATER_RADIUS)+1,desired=new Set(),jobs=[];
+  for(let dz=-span;dz<=span;dz++)for(let dx=-span;dx<=span;dx++){
+    const cx=waterCenter.x+dx,cz=waterCenter.z+dz,key=cx+','+cz,d=Math.hypot(cx+.5-fx,cz+.5-fz);
+    if(d>WATER_RADIUS+(waterChunks.has(key)?.5:0))continue;
+    desired.add(key);
+    if(!waterChunks.has(key))jobs.push({key,cx,cz,d});
   }
-  const centerX=Math.floor((pl.x+HALF)/CHUNK_SIZE),centerZ=Math.floor((pl.z+HALF)/CHUNK_SIZE);
-  if(!force&&centerX===lastWaterChunkX&&centerZ===lastWaterChunkZ)return;
-  lastWaterChunkX=centerX;lastWaterChunkZ=centerZ;
-  const desired=new Set();
-  for(let dz=-WATER_RADIUS;dz<=WATER_RADIUS;dz++)for(let dx=-WATER_RADIUS;dx<=WATER_RADIUS;dx++){
-    if(Math.hypot(dx,dz)>WATER_RADIUS)continue;
-    const cx=centerX+dx,cz=centerZ+dz,key=cx+','+cz;desired.add(key);
-    if(!waterChunks.has(key)){
-      const chunk=makeWaterChunk(cx,cz);
-      if(chunk)waterChunks.set(key,chunk);
-    }
-  }
-  waterChunks.forEach((chunk,key)=>{
-    if(!desired.has(key)){clearWaterChunk(chunk);waterChunks.delete(key);}
-  });
+  waterChunks.forEach((chunk,key)=>{if(!desired.has(key)){clearWaterChunk(chunk);waterChunks.delete(key);}});   // les chunks sans eau sont aussi mémorisés (avant : recalculés à chaque changement)
+  waterQueue=jobs.sort((a,b)=>a.d-b.d);
 }
-function isStartingChunk(cx,cz){return cx>=0&&cz>=0&&cx<GN/CHUNK_SIZE&&cz<GN/CHUNK_SIZE;}
-function makeDetailedChunk(cx,cz,chunk){
-  const sx=cx*CHUNK_SIZE,sz=cz*CHUNK_SIZE;let count=0;
-  for(let z=0;z<CHUNK_SIZE;z++)for(let x=0;x<CHUNK_SIZE;x++)if(cellL(sx+x,sz+z)>=1)count++;
+function farHex(ix,iz,L,step){
+  if(L<1)return 0xD7BA8C;
+  const t=terrainType(ix,iz,L);
+  if(step>=4&&t===2)return 0x7D7D7D;       // la roche tachetée devient un gris moyen (évite le scintillement au loin)
+  if(step>=8&&t===0)return 0x2D9A35;       // herbe : vert moyen
+  return terrainHex(ix,iz,L);
+}
+function makeDetailedChunk(cx,cz,chunk){   // relief en colonnes instanciées (rapide) ; les arbres viennent ensuite (decorateChunk)
+  const sx=cx*CS,sz=cz*CS,lv=extLevels(cx,cz);let count=0;
+  for(let i=0;i<CS*CS;i++)if(lv[i]>=1)count++;
   if(!count)return;
-  const bounds=new THREE.Sphere(new THREE.Vector3(sx-HALF+CHUNK_SIZE/2,3,sz-HALF+CHUNK_SIZE/2),26);
-  const blockGeo=extBlockGeo.clone(),chunkStudGeo=studGeo.clone();
-  blockGeo.boundingSphere=bounds.clone();chunkStudGeo.boundingSphere=bounds.clone();
-  const blocks=new THREE.InstancedMesh(blockGeo,extTerrainMat,count);
-  const studs=new THREE.InstancedMesh(chunkStudGeo,extTerrainMat,count);
-  const M=new THREE.Matrix4(),S=new THREE.Vector3(),Q=new THREE.Quaternion(),Pp=new THREE.Vector3();let k=0;
-  for(let z=0;z<CHUNK_SIZE;z++)for(let x=0;x<CHUNK_SIZE;x++){
-    const ix=sx+x,iz=sz+z,L=cellL(ix,iz);if(L<1)continue;
-    const top=L*P,c=lin(terrainHex(ix,iz,L));
-    M.compose(Pp.set(ix-HALF+.5,0,iz-HALF+.5),Q,S.set(1,top,1));blocks.setMatrixAt(k,M);
-    M.compose(Pp.set(ix-HALF+.5,top+SH/2,iz-HALF+.5),Q,S.set(1,1,1));studs.setMatrixAt(k,M);
-    blocks.setColorAt(k,c);studs.setColorAt(k,c);k++;
+  const {blocks,studs}=columnPair(count,cx,cz,extTerrainMat,extBlockGeo,terrainStudGeo,3,26);
+  const ma=blocks.instanceMatrix.array,sa=studs.instanceMatrix.array,col=new Float32Array(count*3);let k=0;
+  for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
+    const L=lv[z*CS+x];if(L<1)continue;
+    const ix=sx+x,iz=sz+z;
+    writeColumn(ma,sa,col,k++,ix-HALF+.5,iz-HALF+.5,L*P,linRGB(terrainHex(ix,iz,L)));
   }
-  [blocks,studs].forEach(m=>{m.castShadow=false;m.receiveShadow=true;m.frustumCulled=true;scene.add(m);chunk.meshes.push(m);});
-  for(let z=4;z<CHUNK_SIZE-4;z++)for(let x=4;x<CHUNK_SIZE-4;x++){
-    const ix=sx+x,iz=sz+z,L=cellL(ix,iz),type=terrainType(ix,iz,L);
-    const top=L*P,wx=ix-HALF+.5,wz=iz-HALF+.5;
-    const mo=moist(wx,wz),roll=hsh(ix,iz,seed+101);let list=null;
+  attachColors(blocks,studs,col);
+  blocks.receiveShadow=studs.receiveShadow=true;
+  scene.add(blocks,studs);chunk.meshes.push(blocks,studs);
+}
+function decorateChunk(cx,cz,chunk){   // arbres et cactus (tâche séparée : étale le coût sur plusieurs images)
+  const sx=cx*CS,sz=cz*CS,lv=extLevels(cx,cz);
+  for(let z=4;z<CS-4;z++)for(let x=4;x<CS-4;x++){
+    const ix=sx+x,iz=sz+z,roll=hsh(ix,iz,seed+101);
+    if(roll>=.04)continue;
+    const L=lv[z*CS+x];if(L<1)continue;
+    const type=terrainType(ix,iz,L),top=L*P,wx=ix-HALF+.5,wz=iz-HALF+.5,mo=moist(wx,wz);let list=null;
     if(type===0&&L>=2&&L<=9&&roll<(mo>.5?.004:mo>.38?.002:.0005)){
       const leaf=COLORS[hsh(ix,iz,seed+102)<.6?27:26],trunk=COLORS[14];
       const height=6+Math.floor(hsh(ix,iz,seed+103)*3);
@@ -261,77 +367,120 @@ function makeDetailedChunk(cx,cz,chunk){
     if(list)tryBuild(list);
   }
 }
-function vertexLevel(ix,iz){
-  if(ix===GN)ix=GN-1;if(iz===GN)iz=GN-1;
-  return cellL(ix,iz);
+function vertexLevel(ix,iz){return cellL(ix,iz);}
+const FAR_INDEX_CACHE={};
+function farIndices(n){   // topologie identique pour un même n : calculée une seule fois
+  if(FAR_INDEX_CACHE[n])return FAR_INDEX_CACHE[n];
+  const side=n+1,nv=side*side,per=4*n,idx=new Uint16Array(n*n*6+per*6);let p=0;
+  for(let z=0;z<n;z++)for(let x=0;x<n;x++){const a=z*side+x,b=a+1,c=a+side,d=c+1;idx[p++]=a;idx[p++]=c;idx[p++]=b;idx[p++]=b;idx[p++]=c;idx[p++]=d;}
+  const ring=[];
+  for(let x=0;x<n;x++)ring.push(x);
+  for(let z=0;z<n;z++)ring.push(z*side+n);
+  for(let x=n;x>0;x--)ring.push(n*side+x);
+  for(let z=n;z>0;z--)ring.push(z*side);
+  for(let j=0;j<per;j++){   // jupe verticale sur le pourtour : masque les fissures entre niveaux de détail
+    const a=ring[j],b=ring[(j+1)%per],a2=nv+j,b2=nv+(j+1)%per;
+    idx[p++]=a;idx[p++]=b;idx[p++]=b2;idx[p++]=a;idx[p++]=b2;idx[p++]=a2;
+  }
+  return FAR_INDEX_CACHE[n]=idx;
 }
-function makeFarChunk(cx,cz,chunk){
-  const sx=cx*CHUNK_SIZE,sz=cz*CHUNK_SIZE;
-  const transition=cx===-1||cx===GN/CHUNK_SIZE||cz===-1||cz===GN/CHUNK_SIZE;
-  const step=transition?1:chunk.lod==='distant'?DISTANT_LOD_STEP:LOD_STEP;
-  const n=CHUNK_SIZE/step,side=n+1,positions=new Float32Array(side*side*3),colors=new Float32Array(side*side*3),indices=[];
+function makeFarChunk(cx,cz,chunk,step){
+  const sx=cx*CS,sz=cz*CS,n=CS/step,side=n+1,nv=side*side,per=4*n,total=nv+per,sk=1+step*.5;
+  const pos=new Float32Array(total*3),nor=new Float32Array(total*3),col=new Float32Array(total*3);
   for(let z=0;z<=n;z++)for(let x=0;x<=n;x++){
-    const ix=sx+x*step,iz=sz+z*step,i=(z*side+x)*3,L=vertexLevel(ix,iz);
-    positions[i]=ix-HALF;positions[i+1]=L*P;positions[i+2]=iz-HALF;
-    lin(terrainHex(ix,iz,L)).toArray(colors,i);
+    const ix=sx+x*step,iz=sz+z*step,i=(z*side+x)*3,L=cellL(ix,iz);
+    pos[i]=ix-HALF+.5;pos[i+1]=L*P;pos[i+2]=iz-HALF+.5;   // sommet au centre de la cellule, comme les colonnes du LOD détaillé
+    const dx=(cellL(ix+step,iz)-cellL(ix-step,iz))*P/(2*step),dz=(cellL(ix,iz+step)-cellL(ix,iz-step))*P/(2*step),inv=1/Math.hypot(dx,1,dz);
+    nor[i]=-dx*inv;nor[i+1]=inv;nor[i+2]=-dz*inv;   // normales calculées sur le relief : aucune couture entre chunks
+    const c=linRGB(farHex(ix,iz,L,step));col[i]=c[0];col[i+1]=c[1];col[i+2]=c[2];
   }
-  for(let z=0;z<n;z++)for(let x=0;x<n;x++){
-    const a=z*side+x,b=a+1,c=a+side,d=c+1;
-    indices.push(a,c,b,b,c,d);
-  }
-  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(positions,3));
-  geo.setAttribute('color',new THREE.BufferAttribute(colors,3));geo.setIndex(indices);geo.computeVertexNormals();geo.computeBoundingSphere();
-  const mesh=new THREE.Mesh(geo,farTerrainMat);mesh.frustumCulled=true;mesh.receiveShadow=false;mesh.castShadow=false;
+  const idx=farIndices(n);
+  // sommets de jupe = copie des sommets du pourtour, abaissés
+  let j=0;const put=src=>{const d=(nv+j)*3;pos[d]=pos[src];pos[d+1]=pos[src+1]-sk;pos[d+2]=pos[src+2];nor[d]=nor[src];nor[d+1]=nor[src+1];nor[d+2]=nor[src+2];col[d]=col[src];col[d+1]=col[src+1];col[d+2]=col[src+2];j++;};
+  for(let x=0;x<n;x++)put(x*3);
+  for(let z=0;z<n;z++)put((z*side+n)*3);
+  for(let x=n;x>0;x--)put((n*side+x)*3);
+  for(let z=n;z>0;z--)put((z*side)*3);
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.BufferAttribute(pos,3));geo.setAttribute('normal',new THREE.BufferAttribute(nor,3));geo.setAttribute('color',new THREE.BufferAttribute(col,3));
+  geo.setIndex(new THREE.BufferAttribute(idx,1));
+  geo.boundingSphere=new THREE.Sphere(new THREE.Vector3(sx-HALF+CS/2+.5,2,sz-HALF+CS/2+.5),CS*.72+sk+4);
+  const mesh=new THREE.Mesh(geo,farTerrainMat);mesh.matrixAutoUpdate=false;mesh.receiveShadow=true;mesh.castShadow=false;
   scene.add(mesh);chunk.meshes.push(mesh);
 }
 function clearExtensionChunk(chunk){
+  chunk.dead=true;
   chunk.bricks.slice().forEach(removeBrick);
-  chunk.meshes.forEach(m=>{scene.remove(m);m.geometry.dispose();});
+  chunk.meshes.forEach(disposeMesh);chunk.meshes.length=0;
 }
-function createExtensionChunk(cx,cz,lod){
-  const chunk={cx,cz,lod,meshes:[],bricks:[]};
-  if(lod==='detail'){
-    activeChunkBuild=chunk;
-    try{makeDetailedChunk(cx,cz,chunk);}finally{activeChunkBuild=null;}
-  }else makeFarChunk(cx,cz,chunk);
+function createExtensionChunk(cx,cz,tier){
+  const T=LOD_TIERS[tier],chunk={cx,cz,tier,lod:T.name,meshes:[],bricks:[],dead:false};
+  if(tier===0)makeDetailedChunk(cx,cz,chunk);
+  else{
+    const transition=cx===-1||cx===GN/CS||cz===-1||cz===GN/CS;   // chunks collés à l'île : maillage plus fin
+    makeFarChunk(cx,cz,chunk,transition?Math.min(T.step,2):T.step);
+  }
   return chunk;
 }
+function lodTier(d,cur){
+  const last=LOD_TIERS.length-1;let t=0;
+  while(t<last&&d>LOD_TIERS[t].max)t++;
+  if(cur>=0&&cur!==t){   // hystérésis : un chunk ne change de niveau que s'il dépasse nettement la limite
+    const lo=cur>0?LOD_TIERS[cur-1].max-LOD_HYST:-1,hi=LOD_TIERS[cur].max+LOD_HYST;
+    if(d>lo&&d<=hi)t=cur;
+  }
+  return t;
+}
 function syncExtensionChunks(force){
-  const centerX=Math.floor((pl.x+HALF)/CHUNK_SIZE),centerZ=Math.floor((pl.z+HALF)/CHUNK_SIZE);
-  if(!force&&centerX===lastChunkX&&centerZ===lastChunkZ)return;
-  lastChunkX=centerX;lastChunkZ=centerZ;
-  const desired=new Map();
-  for(let dz=-Math.ceil(RENDER_RADIUS);dz<=Math.ceil(RENDER_RADIUS);dz++)for(let dx=-Math.ceil(RENDER_RADIUS);dx<=Math.ceil(RENDER_RADIUS);dx++){
-    const cx=centerX+dx,cz=centerZ+dz;if(isStartingChunk(cx,cz))continue;
-    const distance=Math.hypot(dx,dz);if(distance>RENDER_RADIUS)continue;
-    const lod=distance<=DETAIL_RADIUS?'detail':distance<=4.5?'far':'distant',key=cx+','+cz;
-    desired.set(key,{cx,cz,lod,distance});
+  if(!updateCenter(extCenter,force,.5))return;
+  const fx=extCenter.fx,fz=extCenter.fz,span=Math.ceil(RENDER_RADIUS+LOD_HYST)+1,desired=new Map();
+  for(let dz=-span;dz<=span;dz++)for(let dx=-span;dx<=span;dx++){
+    const cx=extCenter.x+dx,cz=extCenter.z+dz;if(isStartingChunk(cx,cz))continue;
+    const key=cx+','+cz,cur=extensionChunks.get(key),d=Math.hypot(cx+.5-fx,cz+.5-fz);
+    if(d>RENDER_RADIUS+(cur?LOD_HYST:0))continue;
+    const tier=lodTier(d,cur?cur.tier:-1);
+    desired.set(key,{cx,cz,tier,lod:LOD_TIERS[tier].name,distance:d});
   }
   extensionChunks.forEach((chunk,key)=>{
-    if(!desired.has(key)){clearExtensionChunk(chunk);extensionChunks.delete(key);}
+    if(!desired.has(key)){extensionChunks.delete(key);chunk.dead=true;disposeQueue.push(chunk);}   // libération étalée sur plusieurs images
   });
-  chunkQueue=Array.from(desired.entries()).filter(entry=>{
-    const current=extensionChunks.get(entry[0]);return !current||current.lod!==entry[1].lod;
-  }).map(entry=>({key:entry[0],...entry[1]})).sort((a,b)=>a.distance-b.distance);
+  chunkQueue=Array.from(desired.entries()).filter(e=>{const c=extensionChunks.get(e[0]);return !c||c.tier!==e[1].tier;})
+    .map(e=>({key:e[0],...e[1]})).sort((a,b)=>a.distance-b.distance);
   syncPlacedBricks(desired);
 }
-function processChunkQueue(budget){
-  while(budget-->0&&chunkQueue.length){
-    const job=chunkQueue.shift(),old=extensionChunks.get(job.key);
-    if(old&&old.lod===job.lod)continue;
-    const chunk=createExtensionChunk(job.cx,job.cz,job.lod);
-    extensionChunks.set(job.key,chunk);if(old)clearExtensionChunk(old);
-  }
+// Exécute les tâches de streaming dans un budget de temps (ms) par image — au moins une tâche par appel.
+function processChunkQueue(ms){
+  const t0=performance.now(),limit=ms==null?3.5:ms;
+  for(let i=0;i<24&&disposeQueue.length;i++)clearExtensionChunk(disposeQueue.shift());
+  do{
+    if(waterQueue.length){
+      const j=waterQueue.shift();
+      if(!waterChunks.has(j.key))waterChunks.set(j.key,makeWaterChunk(j.cx,j.cz)||{meshes:[]});
+    }else if(chunkQueue.length){
+      const job=chunkQueue.shift(),old=extensionChunks.get(job.key);
+      if(old&&old.tier===job.tier)continue;
+      const chunk=createExtensionChunk(job.cx,job.cz,job.tier);
+      extensionChunks.set(job.key,chunk);if(old)clearExtensionChunk(old);
+      if(job.tier===0)decorQueue.push({key:job.key,chunk});
+    }else if(decorQueue.length){
+      const j=decorQueue.shift();
+      if(j.chunk.dead||extensionChunks.get(j.key)!==j.chunk)continue;
+      activeChunkBuild=j.chunk;
+      try{decorateChunk(j.chunk.cx,j.chunk.cz,j.chunk);}finally{activeChunkBuild=null;}
+    }else break;
+  }while(performance.now()-t0<limit);
 }
 // Outils de pose : une pièce n'est posée que si elle n'entre ni dans le relief ni dans une autre pièce
 function terrMax(x0,z0,w,d){let m=0;
   for(let ix=Math.floor(x0+HALF+.001);ix<Math.ceil(x0+w+HALF-.001);ix++)for(let iz=Math.floor(z0+HALF+.001);iz<Math.ceil(z0+d+HALF-.001);iz++){
     const L=cellL(ix,iz);if(L<1)return Infinity;m=Math.max(m,L*P);}
   return m;}
-const fits=(w,d,h,cx,y,cz)=>y>=terrMax(cx-w/2,cz-d/2,w,d)-.001&&!bricks.some(b=>overlap({x:cx,y,z:cz,w,d,h},b));
+const fits=(w,d,h,cx,y,cz)=>y>=terrMax(cx-w/2,cz-d/2,w,d)-.001&&!bricksNear(cx-w/2,cz-d/2,cx+w/2,cz+d/2).some(b=>overlap({x:cx,y,z:cz,w,d,h},b));
 function removeBrick(b){
-  scene.remove(b.g);b.g.traverse(o=>{if(o.isMesh&&o.material)o.material.dispose();});
-  const i=bricks.indexOf(b);if(i>=0)bricks.splice(i,1);
+  scene.remove(b.g);b.g.traverse(o=>{if(o.isMesh&&o.material&&!o.material.userData.shared)o.material.dispose();});
+  const i=bricks[b.idx]===b?b.idx:bricks.indexOf(b);
+  if(i>=0){const last=bricks.pop();if(last!==b){bricks[i]=last;last.idx=i;}}   // retrait en O(1) (l'ordre n'a pas d'importance)
+  gridRemove(b);
   if(b.chunkOwner){const j=b.chunkOwner.bricks.indexOf(b);if(j>=0)b.chunkOwner.bricks.splice(j,1);b.chunkOwner=null;}
   if(b.persisted)b.persisted.object=null;
 }
@@ -397,7 +546,8 @@ function pickSpawn(){
   pl.x=pick[1]-HALF+.5;pl.z=pick[2]-HALF+.5;pl.y=Lv[pick[2]*GN+pick[1]]*P;pl.vy=0;markOcc(pick[1],pick[2],3);
 }
 function generateWorld(newSeed){
-  extensionChunks.forEach(clearExtensionChunk);extensionChunks.clear();chunkQueue=[];lastChunkX=NaN;lastChunkZ=NaN;
+  extensionChunks.forEach(clearExtensionChunk);extensionChunks.clear();disposeQueue.forEach(clearExtensionChunk);
+  chunkQueue=[];decorQueue=[];disposeQueue=[];waterQueue=[];extCenter.x=NaN;waterCenter.x=NaN;resetLevelCache(false);
   seed=newSeed;rs=seed;bricks.slice().forEach(removeBrick);placedBricks.clear();occ.fill(0);genTerrain();
   const lock=new Uint8Array(GN*GN),wallC=[2,12,16,31,32,42,18],roofC=[31,9,18,13,14],hs=[];
   const nh=1+Math.floor(rnd()*3);
@@ -405,8 +555,10 @@ function generateWorld(newSeed){
     for(let z=sp.iz-3;z<sp.iz+8+3;z++)for(let x=sp.ix-3;x<sp.ix+12+3;x++){Lv[z*GN+x]=sp.L;occ[z*GN+x]=1;lock[z*GN+x]=1;}
     relax(lock);   // terrassement + rampes
     hs.push([sp.ix-HALF,sp.iz-HALF,sp.L*P,wallC[Math.floor(rnd()*wallC.length)],roofC[Math.floor(rnd()*roofC.length)]]);}
+  resetLevelCache(true);   // le relief de l'île est figé : on peut mettre les niveaux en cache
   pickSpawn();classify();buildTerrain();
   hs.forEach(a=>buildHouse(a[0],a[1],a[2],COLORS[a[3]],COLORS[a[4]]));
+  liteBricks=true;   // rochers, arbres, fleurs : briques allégées
   let rocks=0;
   for(let t=0;t<400&&rocks<14;t++){const x=2+Math.floor(rnd()*(GN-4)),z=2+Math.floor(rnd()*(GN-4)),i=z*GN+x;
     if(Lv[i]<3||Ty[i]===1||occ[i])continue;
@@ -429,6 +581,7 @@ function generateWorld(newSeed){
   for(let t=0;t<600&&fl<80;t++){const x=Math.floor(rnd()*GN),z=Math.floor(rnd()*GN),i=z*GN+x,L=Lv[i];
     if(Ty[i]!==0||L<2||L>7||occ[i])continue;
     if(tryBuild([[1,1,P,x-HALF+.5,L*P,z-HALF+.5,COLORS[fc[Math.floor(rnd()*fc.length)]]]]))fl++;}
+  liteBricks=false;
   syncWaterChunks(true);
   const el=document.getElementById('seed');if(el)el.textContent='Graine du monde : '+seed;
 }
