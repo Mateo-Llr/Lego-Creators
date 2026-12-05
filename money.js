@@ -17,6 +17,8 @@
   // ================= Compteur (HUD) =================
   const studsEl=document.getElementById('studs'),iconEl=document.getElementById('studIcon'),countEl=document.getElementById('studCount');
   let total=0,shown=0;
+  const MONEY_KEY='brickworld.money.v1';
+  try{const saved=Number(localStorage.getItem(MONEY_KEY));if(Number.isFinite(saved)&&saved>=0)total=Math.floor(saved);}catch(e){}
   const nf=new Intl.NumberFormat('fr-FR'),fmt=n=>nf.format(Math.round(n));let lastTxt='0';
   const coinSounds=Array.from({length:6},(_,i)=>new Audio('assets/sounds/coin'+(i+1)+'.WAV'));
   const blueCoinSound=new Audio('assets/sounds/coinblue.WAV');
@@ -48,10 +50,12 @@
       .addScaledVector(right,x*halfHeight*cam.aspect).addScaledVector(up,y*halfHeight);
   }
   function setIcon(tier){iconEl.style.setProperty('--stud',TIERS[tier].css);iconEl.classList.remove('pop');void iconEl.offsetWidth;iconEl.classList.add('pop');}
-  window.addStuds=(n,tier)=>{total=Math.max(0,total+(n|0));if(tier!==undefined)setIcon(tier);};
+  const persistMoney=()=>{try{localStorage.setItem(MONEY_KEY,String(total));}catch(e){console.warn('[Sauvegarde] Argent indisponible :',e);}};
+  window.addStuds=(n,tier)=>{total=Math.max(0,total+(n|0));persistMoney();if(tier!==undefined)setIcon(tier);};
   window.getStuds=()=>total;
+  window.spendStuds=n=>{const amount=Math.max(0,Math.min(total,n|0));total-=amount;persistMoney();return amount;};
   iconEl.style.setProperty('--stud',TIERS[0].css);
-  countEl.textContent='0';
+  countEl.textContent=fmt(total);
 
   // ================= Tenons dans le monde =================
   // Plaque ronde LEGO 1×1 (part 6141), aux cotes réelles :
@@ -84,6 +88,21 @@
   const items=[];let t=0,spawnT=0;
   const pickTier=()=>{const sum=TIERS.reduce((a,x)=>a+x.w,0);let r=Math.random()*sum;for(let i=0;i<TIERS.length;i++){r-=TIERS[i].w;if(r<=0)return i;}return 0;};
 
+  function spawnAt(x,z,tier){
+    const g=ground(x,pl.y+STEP+.01,z);if(typeof g!=='number'||!isFinite(g))return;
+    const m=new THREE.Group(),tile=tileState==='ok',coin=new THREE.Mesh(tile?BrickTile.geometry:coinGeo,tierMat(tier)),y=g+(tile?BrickTile.size.x/2:4*MM)+.1;
+    coin.castShadow=true;coin.receiveShadow=true;coin.rotation.x=Math.PI/2;m.add(coin);m.position.set(x,y,z);m.rotation.y=Math.random()*6.283;scene.add(m);items.push({m,coin,tier,y,ph:Math.random()*6.283});
+  }
+  window.spawnStudDrop=(x,y,z,amount)=>{
+    let left=Math.max(0,Math.min(2000,Math.floor(amount/10)*10));const tiers=[1000,100,10];
+    tiers.forEach((v,i)=>{while(left>=v){
+      // Dispersion radiale : les tenons forment un vrai petit champ de butin
+      // autour de la figurine, au lieu de se superposer au même endroit.
+      const angle=Math.random()*Math.PI*2,radius=.75+Math.random()*3.1;
+      const dropX=x+Math.cos(angle)*radius,dropZ=z+Math.sin(angle)*radius;
+      spawnAt(dropX,dropZ,2-i);left-=v;
+    }});
+  };
   function trySpawn(){
     const a=Math.random()*6.283,r=RMIN+Math.random()*(RMAX-RMIN),x=pl.x+Math.cos(a)*r,z=pl.z+Math.sin(a)*r;
     const g=ground(x,pl.y+STEP+.01,z);

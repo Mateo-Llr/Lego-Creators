@@ -25,7 +25,7 @@
   // ================= Cœurs =================
   const heartSVG=c=>'data:image/svg+xml,'+encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M16 29C5 21 2 15 2 10a7 7 0 0 1 14-3 7 7 0 0 1 14 3c0 5-3 11-14 19z" fill="'+c+'" stroke="#000" stroke-width="2.4" stroke-linejoin="round"/></svg>');
-  let srcFull=heartSVG('#e3242b'),srcEmpty=heartSVG('#4d525a'),cur=4,max=4;
+  let srcFull=heartSVG('#e3242b'),srcEmpty=heartSVG('#4d525a'),cur=4,max=4;window.__localHearts=cur;
 
   // cherche assets/<nom>.(png|webp|jpg|…) : on ne connaît pas l'extension exacte
   function probe(name){
@@ -45,7 +45,7 @@
     heartsEl.setAttribute('aria-label','Points de vie : '+cur+' sur '+max);
   }
   // API : setHearts(pleins, total?)  — ex. setHearts(3) quand le joueur perd un cœur
-  window.setHearts=(n,m)=>{const old=cur;if(m)max=m;cur=Math.max(0,Math.min(max,n|0));drawHearts(old);};
+  window.setHearts=(n,m)=>{const old=cur;if(m)max=m;cur=Math.max(0,Math.min(max,n|0));window.__localHearts=cur;drawHearts(old);if(old>0&&cur===0&&typeof window.die==='function')window.die();};
   drawHearts();
   Promise.all([probe('heart_full'),probe('heart_empty')]).then(([f,e])=>{
     if(f)srcFull=f;if(e)srcEmpty=e;drawHearts();
@@ -328,8 +328,45 @@
       pcam.fov=TUNE.fov;pcam.updateProjectionMatrix();
       pcam.position.set(0,targetY,d);pcam.lookAt(0,targetY,0);
       pKey.position.set(-d*.8,targetY+d*.8,d*.6);pKey.target.position.set(0,targetY,0);
+      // En première personne, les éléments de tête sont masqués dans la vue principale.
+      // Le médaillon est une caméra indépendante : réactive temporairement leurs visibilités
+      // d'origine pour continuer à afficher le portrait, puis restaure exactement l'état FP.
+      const fpVisibility=[];
+      const restoreFpForPortrait=object=>{
+        if(!object||!object.userData||!Object.prototype.hasOwnProperty.call(object.userData,'fpPreviousVisible'))return;
+        fpVisibility.push([object,object.visible]);
+        object.visible=object.userData.fpPreviousVisible;
+      };
+      let portraitHeadClone=null;
+      if(document.body.classList.contains('first-person')){
+        if(typeof headModels!=='undefined'){
+          const activeIndex=typeof faceI==='number'&&faceI<HEAD_MODELS.length?faceI:initialHeadIndex;
+          headModels.forEach((object,index)=>{restoreFpForPortrait(object);object.visible=index===activeIndex;});
+          // Le personnage peut masquer sa tête dans la scène principale en vue subjective.
+          // Pour le médaillon, on dessine une copie indépendante à sa matrice monde :
+          // elle ne dépend donc ni du flag de visibilité FP, ni des restaurations du rig.
+          const activeHead=headModels.get(activeIndex);
+          if(activeHead){
+            activeHead.updateWorldMatrix(true,false);
+            portraitHeadClone=activeHead.clone(true);
+            portraitHeadClone.matrixAutoUpdate=false;
+            portraitHeadClone.matrix.copy(activeHead.matrixWorld);
+            portraitHeadClone.matrixWorld.copy(activeHead.matrixWorld);
+            portraitHeadClone.traverse(node=>{node.visible=true;});
+            scene.add(portraitHeadClone);
+          }
+        }
+        if(typeof neckModels!=='undefined')neckModels.forEach(restoreFpForPortrait);
+        if(typeof hairGroups!=='undefined')hairGroups.forEach(restoreFpForPortrait);
+        if(typeof helmetGroups!=='undefined')helmetGroups.forEach(restoreFpForPortrait);
+        if(typeof face!=='undefined')restoreFpForPortrait(face);
+        if(typeof backFace!=='undefined')restoreFpForPortrait(backFace);
+      }
       renderer.setRenderTarget(capRT);renderer.setClearColor(0x000000,0);renderer.clear();
       renderer.render(scene,pcam);
+      if(portraitHeadClone){scene.remove(portraitHeadClone);portraitHeadClone=null;}
+      fpVisibility.forEach(([object,visible])=>{object.visible=visible;});
+      if(document.body.classList.contains('first-person')&&typeof headModels!=='undefined')headModels.forEach(object=>{object.visible=false;});
       const px=new Uint8Array(size*size*4);renderer.readRenderTargetPixels(capRT,0,0,size,size,px);
       const tmp=document.createElement('canvas');tmp.width=tmp.height=size;
       const tg=tmp.getContext('2d'),img=tg.createImageData(size,size);

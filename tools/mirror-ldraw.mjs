@@ -6,6 +6,7 @@
 //
 //   node tools/mirror-ldraw.mjs           → analyse tous les .dat de assets/ (hors assets/ldraw), télécharge ce qui manque
 //   node tools/mirror-ldraw.mjs --force   → retélécharge tout
+//   node tools/mirror-ldraw.mjs --strict  → code de sortie 1 si une référence reste introuvable (par défaut : avertissement)
 // Workflow complet après ajout de modèles/pièces : node tools/update-assets.mjs. Node 18+.
 // Les fichiers LDraw sont sous licence CC BY 4.0 (crédit déjà présent dans le jeu).
 import {readdir,readFile,writeFile,mkdir} from 'node:fs/promises';
@@ -15,7 +16,7 @@ import {fileURLToPath} from 'node:url';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const assets=path.join(root,'assets'),out=path.join(assets,'ldraw');
 const BASE=(process.env.LDRAW_BASE||'https://library.ldraw.org/library/').replace(/\/?$/,'/');
-const force=process.argv.includes('--force');
+const force=process.argv.includes('--force'),strict=process.argv.includes('--strict');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 // ---- mêmes règles que figure.js (ldrawReferences / dependencyPaths) ----
@@ -42,7 +43,7 @@ function dependencyPaths(ref,library){
 let active=0;const waiting=[];
 const slot=()=>new Promise(res=>{const go=()=>{if(active<1){active++;res();}else waiting.push(go);};go();});
 const release=()=>{active--;const n=waiting.shift();if(n)n();};
-const memo=new Map();let downloaded=0,reused=0;
+const memo=new Map();let downloaded=0,reused=0,aliased=0;
 function retryDelay(response,attempt){
   const retryAfter=response.headers.get('Retry-After');
   const seconds=Number(retryAfter);
@@ -54,7 +55,13 @@ function retryDelay(response,attempt){
 function get(rel){   // texte du fichier, ou null s'il n'existe pas (404) sur le site
   if(!memo.has(rel))memo.set(rel,(async()=>{
     const target=path.join(out,rel);
-    if(!force){try{const t=await readFile(target,'utf8');reused++;return t;}catch{}}
+    if(!force){try{
+      const t=await readFile(target,'utf8');
+      // fichier de remplacement local (« local fallback », ou 1re ligne = son propre nom) : à retélécharger
+      const stub=/fallback/i.test(t.split(/\r?\n/).slice(0,5).join('\n'))||t.split(/\r?\n/)[0].trim().toLowerCase()==='0 '+path.basename(rel).toLowerCase();
+      if(!stub){reused++;return t;}
+      console.log('fichier de remplacement remplacé : '+rel);
+    }catch{}}
     await slot();
     try{
       for(let attempt=0;attempt<6;attempt++){
@@ -79,7 +86,18 @@ async function crawl(text,library,origin,seen){
   await Promise.all(references(text).map(async ref=>{
     const key=ref.toLowerCase();if(seen.has(key))return;seen.add(key);
     let found=null;
-    for(const candidate of dependencyPaths(ref,library)){found=await get(candidate);if(found!==null)break;}
+    const candidates=dependencyPaths(ref,library);
+    for(const candidate of candidates){
+      found=await get(candidate);
+      if(found!==null){
+        const sub=p=>p.replace(/^(official|unofficial)\//,'');
+        if(candidate!==candidates[0]&&sub(candidate)===sub(candidates[0])){   // même sous-chemin, autre canal
+          const alias=path.join(out,candidates[0]);
+          try{await readFile(alias,'utf8');}catch{await mkdir(path.dirname(alias),{recursive:true});await writeFile(alias,found);aliased++;}
+        }
+        break;
+      }
+    }
     if(found===null){missing.add(ref+'  (demandé par '+origin+')');return;}
     await crawl(found,library,origin,seen);
   }));
@@ -103,5 +121,11 @@ for(const file of roots){
 }
 await mkdir(out,{recursive:true});
 await writeFile(path.join(out,'README.txt'),'Copie des fichiers de la bibliothèque LDraw (https://library.ldraw.org/) nécessaires au jeu, générée par tools/mirror-ldraw.mjs.\nLicence CC BY 4.0 : https://creativecommons.org/licenses/by/4.0/\n');
-console.log('\n'+downloaded+' fichier(s) téléchargé(s), '+reused+' déjà présent(s) → '+path.relative(root,out)+'/');
-if(missing.size){console.warn('\n'+missing.size+' référence(s) introuvable(s) :');[...missing].sort().forEach(m=>console.warn('  - '+m));process.exitCode=1;}
+console.log('\n'+downloaded+' fichier(s) téléchargé(s), '+reused+' déjà présent(s)'+(aliased?', '+aliased+' copie(s) de secours (canal unofficial)':'')+' → '+path.relative(root,out)+'/');
+if(missing.size){
+  console.warn('\n'+missing.size+' référence(s) introuvable(s) dans les bibliothèques officielle et non officielle :');
+  [...missing].sort().forEach(m=>console.warn('  - '+m));
+  console.warn('  → le modèle concerné s\'affiche sans ces morceaux (le jeu tentera en vain de les charger : erreurs 404 dans la console).');
+  console.warn('    Ces fichiers n\'existent pas sur library.ldraw.org : vérifie la référence de la pièce qui les demande.');
+  if(strict)process.exitCode=1;
+}

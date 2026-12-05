@@ -16,7 +16,7 @@
 </head><body>
 <details class="p" id="help">
   <summary><span class="logo"><i>Brick World</i></span></summary>
-  <div class="help-content">ZQSD / flèches : marcher · Maj : courir · Espace : sauter (maintenir = plus haut)<br>Glisser : caméra (ou A / E) · Molette : zoom<br>Le monde s'étend en explorant : proche détaillé, lointain simplifié.<br><b>B</b> : mode construction · clic : poser · clic droit : retirer<br>1-4 : pièce · C : couleur · T / F : texture suivante · <b>I</b> : objet suivant (réappuyer pour libérer) · <b>R</b> : se casser en pièces puis réapparaître · G : effets · glisser un PNG sur la page pour importer un visage (+ / − : taille) · N : nouveau monde<br>Multijoueur : <b>Inviter</b> pour créer une partie, <b>Rejoindre</b> pour saisir le code reçu.<br>Des habitants (PNJ) se promènent : approche-toi, certains te salueront.<br>Pièces à ramasser : gris 10 · or 100 · bleu 1 000 · violet 10 000<br><small id="seed"></small></div>
+  <div class="help-content">ZQSD / flèches : marcher · Maj : courir · Espace : sauter (maintenir = plus haut)<br>Glisser : caméra (ou A / E) · Molette : zoom<br>Le monde s'étend en explorant : proche détaillé, lointain simplifié.<br><b>B</b> : mode construction · clic : poser · clic droit : retirer<br>1-4 : pièce · C : couleur · T / F : texture suivante · <b>I</b> : objet suivant (réappuyer pour libérer) · <b>R</b> : tourner la pièce de 90° (en mode construction) · G : effets · glisser un PNG sur la page pour importer un visage (+ / − : taille) · N : nouveau monde<br>Multijoueur : <b>Inviter</b> pour créer une partie, <b>Rejoindre</b> pour saisir le code reçu.<br>Des habitants (PNJ) se promènent : approche-toi, certains te salueront.<br>Conduite : approche-toi d'un volant monté sur un véhicule puis <b>E</b> ; <b>Z/S</b> accélérer/reculer, <b>Q/D</b> tourner, <b>E</b> descendre.<br>Pièces à ramasser : gris 10 · or 100 · bleu 1 000 · violet 10 000<br><small id="seed"></small></div>
 </details>
 <div id="vig"></div>
 <div id="hud">
@@ -29,8 +29,8 @@
 <div id="bar" role="toolbar" aria-label="Contrôles du jeu">
   <button id="modeBtn" type="button" title="Passer en mode Construction" aria-label="Passer en mode Construction" aria-pressed="false"><span class="mode-icon" aria-hidden="true">🧱</span><span id="modeName">Classique</span></button>
   <div id="buildTools" class="mode-tools" hidden>
-    <button id="pieceBtn" type="button" title="Choisir une pièce du catalogue"><span aria-hidden="true">🧱</span><span id="pieceName"></span></button>
-    <button id="colorBtn" type="button" title="Choisir la couleur"><span id="colorChip" aria-hidden="true"></span><span id="colorName"></span></button>
+    <button id="pieceBtn" type="button" title="Choisir une pièce du catalogue" aria-expanded="false" aria-controls="buildPanel"><span aria-hidden="true">🧱</span><span id="pieceName"></span></button>
+    <button id="colorBtn" type="button" title="Choisir la couleur" aria-expanded="false" aria-controls="buildPanel"><span id="colorChip" aria-hidden="true"></span><span id="colorName"></span></button>
   </div>
   <div id="classicTools" class="mode-tools">
     <button id="charBtn" class="network-button" type="button" title="Personnaliser le personnage" aria-label="Personnaliser le personnage" aria-expanded="false" aria-controls="charPanel"><span class="ico" aria-hidden="true">🧍</span><span class="lbl"> Personnage</span></button>
@@ -40,15 +40,10 @@
   </div>
   <span class="toolbar-separator" aria-hidden="true"></span>
   <button id="settingsBtn" class="icon-button" type="button" title="Paramètres" aria-label="Paramètres" aria-expanded="false" aria-controls="settingsPanel">⚙</button>
-  <section id="buildPanel" aria-label="Options de construction" hidden>
-    <h2 class="panel-title">Construction</h2>
-    <div class="option-group"><span class="group-label">Pièces disponibles</span><div id="typeOptions"></div></div>
-    <div class="option-group"><span class="group-label">Couleur</span><div id="colorOptions"></div></div>
-  </section>
   <section id="settingsPanel" aria-label="Options du jeu" hidden>
     <h2 class="panel-title">Options du jeu</h2>
     <label class="setting-row"><span>Effets visuels</span><input id="fxToggle" type="checkbox"></label>
-    <label class="setting-row"><span>Tourner les pièces</span><input id="rotationToggle" type="checkbox"></label>
+    <label class="setting-row"><span>Orientation 90° (R pour pivoter)</span><input id="rotationToggle" type="checkbox"></label>
     <label class="setting-row"><span>Habitants (PNJ)</span><input id="npcToggle" type="checkbox" checked></label>
     <button id="newWorldBtn" class="settings-action" type="button">🎲 Nouveau monde</button>
   </section>
@@ -83,12 +78,25 @@
     <div class="option-group" data-tab="torso"><span class="group-label">Couleur du torse</span><div id="torsoColorOptions" class="char-palette"></div><span class="group-label">Couleur des manches</span><div id="sleeveColorOptions" class="char-palette"></div><span class="group-label">Modèle</span><div id="torsoOptions"></div></div>
     <div class="option-group" data-tab="legs"><span class="group-label">Couleur des jambes</span><div id="legsColorOptions" class="char-palette"></div><span class="group-label">Modèle</span><div id="legsOptions"></div></div>
     <p id="skinNote" hidden>Aucune partie « peau » n'a été détectée sur le personnage : voir la console (F12).</p>
+    <p id="hairCredit">Modèles LDraw : torses et casques disponibles dans leurs dossiers, jambes standard 73200b et variantes disponibles dans assets/legs, auteurs indiqués dans les fichiers, licence <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. <a href="https://library.ldraw.org/" target="_blank" rel="noopener noreferrer">Bibliothèque LDraw</a>.</p>
   </div>
-  <p id="hairCredit">Modèles LDraw : torses et casques disponibles dans leurs dossiers, jambes standard 73200b et variantes disponibles dans assets/legs, auteurs indiqués dans les fichiers, licence <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. <a href="https://library.ldraw.org/" target="_blank" rel="noopener noreferrer">Bibliothèque LDraw</a>.</p>
 </section>
 <div id="charTitle" aria-live="polite"><span id="charKicker"></span><strong id="charName"></strong></div>
+<section id="buildPanel" class="side-panel" aria-label="Construction" hidden>
+  <div class="side-tabs" role="tablist" aria-label="Construction">
+    <button type="button" class="char-tab" data-tab="parts" role="tab" title="Pièces" aria-label="Pièces"><span class="tab-ico" aria-hidden="true">🧱</span></button>
+    <button type="button" class="char-tab" data-tab="color" role="tab" title="Couleur" aria-label="Couleur"><span id="buildTabDot" class="tab-dot"></span></button>
+    <button id="buildClose" class="char-close" type="button" title="Fermer" aria-label="Fermer">✕</button>
+  </div>
+  <div class="char-body">
+    <div class="option-group" data-tab="parts"><div id="typeOptions"></div></div>
+    <div class="option-group" data-tab="color"><span class="group-label">Couleur de la brique</span><div id="colorOptions" class="char-palette"></div></div>
+  </div>
+  <p id="buildCaption" class="menu-caption" aria-live="polite"></p>
+</section>
 <div id="netTags" aria-hidden="true"></div>
 <div id="netToast" role="status" aria-live="polite" hidden></div>
+<div id="vehicleHint" role="status" aria-live="polite" hidden></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/LDrawLoader.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/math/SimplexNoise.js"></script>
@@ -114,6 +122,7 @@
 <script src="assets/neck/catalog.js"></script>
 <script src="assets/body/catalog.js"></script>
 <script src="character-presets.js"></script>
+<script src="item-colors.js"></script>
 <script src="figure.js"></script>
 <script src="brick-catalog.js"></script>
 <script src="part-builder.js"></script>
@@ -121,7 +130,10 @@
 <script src="tiles.js"></script>
 <script src="hud.js"></script>
 <script src="money.js"></script>
+<script src="vehicle.js"></script>
 <script src="app.js"></script>
+<script src="build-menu.js"></script>
+<script src="library.js"></script>
 <script src="npc.js"></script>
 <script src="customize.js"></script>
 <script src="touch.js"></script>

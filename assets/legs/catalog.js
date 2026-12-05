@@ -5,6 +5,31 @@ window.BRICKWORLD_LEGS = Object.freeze([
     "library": "official"
   },
   {
+    "file": "41879.dat",
+    "name": "~Moved to 41879a",
+    "library": "official"
+  },
+  {
+    "file": "41879a.dat",
+    "name": "Minifig Hips and Legs Short without Hole",
+    "library": "official"
+  },
+  {
+    "file": "73200bp6g.dat",
+    "name": "Minifig Hips and Legs with White and Gold Markings Pattern",
+    "library": "official"
+  },
+  {
+    "file": "73200bp8h.dat",
+    "name": "Minifig Hips and Legs with Belt and Reflective Stripes and 'EMMET' Badge Pattern",
+    "library": "official"
+  },
+  {
+    "file": "73200bpn2.dat",
+    "name": "Minifig Hips and Legs with Green Belt and Knee Straps Pattern",
+    "library": "official"
+  },
+  {
     "file": "73200bpx3.dat",
     "name": "Minifig Hips and Legs with Turtle Shell and Dark Brown Knee Pads Pattern",
     "library": "official"

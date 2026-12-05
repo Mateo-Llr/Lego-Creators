@@ -5,7 +5,20 @@ const CUSTOM_HEAD_MODELS=(Array.isArray(window.BRICKWORLD_CUSTOM_HEADS)?window.B
   .filter(head=>head&&typeof head.file==='string'&&/\.dat$/i.test(head.file)&&typeof head.name==='string'&&head.name.trim())
   .map(head=>Object.assign({directory:'custom_heads',customHead:true},head));
 const PRESET_HEADS=(window.BRICKWORLD_PRESET_PARTS&&window.BRICKWORLD_PRESET_PARTS.heads)||[];
-const HEAD_MODELS=[...STANDARD_HEAD_MODELS,...CUSTOM_HEAD_MODELS,...PRESET_HEADS.filter(p=>!([...STANDARD_HEAD_MODELS,...CUSTOM_HEAD_MODELS].some(h=>h.file.toLowerCase()===p.file.toLowerCase())))];
+const headModelsByFile=new Map();
+STANDARD_HEAD_MODELS.forEach(head=>headModelsByFile.set(head.file.toLowerCase(),head));
+CUSTOM_HEAD_MODELS.forEach(head=>headModelsByFile.set(head.file.toLowerCase(),head));
+PRESET_HEADS.forEach(preset=>{
+  const key=preset.file.toLowerCase(),existing=headModelsByFile.get(key);
+  if(!existing){
+    headModelsByFile.set(key,Object.assign({directory:'heads',customHead:false},preset));
+  }else if(preset.customHead){
+    const merged=Object.assign({},existing,{customHead:true});
+    if(Array.isArray(preset.connectorPosition))merged.connectorPosition=preset.connectorPosition;
+    headModelsByFile.set(key,merged);
+  }
+});
+const HEAD_MODELS=[...headModelsByFile.values()];
 const HAIR_MODELS=(Array.isArray(window.BRICKWORLD_HAIRS)?window.BRICKWORLD_HAIRS:[])
   .filter(hair=>hair&&typeof hair.file==='string'&&/\.dat$/i.test(hair.file)&&typeof hair.name==='string'&&hair.name.trim());
 const HELMET_MODELS=(Array.isArray(window.BRICKWORLD_HELMETS)?window.BRICKWORLD_HELMETS:[])
@@ -15,7 +28,7 @@ const TORSO_MODELS=[
   {file:'76382.dat',name:'Minifig Torso with Arms and Hands',directory:'body',library:'official'},
   ...((window.BRICKWORLD_PRESET_PARTS&&window.BRICKWORLD_PRESET_PARTS.torsos)||[]),
   ...(Array.isArray(window.BRICKWORLD_TORSOS)?window.BRICKWORLD_TORSOS:[])
-    .filter(torso=>torso&&torso.file!=='76382.dat'&&typeof torso.file==='string'&&/\.dat$/i.test(torso.file)&&typeof torso.name==='string'&&torso.name.trim())
+    .filter(torso=>torso&&torso.file!=='76382.dat'&&!(window.BRICKWORLD_PART_MISSING&&window.BRICKWORLD_PART_MISSING(torso.file))&&typeof torso.file==='string'&&/\.dat$/i.test(torso.file)&&typeof torso.name==='string'&&torso.name.trim())
     .map(torso=>Object.assign({directory:'body'},torso))
 ];
 const NECK_MODELS=(Array.isArray(window.BRICKWORLD_NECKWEAR)?window.BRICKWORLD_NECKWEAR:[])
@@ -162,6 +175,41 @@ vec3 objectNormal=vec3(normal.x,normal.y*cn_-normal.z*sn_,normal.y*sn_+normal.z*
 // exactement la pose animée des jambes (sinon elle dessine leur ancienne silhouette).
 window.__brickLegAnimationPatch=shader=>legPatch(shader,true,true);
 window.__brickLegAnimationUniforms=hipsU;
+// Cause du « fantôme » SSAO : le matériau de remplacement (MeshNormalMaterial) est partagé par tous les objets de la
+// passe ; three.js ne renvoie ses uniformes au GPU qu'une fois par passe (changement de matériau), donc basculer
+// uLegEnabled dans onBeforeRender n'avait aucun effet et les jambes restaient dans leur pose de repos.
+// On fournit donc un ShaderMaterial équivalent (mêmes shaders que MeshNormalMaterial) dont les uniformes sont
+// renvoyés à chaque objet via uniformsNeedUpdate ; l'activation se fait par l'attribut de sommet aLegMask.
+window.__brickMakeSSAOMaterial=kind=>{   // kind : 'normal' (normales vue) ou 'depth' (profondeur empaquetée RGBA)
+  const lib=THREE.ShaderLib[kind];
+  const material=new THREE.ShaderMaterial({
+    uniforms:THREE.UniformsUtils.clone(lib.uniforms),
+    vertexShader:lib.vertexShader,fragmentShader:lib.fragmentShader
+  });
+  if(kind==='depth')material.defines={DEPTH_PACKING:3201};   // RGBADepthPacking, comme le MeshDepthMaterial de SSAOPass
+  Object.assign(material.uniforms,{uAL:{value:0},uAR:{value:0},uLegMin:{value:1.1},uLegMax:{value:1.7},uLegPivot:{value:1.45}});   // propres au matériau : recopiés depuis chaque mesh de jambes
+  material.userData.brickLegUniforms=material.uniforms;
+  material.vertexShader=material.vertexShader.replace('#include <common>',`#include <common>
+attribute float aLegMask;
+uniform float uAL;uniform float uAR;uniform float uLegMin;uniform float uLegMax;uniform float uLegPivot;
+float legAng(vec3 p){return aLegMask*(1.-smoothstep(uLegMin,uLegMax,p.y))*mix(uAL,uAR,smoothstep(-.06,.06,p.x));}`)
+  .replace('#include <beginnormal_vertex>',`float an_=legAng(position);float cn_=cos(an_),sn_=sin(an_);
+vec3 objectNormal=vec3(normal.x,normal.y*cn_-normal.z*sn_,normal.y*sn_+normal.z*cn_);`)
+  .replace('#include <begin_vertex>',`float a_=legAng(position);float ca_=cos(a_),sa_=sin(a_);
+vec3 transformed=vec3(position.x,uLegPivot+(position.y-uLegPivot)*ca_-position.z*sa_,(position.y-uLegPivot)*sa_+position.z*ca_);`);
+  return material;
+};
+window.__brickMakeSSAONormalMaterial=()=>window.__brickMakeSSAOMaterial('normal');
+// À chaque mesh de jambes (joueur, PNJ, joueurs distants) : `mesh.brickLegUniforms` = {uAL,uAR,uLegMin,uLegMax,uLegPivot}
+// de CETTE figurine. Avant de dessiner le mesh dans la passe SSAO, on les recopie dans le matériau partagé
+// et on force leur renvoi au GPU : chaque figurine est ainsi déformée selon ses propres jambes.
+window.__brickLegSSAOBeforeRender=function(renderer,scene,camera,geometry,material){
+  const u=material&&material.userData&&material.userData.brickLegUniforms,s=this.brickLegUniforms;
+  if(!u||!s)return;
+  u.uAL.value=s.uAL.value;u.uAR.value=s.uAR.value;
+  u.uLegMin.value=s.uLegMin.value;u.uLegMax.value=s.uLegMax.value;u.uLegPivot.value=s.uLegPivot.value;
+  material.uniformsNeedUpdate=true;
+};
 const hipsMat=plastic(0x1E5AA8);hipsMat.onBeforeCompile=sh=>legPatch(sh,true);
 function hipsDepthMaterial(){
   const material=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});
@@ -194,6 +242,16 @@ function updateHairVisibility(){
     group.visible=group.userData.loaded&&file===selectedHelmetFile;
   });
 }
+let firstPersonVisual=false;
+window.setCharacterFirstPerson=active=>{
+  active=!!active;firstPersonVisual=active;
+  const set=object=>{if(!object)return;if(active){if(!Object.prototype.hasOwnProperty.call(object.userData,'fpPreviousVisible'))object.userData.fpPreviousVisible=object.visible;object.visible=false;}else if(Object.prototype.hasOwnProperty.call(object.userData,'fpPreviousVisible')){object.visible=object.userData.fpPreviousVisible;delete object.userData.fpPreviousVisible;}};
+  headModels.forEach(set);
+  neckModels.forEach(set);
+  hairGroups.forEach(set);
+  helmetGroups.forEach(set);
+  set(face);set(backFace);
+};
 const hairAssets=HAIR_MODELS.map(hair=>[
   hair.file.replace(/\.dat$/i,''),
   {format:'dat',url:'assets/hairs/'+hair.file,file:hair.file,library:hair.library||'official'}
@@ -310,7 +368,7 @@ function loadLDrawMaterials(){
 }
 function dependencyPaths(ref,library){
   const file=ref.toLowerCase(),channels=library==='unofficial'?['unofficial','official']:['official','unofficial'];
-  if(file.startsWith('s/'))return ['official','unofficial'].map(channel=>channel+'/parts/'+file);
+  if(file.startsWith('s/'))return channels.map(channel=>channel+'/parts/'+file);
   const primitive=!/^\d{3,}/.test(file)&&!/^u\d/.test(file),primitiveChannels=library==='unofficial'?['official','unofficial']:channels;
   if(file.startsWith('48/'))return primitiveChannels.map(channel=>channel+'/p/'+file);
   if(file.startsWith('p/'))return primitiveChannels.map(channel=>channel+'/'+file);
@@ -334,8 +392,26 @@ async function loadDatModel(asset){
           try{dependencyText=await fetchLDrawText(candidate);}
           catch(error){if(!LDRAW_LOCAL)throw error;continue;}
           if(dependencyText!==null){path=candidate;break;}
+          // En serveur local, le dossier peut ne contenir qu'une partie de la bibliothèque.
+          // On récupère alors la vraie pièce depuis LDraw.org (jamais une géométrie de substitution).
+          if(LDRAW_LOCAL){
+            const remoteUrls=['https://library.ldraw.org/library/'+candidate];
+            if(candidate.startsWith('official/')){
+              remoteUrls.push('https://erik-larsen.github.io/ldraw/'+candidate.slice('official/'.length));
+            }
+            for(const url of remoteUrls){
+              try{
+                const response=await fetch(url);
+                if(response.ok){
+                  const remoteText=await response.text();
+                  if(/^\s*0\s/m.test(remoteText)){dependencyText=remoteText;path=candidate;break;}
+                }
+              }catch(_){}
+            }
+            if(path)break;
+          }
         }
-        if(!path)throw new Error('Sous-pièce LDraw introuvable : '+ref);
+        if(!path)throw new Error('Sous-pièce LDraw introuvable : '+ref+' (recherchée dans official/unofficial, local et bibliothèque distante).');
         resolved.set(key,path);
         subobjectCache[path.toLowerCase()]=dependencyText;
         return {path,text:dependencyText};
@@ -343,7 +419,19 @@ async function loadDatModel(asset){
       dependencyLoads.set(key,dependency);
     }
     const {path:dependencyPath,text:dependencyText}=await dependency;
-    fileMap[ref]=resolved.get(key)||dependencyPath;
+    // LDrawLoader r128 cherche les noms de sous-fichiers en minuscules et normalise
+    // les séparateurs. En local, une clé conservant la casse ou le chemin d'origine
+    // laisse passer le chargement réseau et provoque des 404 sur parts/s/*.dat.
+    const normalized=ref.replace(/\\/g,'/').toLowerCase();
+    const resolvedPath=resolved.get(key)||dependencyPath;
+    fileMap[normalized]=resolvedPath;
+    fileMap[ref]=resolvedPath; // compatibilité avec les références originales
+    fileMap[normalized.replace(/^parts\//,'')]=resolvedPath;
+    fileMap[normalized.split('/').pop()]=resolvedPath;
+    subobjectCache[normalized]=dependencyText;
+    subobjectCache[normalized.replace(/^parts\//,'')]=dependencyText;
+    subobjectCache[normalized.split('/').pop()]=dependencyText;
+    subobjectCache[resolvedPath.toLowerCase()]=dependencyText;
     if(traversed.has(key))return;
     traversed.add(key);
     await Promise.all(ldrawReferences(dependencyText).map(addDependency));
@@ -357,6 +445,9 @@ async function loadDatModel(asset){
     try{loader.parse(text,asset.library+'/parts/'+asset.file,resolve);}catch(error){reject(error);}
   });
   model.userData.ldrawPart=asset.file.toLowerCase();
+  // Source exacte conservée pour l'analyse des primitives/connecteurs et le diagnostic.
+  model.userData.ldrawSourceText=text;
+  model.userData.ldrawResolvedFiles=Object.fromEntries(resolved);
   if(asset.separateObjects){
     const instances=ldrawInstances(text);
     if(model.children.length!==instances.length){
@@ -378,6 +469,107 @@ function registerFigureMaterial(material){
     seenMaterials.add(material);flashMaterials.push({material,color:material.color.clone()});
   }
 }
+
+// ---------- Zones de couleur : plusieurs couleurs modifiables par pièce ----------
+// Une pièce LDraw mêle souvent plusieurs couleurs (code 16 = couleur « principale » + codes explicites : bandeau, boucle,
+// motif…). Le code 16 reste géré par les matériaux partagés historiques (torse, manches, jambes, cheveux/casque, peau).
+// Chaque AUTRE couleur significative d'une pièce devient une « zone » : le matériau LDraw (partagé par toute la bibliothèque)
+// est cloné pour cette pièce seule, puis recoloré indépendamment. Les réglages sont indexés par « région:fichier ».
+const COLOR_ZONES=new Map(),ZONE_OVERRIDES={},ZONE_MIN_COVERAGE=.02,ZONE_MAX=6;
+const ZONE_KEY_RE=/^(head|hair|helmet|neck|legs|torso|sleeves):[A-Za-z0-9._\- ]{1,60}$/,ZONE_ID_RE=/^c\d{1,4}$/;
+const zoneHex=color=>color.clone().convertLinearToSRGB().getHex();
+function paintZone(zone,hex){
+  if(hex==null)zone.material.color.copy(zone.base);else zone.material.color.copy(lin(hex));
+  if(typeof flashMaterials!=='undefined'){   // sinon le clignotement d'invincibilité remettrait l'ancienne couleur
+    const entry=flashMaterials.find(item=>item.material===zone.material);
+    if(entry)entry.color.copy(zone.material.color);
+  }
+}
+function zoneOverride(key,id){
+  const o=ZONE_OVERRIDES[key];
+  return o&&Number.isInteger(o[id])?o[id]:null;
+}
+function registerColorZones(object,region,file,main,options){
+  options=options||{};
+  if(!object||!file)return;
+  const key=region+':'+file,skip=new Set(options.skipCodes||[]);
+  let entry=COLOR_ZONES.get(key);
+  const first=!entry;
+  if(first){entry={key,region,file,hasMain:!!main,zones:new Map(),objects:[]};COLOR_ZONES.set(key,entry);}
+  entry.objects.push(object);
+  const usage=new Map(),meshes=[];let total=0;
+  object.traverse(node=>{
+    if(!node.isMesh)return;
+    const list=Array.isArray(node.material)?node.material:[node.material];
+    const position=node.geometry&&node.geometry.attributes&&node.geometry.attributes.position,
+      groups=node.geometry&&node.geometry.groups||[],count=position?position.count:0;
+    meshes.push(node);
+    list.forEach((material,slot)=>{   // poids = sommets réellement rendus avec ce matériau (groupes de géométrie si plusieurs matériaux)
+      const weight=list.length>1&&groups.length?groups.reduce((sum,group)=>sum+(group.materialIndex===slot?group.count:0),0):count/list.length;
+      total+=weight;
+      if(!material||!material.userData||material.userData.code===undefined||!material.color)return;
+      const code=String(material.userData.code);
+      if(skip.has(code)||code==='24')return;   // 24 = couleur d'arête
+      const item=usage.get(code)||{code,source:material,weight:0};item.weight+=weight;usage.set(code,item);
+    });
+  });
+  if(first){
+    // seules les couleurs qui couvrent une part visible de la pièce deviennent des zones (les autres gardent leur teinte d'origine)
+    [...usage.values()].filter(item=>total>0&&item.weight/total>=ZONE_MIN_COVERAGE)
+      .sort((a,b)=>b.weight-a.weight).slice(0,ZONE_MAX).forEach(item=>{
+        const material=options.ownsMaterials?item.source:item.source.clone();   // jambes : déjà un clone propre à ce modèle
+        entry.zones.set(item.code,{id:'c'+item.code,code:item.code,material,base:material.color.clone(),
+          defaultHex:zoneHex(material.color),coverage:item.weight/total});
+        registerFigureMaterial(material);
+      });
+  }
+  if(!entry.zones.size)return;
+  const swap=material=>{
+    const zone=material&&material.userData&&material.userData.code!==undefined&&entry.zones.get(String(material.userData.code));
+    return zone?zone.material:material;
+  };
+  meshes.forEach(node=>{node.material=Array.isArray(node.material)?node.material.map(swap):swap(node.material);});
+  entry.zones.forEach(zone=>paintZone(zone,zoneOverride(key,zone.id)));
+  try{window.dispatchEvent(new CustomEvent('brickworld:zones',{detail:{key}}));}catch(error){}
+}
+window.getCharacterColorZones=(region,file)=>{
+  const entry=COLOR_ZONES.get(region+':'+file);
+  if(!entry)return [];
+  return [...entry.zones.values()].sort((a,b)=>b.coverage-a.coverage).map(zone=>{
+    const override=zoneOverride(entry.key,zone.id);
+    return {id:zone.id,code:zone.code,coverage:zone.coverage,defaultColor:zone.defaultHex,color:override===null?zone.defaultHex:override};
+  });
+};
+window.getCharacterZoneMaterials=(region,file)=>{   // pour les copies de figurine (PNJ, joueurs distants)
+  const entry=COLOR_ZONES.get(region+':'+file);
+  return entry?[...entry.zones.values()].map(zone=>({id:zone.id,material:zone.material,base:zone.base.clone()})):[];
+};
+window.setCharacterZoneColor=(region,file,id,hex)=>{   // hex null : retrouve la couleur d'origine
+  const key=region+':'+file;
+  if(!ZONE_KEY_RE.test(key)||!ZONE_ID_RE.test(id))return false;
+  if(hex===null||hex===undefined){
+    const o=ZONE_OVERRIDES[key];
+    if(o){delete o[id];if(!Object.keys(o).length)delete ZONE_OVERRIDES[key];}
+  }else if(Number.isInteger(hex)&&hex>=0&&hex<=0xFFFFFF){
+    (ZONE_OVERRIDES[key]=ZONE_OVERRIDES[key]||{})[id]=hex;
+  }else return false;
+  const entry=COLOR_ZONES.get(key);
+  if(entry)entry.zones.forEach(zone=>{if(zone.id===id)paintZone(zone,zoneOverride(key,id));});
+  return true;
+};
+window.getCharacterZoneOverrides=()=>JSON.parse(JSON.stringify(ZONE_OVERRIDES));
+window.setCharacterZoneOverrides=data=>{
+  Object.keys(ZONE_OVERRIDES).forEach(key=>delete ZONE_OVERRIDES[key]);
+  if(data&&typeof data==='object')Object.keys(data).forEach(key=>{
+    if(!ZONE_KEY_RE.test(key)||!data[key]||typeof data[key]!=='object')return;
+    Object.keys(data[key]).slice(0,ZONE_MAX*2).forEach(id=>{
+      const value=data[key][id];
+      if(ZONE_ID_RE.test(id)&&Number.isInteger(value)&&value>=0&&value<=0xFFFFFF)(ZONE_OVERRIDES[key]=ZONE_OVERRIDES[key]||{})[id]=value;
+    });
+  });
+  COLOR_ZONES.forEach(entry=>entry.zones.forEach(zone=>paintZone(zone,zoneOverride(entry.key,zone.id))));
+  try{window.dispatchEvent(new CustomEvent('brickworld:zones',{detail:{key:'*'}}));}catch(error){}
+};
 function prepareCharacterModel(object,material){
   const lines=[];
   let meshCount=0;
@@ -437,6 +629,8 @@ async function loadHeadModel(index){
       model.visible=false;
       installHeadModel(model,head);
       headModels.set(index,model);
+      // Une tête chargée après l'activation de la vue subjective doit être masquée elle aussi.
+      if(firstPersonVisual&&window.setCharacterFirstPerson)window.setCharacterFirstPerson(true);
       return model;
     }catch(error){
       console.error('Installation de la tête « '+head.name+' » impossible :',error);
@@ -447,9 +641,10 @@ async function loadHeadModel(index){
   try{return await request;}
   finally{headLoads.delete(index);}
 }
-function requireLDrawPart(model,partId){
-  const part=(model.userData.ldrawPartInstances||[]).find(instance=>instance.part===partId.toLowerCase());
-  if(!part)throw new Error('La pièce LDraw '+partId+' est absente du modèle du personnage.');
+function requireLDrawPart(model,partId,label){
+  const matches=partId instanceof RegExp?(instance=>partId.test(instance.part)):(instance=>instance.part===String(partId).toLowerCase());
+  const part=(model.userData.ldrawPartInstances||[]).find(matches);
+  if(!part)throw new Error('La pièce LDraw '+(label||partId)+' est absente du modèle du personnage.');
   return part.object;
 }
 function reverseGeometryWinding(geometry){
@@ -501,10 +696,12 @@ function installBodyModel(model,index){
   const torsoInstance=instances.find(instance=>/^973[^/\\]*\.dat$/i.test(instance.part));
   if(!torsoInstance)throw new Error('Le modèle du torse ne contient aucune pièce de torse 973.');
   const torso=torsoInstance.object;
-  const armParts=[requireLDrawPart(model,'3818.dat'),requireLDrawPart(model,'3819.dat')].sort((a,b)=>a.position.x-b.position.x);
-  const handParts=instances.filter(instance=>instance.part==='3820.dat').map(instance=>instance.object).sort((a,b)=>a.position.x-b.position.x);
+  // Variantes imprimées acceptées (ex. 3818pda2.dat) : on cherche le préfixe de la pièce, pas le nom exact.
+  const armParts=[requireLDrawPart(model,/^3818[^/\\]*\.dat$/i,'3818*.dat'),requireLDrawPart(model,/^3819[^/\\]*\.dat$/i,'3819*.dat')].sort((a,b)=>a.position.x-b.position.x);
+  const handParts=instances.filter(instance=>/^3820[^/\\]*\.dat$/i.test(instance.part)).map(instance=>instance.object).sort((a,b)=>a.position.x-b.position.x);
   if(handParts.length!==2)throw new Error('Le modèle du torse ne contient pas les deux mains attendues.');
   prepareCharacterModel(torso,bodyTorsoMaterial);
+  registerColorZones(torso,'torso',TORSO_MODELS[index].file,bodyTorsoMaterial);
   const body=new THREE.Group();
   body.name='LDrawBody-'+TORSO_MODELS[index].file;
   body.position.y=3.05;
@@ -516,6 +713,7 @@ function installBodyModel(model,index){
 
   [[0,armParts[0],handParts[0]],[1,armParts[1],handParts[1]]].forEach(([side,arm,hand])=>{
     prepareCharacterModel(arm,bodySleeveMaterial);
+    registerColorZones(arm,'sleeves',TORSO_MODELS[index].file,bodySleeveMaterial);
     prepareCharacterModel(hand,bodyHandMaterial);
     const armMatrix=new THREE.Matrix4().compose(arm.position,arm.quaternion,arm.scale);
     const handMatrix=new THREE.Matrix4().compose(hand.position,hand.quaternion,hand.scale);
@@ -534,7 +732,7 @@ function installBodyModel(model,index){
     handRelative.decompose(hand.position,hand.quaternion,hand.scale);
     arm.add(hand);
     // The 3818 wrist socket comes from its hand-hole geometry; 3819 mirrors it on X.
-    const wristSide=arm.userData.ldrawPart==='3818.dat'?-1:1;
+    const wristSide=/^3818/i.test(arm.userData.ldrawPart||'')?-1:1;
     const wristSocket={
       name:'minifig-wrist-socket',type:'socket',role:'input',
       position:[wristSide*5,18.9,-9.9],axis:[0,Math.SQRT1_2,-Math.SQRT1_2],up:[1,0,0],
@@ -714,20 +912,10 @@ function installLegsModel(model,index){
     bounds.union(node.geometry.boundingBox);
     node.customDepthMaterial=hipsDepthMaterial();
     node.userData.brickAnimatedLegMesh=true;
-    // La normale SSAO est rendue avec un matériau de remplacement. Active le
-    // déplacement uniquement pendant le rendu de ce mesh, puis le désactive.
-    node.onBeforeRender=(renderer,scene,camera,geometry,material)=>{
-      const normalMaterial=window.__brickSSAONormalMaterial;
-      if(material===normalMaterial&&normalMaterial&&normalMaterial.userData.brickLegShader){
-        normalMaterial.userData.brickLegShader.uniforms.uLegEnabled.value=1;
-      }
-    };
-    node.onAfterRender=(renderer,scene,camera,geometry,material)=>{
-      const normalMaterial=window.__brickSSAONormalMaterial;
-      if(material===normalMaterial&&normalMaterial&&normalMaterial.userData.brickLegShader){
-        normalMaterial.userData.brickLegShader.uniforms.uLegEnabled.value=0;
-      }
-    };
+    // Masque de sommets : la passe de normales SSAO ne déforme que les jambes (les autres objets n'ont pas l'attribut, lu à 0).
+    node.geometry.setAttribute('aLegMask',new THREE.BufferAttribute(new Float32Array(node.geometry.attributes.position.count).fill(1),1));
+    // Passe SSAO : les angles de jambes du joueur (hipsU) sont renvoyés au GPU pour CE mesh.
+    node.brickLegUniforms=hipsU;node.onBeforeRender=window.__brickLegSSAOBeforeRender;
   });
   if(!meshes.length)throw new Error('Le fichier ne contient aucune surface de jambes.');
   if(!Number.isFinite(bounds.min.y)||!Number.isFinite(bounds.max.y))throw new Error('Les dimensions du modèle de jambes sont invalides.');
@@ -759,6 +947,7 @@ function installLegsModel(model,index){
   });
   // Le positionnement vertical n'est plus décidé ici : il dépend du torse actif
   // (voir alignLegsToTorso). On ne garde que le pied, dans le repère local de la géométrie.
+  registerColorZones(model,'legs',LEG_MODELS[index].file,hipsMat,{ownsMaterials:true});
   model.userData.footLocalY=bounds.min.y;
   model.name='LDrawLegs';
   model.visible=false;
@@ -943,6 +1132,7 @@ function prepareNeckwearModel(object,definition){
   object.rotation.x=Math.PI;
   object.scale.setScalar(LDRAW_SCALE);
   prepareCharacterModel(object,null);
+  registerColorZones(object,'neck',definition.file,null);
   // Les pièces 12609/12610 sont des accessoires traversés par la tige du cou.
   // Leur anneau de maintien est centré à l'origine, entre y=0 et y=-3 LDU.
   // Il ne porte pas de tenon supérieur : la tête utilise le tenon du torse au-dessus.
@@ -965,109 +1155,161 @@ window.connectCharacterNeckPreview=(neck,head)=>{
 };
 
 function installHeadModel(model,head){
-  if(!torsoConnectorRoot)throw new Error('Impossible de raccorder la tête : le connecteur du torse est indisponible.');
+  if(!torsoConnectorRoot){
+    throw new Error('Impossible de raccorder la tête : le connecteur du torse est indisponible.');
+  }
+
   prepareCharacterModel(model,headMaterial);
+  registerColorZones(model,'head',head.file,headMaterial,{skipCodes:['0']});   // le noir (code 0) reste l'encre du visage
   model.name=head.customHead?'LDrawCustomHead':'LDrawHead';
   model.rotation.x=Math.PI;
   model.scale.setScalar(LDRAW_SCALE);
+
   const detectedConnectors=BrickConnectors.detect(model);
-  // Keep the head's top studs for hair and helmet fitting when neck connectors are narrowed below.
+
+  // Conserver les tenons du sommet pour les cheveux et les casques.
   model.userData.accessoryStuds=detectedConnectors.filter(connector=>
     connector.type==='stud'&&connector.role==='output'
   );
+
   let neckConnectors;
+
   if(head.customHead){
-    const connectorPosition=Array.isArray(head.connectorPosition)&&head.connectorPosition.length===3&&
-      head.connectorPosition.every(Number.isFinite)?head.connectorPosition:[0,0,0];
+    const connectorPosition=
+      Array.isArray(head.connectorPosition)&&
+      head.connectorPosition.length===3&&
+      head.connectorPosition.every(Number.isFinite)
+        ?head.connectorPosition
+        :[0,0,0];
+
     const neckSocket=detectedConnectors.find(connector=>
-      connector.type==='socket'&&connector.role==='input'&&
-      Math.hypot(connector.position[0]-connectorPosition[0],connector.position[2]-connectorPosition[2])<.5&&
-      Math.abs(connector.position[1]-connectorPosition[1])<.5&&connector.axis[1]>.9
+      connector.type==='socket'&&
+      connector.role==='input'&&
+      Math.hypot(
+        connector.position[0]-connectorPosition[0],
+        connector.position[2]-connectorPosition[2]
+      )<.5&&
+      Math.abs(connector.position[1]-connectorPosition[1])<.5&&
+      connector.axis[1]>.9
     );
+
     model.userData.legoConnectors=[neckSocket||{
       name:'custom-head-neck-socket',
-      type:'socket',role:'input',
-      position:connectorPosition,axis:[0,1,0],up:[0,0,1],
-      radius:6,diameter:12,depth:16,confidence:1
+      type:'socket',
+      role:'input',
+      position:connectorPosition,
+      axis:[0,1,0],
+      up:[0,0,1],
+      radius:6,
+      diameter:12,
+      depth:16,
+      confidence:1
     }];
+
     neckConnectors=model.userData.legoConnectors;
-    }else{
-    model.userData.legoConnectors=detectedConnectors;
 
-    // Connecteur de cou : détection normale en priorité.
-    // Certaines têtes moulées LDraw ont un axe détecté dans le sens opposé.
-    let neckSocket=detectedConnectors
-      .filter(connector=>
-        connector.type==='socket'&&
-        connector.role==='input'&&
-        Math.abs(connector.axis[1])>.9
-      )
-      .sort((a,b)=>Math.abs(b.axis[1])-Math.abs(a.axis[1]))
-      .reduce((best,connector)=>
-        !best||connector.confidence>best.confidence?connector:best,null
-      );
+  }else{
+    // Calculer les limites de la géométrie dans le repère local de la tête.
+    // La rotation du modèle ne doit pas modifier les coordonnées natives LDraw.
+    model.updateMatrixWorld(true);
 
-    // Secours réservé aux têtes Ninja Turtle : leur connecteur peut ne pas
-    // être reconnu automatiquement par BrickConnectors.detect().
-    const turtleHead=/^12607(?:p\d+)?\.dat$/i.test(head.file);
+    const headBounds=new THREE.Box3().makeEmpty();
+    const headInverse=model.matrixWorld.clone().invert();
 
-    if(!neckSocket&&turtleHead){
-      model.updateMatrixWorld(true);
+    model.traverse(node=>{
+      if(!node.isMesh||!node.geometry)return;
 
-      const inverse=model.matrixWorld.clone().invert();
-      const bounds=new THREE.Box3().makeEmpty();
-
-      model.traverse(node=>{
-        if(!node.isMesh||!node.geometry)return;
-        if(!node.geometry.boundingBox)node.geometry.computeBoundingBox();
-        if(!node.geometry.boundingBox)return;
-
-        const relative=inverse.clone().multiply(node.matrixWorld);
-        bounds.union(node.geometry.boundingBox.clone().applyMatrix4(relative));
-      });
-
-      if(!bounds.isEmpty()){
-        neckSocket={
-          name:'ninja-turtle-neck-socket-fallback',
-          type:'socket',
-          role:'input',
-          position:[
-            (bounds.min.x+bounds.max.x)/2,
-            bounds.min.y,
-            (bounds.min.z+bounds.max.z)/2
-          ],
-          axis:[0,1,0],
-          up:[0,0,1],
-          radius:6,
-          diameter:12,
-          depth:16,
-          confidence:.5
-        };
-
-        console.warn(
-          '[Têtes] Connecteur de cou de secours utilisé pour',
-          head.file
-        );
+      if(!node.geometry.boundingBox){
+        node.geometry.computeBoundingBox();
       }
+
+      if(!node.geometry.boundingBox)return;
+
+      const toHead=headInverse.clone().multiply(node.matrixWorld);
+
+      headBounds.union(
+        node.geometry.boundingBox.clone().applyMatrix4(toHead)
+      );
+    });
+
+    if(headBounds.isEmpty()){
+      throw new Error('Géométrie de tête vide : impossible de localiser le cou.');
     }
 
+    const headHeight=Math.max(
+      .001,
+      headBounds.max.y-headBounds.min.y
+    );
+
+    // Dans le repère natif LDraw, le cou se trouve du côté +Y.
+    // Le connecteur doit donc être un socket d'entrée situé près de MAX.y
+    // et son axe doit déjà pointer vers +Y.
+    const neckCandidates=detectedConnectors.filter(connector=>
+      connector.type==='socket'&&
+      connector.role==='input'&&
+      connector.axis[1]>.8&&
+      connector.position[1]>=headBounds.max.y-headHeight*.42
+    );
+
+    // Priorité au connecteur le plus proche de l'extrémité +Y.
+    // La confiance ne sert qu'à départager des positions proches.
+    neckCandidates.sort((a,b)=>
+      (b.position[1]-a.position[1])||
+      ((b.confidence||0)-(a.confidence||0))
+    );
+
+    const neckSocket=neckCandidates[0]||null;
+
     if(!neckSocket){
-      throw new Error('Aucun connecteur de cou fiable détecté sur la tête.');
+      console.error(
+        '[Têtes] Aucun socket de cou détecté.',
+        head.file,
+        {
+          bounds:{
+            min:headBounds.min.toArray(),
+            max:headBounds.max.toArray()
+          },
+          detectedConnectors:detectedConnectors.map(connector=>({
+            name:connector.name,
+            type:connector.type,
+            role:connector.role,
+            position:connector.position,
+            axis:connector.axis,
+            confidence:connector.confidence
+          }))
+        }
+      );
+
+      throw new Error(
+        'Aucun connecteur de cou fiable détecté sur la tête : '+head.file
+      );
     }
 
     model.userData.legoConnectors=[neckSocket];
     neckConnectors=[neckSocket];
   }
+
   upperBody.add(model);
+
   try{
     connectHeadToSupport(model);
   }catch(error){
     upperBody.remove(model);
     throw error;
   }
+
   registerFigureMaterial(headMaterial);
-  if(head.smoothNormals!==false){   // après la détection des connecteurs, qui s'appuie sur les normales d'origine
-    try{smoothModelNormals(model);}catch(error){console.warn('Lissage des normales impossible pour « '+head.name+' » :',error);}
+
+  // Lisser après la détection : celle-ci utilise les normales d'origine.
+  if(head.smoothNormals!==false){
+    try{
+      smoothModelNormals(model);
+    }catch(error){
+      console.warn(
+        'Lissage des normales impossible pour « '+head.name+' » :',
+        error
+      );
+    }
   }
 }
 async function loadCharacterModels(){
@@ -1193,8 +1435,9 @@ function loadHairStyle(style){
   group.visible=false;
   upperBody.add(group);hairGroups.set(style,group);
 }
-function snapLDrawHairToHead(group){
-  const activeHead=headModels.get(faceI<HEAD_MODELS.length?faceI:initialHeadIndex);
+// Position (repère de upperBody) où une coiffure ou un casque se pose sur une tête donnée.
+// Calcul unique, partagé avec les PNJ et les joueurs distants (network.js) : leur tête n'est pas celle du joueur local.
+function hairPositionForHead(activeHead){
   if(!activeHead)throw new Error('Impossible de raccorder la coiffure : la tête sélectionnée est indisponible.');
   upperBody.updateMatrixWorld(true);
   activeHead.updateMatrixWorld(true);
@@ -1209,9 +1452,8 @@ function snapLDrawHairToHead(group){
     .sort((a,b)=>b.position.y-a.position.y)[0];
   if(connector){
     // Tête standard : raccord mécanique précis sur le tenon supérieur.
-    group.position.copy(connector.position)
+    return connector.position.clone()
       .addScaledVector(connector.axis,-connector.candidate.depth*LDRAW_SCALE);
-    return;
   }
 
   // Les têtes moulées (cheveux/forme intégrés) n'ont généralement pas de tenon
@@ -1227,11 +1469,15 @@ function snapLDrawHairToHead(group){
     headBounds.union(node.geometry.boundingBox.clone().applyMatrix4(toUpper));
   });
   if(headBounds.isEmpty())throw new Error('Impossible de calculer le sommet de la tête moulée.');
-  group.position.set(
+  return new THREE.Vector3(
     (headBounds.min.x+headBounds.max.x)*.5,
     headBounds.max.y-.025,
     (headBounds.min.z+headBounds.max.z)*.5
   );
+}
+window.getHairPositionForHead=hairPositionForHead;
+function snapLDrawHairToHead(group){
+  group.position.copy(hairPositionForHead(headModels.get(faceI<HEAD_MODELS.length?faceI:initialHeadIndex)));
 }
 hairAssets.forEach(([style])=>loadHairStyle(style));
 function loadHelmetStyle(file){
@@ -1258,6 +1504,7 @@ function ensureHairLoaded(style){
       snapLDrawHairToHead(group);
     }
     prepareHairObject(style,object);
+    registerColorZones(object,'hair',style,hairMaterial);
     group.add(object);
     group.userData.loaded=true;group.userData.loading=false;
     group.visible=selectedHairStyle===style&&!hasIntegratedHeadHair();
@@ -1296,6 +1543,7 @@ async function ensureHelmetLoaded(file){
       console.warn('Raccord du casque impossible, placement standard utilisé :',file,error);
     }
     prepareHairObject('helmet',object);
+    registerColorZones(object,'helmet',file,hairMaterial);
     group.add(object);
     group.userData.loaded=true;group.userData.loading=false;
     group.visible=selectedHelmetFile===file;
@@ -1335,17 +1583,23 @@ window.setCharacterHairColor=color=>{
 const pl={x:0,y:BASE,z:6,vy:0,heading:0,walk:0};
 
 // Contrôles
-const k={};let yaw=0.4,pitch=.45,dist=16,build=false,type=1,color=0,rot=false;
+const k={};let yaw=0.4,pitch=.45,dist=16,build=false,type=1,color=0,rot=false,firstPersonVisualActive=false;
+const FIRST_PERSON_DIST=1.02;
+const isFirstPerson=()=>dist<=FIRST_PERSON_DIST;
+function syncFirstPersonVisual(){const active=isFirstPerson();firstPersonVisualActive=active;if(window.setCharacterFirstPerson)window.setCharacterFirstPerson(active);document.body.classList.toggle('first-person',active);}
+function requestFirstPersonLock(){if(isFirstPerson()&&document.pointerLockElement!==renderer.domElement&&renderer.domElement.requestPointerLock){try{const result=renderer.domElement.requestPointerLock();if(result&&typeof result.catch==='function')result.catch(()=>{});}catch(e){}}}
+document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement===renderer.domElement){down=null;releaseKeys();}});
 let composer=null,fxaa=null,useFX=true;
 addEventListener('keydown',e=>{const c=e.key.toLowerCase();
   if(e.target instanceof HTMLElement&&e.target.closest('#bar,#charPanel'))return;
   if(e.ctrlKey||e.metaKey||e.altKey)return;   // Ctrl+R / Ctrl+F… ne doivent pas casser le personnage ni changer de visage
   k[c]=1;
+  if(c==='e'&&!e.repeat&&window.VehicleSystem)window.VehicleSystem.toggle();
   if(c===' ')e.preventDefault();
   if(c==='b')setBuildMode(!build);
   if(c==='c')color=(color+1)%COLORS.length,ui();
   if(c==='i'&&!e.repeat)cycleHeldItem().catch(error=>console.error('Changement d’item impossible :',error));
-  if(c==='r'&&!e.repeat)die();
+  if(c==='r'&&!e.repeat&&build){rot=((Number(rot)||0)+1)%4;if(typeof ui==='function')ui();}
   if(c==='t'&&!e.repeat)nextTexture();
   if(c==='f'&&!e.repeat)nextFace();
   if(c==='g')useFX=!useFX,ui();
@@ -1357,12 +1611,13 @@ addEventListener('keydown',e=>{const c=e.key.toLowerCase();
 addEventListener('keyup',e=>k[e.key.toLowerCase()]=0);
 const releaseKeys=()=>Object.keys(k).forEach(key=>k[key]=0);   // fenêtre perdue (Alt+Tab…) : plus de touche « coincée »
 addEventListener('blur',releaseKeys);document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseKeys();});
-addEventListener('wheel',e=>{if(e.target instanceof Element&&e.target.closest('#bar,#help,#charPanel'))return;dist=Math.max(6,Math.min(40,dist+e.deltaY*.02));},{passive:true});   // défiler dans un menu ne zoome plus la caméra
+addEventListener('wheel',e=>{if(e.target instanceof Element&&e.target.closest('#bar,#help,#charPanel'))return;dist=Math.max(.08,Math.min(40,dist+e.deltaY*.02));syncFirstPersonVisual();if(isFirstPerson())requestFirstPersonLock();else if(document.pointerLockElement===renderer.domElement)document.exitPointerLock();},{passive:true});   // le zoom active/désactive la première personne et son verrouillage souris
 addEventListener('contextmenu',e=>e.preventDefault());
 let down=null;const mouse=new THREE.Vector2(),rc=new THREE.Raycaster();
-renderer.domElement.addEventListener('pointerdown',e=>{mouse.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);down={x:e.clientX,y:e.clientY,b:e.button,m:0};});   // mouse aussi ici : au doigt, il n'y a pas de pointermove avant un tap
+renderer.domElement.addEventListener('pointerdown',e=>{mouse.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);if(isFirstPerson()&&e.pointerType!=='touch'){requestFirstPersonLock();down=null;return;}down={x:e.clientX,y:e.clientY,b:e.button,m:0};});   // clic dans la vue subjective : capture de la souris
 addEventListener('pointermove',e=>{
   mouse.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);
+  if(document.pointerLockElement===renderer.domElement){yaw-=e.movementX*.0026;pitch=Math.max(-1.35,Math.min(1.35,pitch+e.movementY*.0026));return;}
   if(down){const dx=e.clientX-down.x,dy=e.clientY-down.y;down.m+=Math.abs(dx)+Math.abs(dy);
     yaw-=dx*.006;pitch=Math.max(.05,Math.min(1.4,pitch+dy*.005));down.x=e.clientX;down.y=e.clientY;}});
 addEventListener('pointercancel',()=>{down=null;});
@@ -1425,11 +1680,14 @@ function blocked(x,y,z){
     const L=cellL(ix,iz);if(L*P>y+STEP+.001)return true;}   // pente trop haute
   return bricksNear(x-R,z-R,x+R,z+R).some(b=>x+R>b.x-b.w/2&&x-R<b.x+b.w/2&&z+R>b.z-b.d/2&&z-R<b.z+b.d/2&&b.y+b.h>y+STEP&&b.y<y+characterHeight);
 }
-function ground(x,y,z){let g=0;
+function staticGroundHeight(x,y,z){let g=0;
   for(let ix=Math.floor(x-R+HALF);ix<=Math.floor(x+R+HALF);ix++)for(let iz=Math.floor(z-R+HALF);iz<=Math.floor(z+R+HALF);iz++){
     const L=cellL(ix,iz);if(L>=1&&L*P<=y+STEP+.001&&L*P>g)g=L*P;}
   for(const b of bricksNear(x-R,z-R,x+R,z+R)){const t=b.y+b.h;
     if(t<=y+STEP&&t>g&&x+R>b.x-b.w/2&&x-R<b.x+b.w/2&&z+R>b.z-b.d/2&&z-R<b.z+b.d/2)g=t;}
+  return g;}
+window.getStaticGroundHeight=staticGroundHeight;
+function ground(x,y,z){let g=staticGroundHeight(x,y,z);
   if(window.BrickBuilder)g=BrickBuilder.groundHeight(x,y,z,g);
   return g;}
 

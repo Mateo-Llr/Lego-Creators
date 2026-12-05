@@ -186,7 +186,14 @@
             radial+=(normal.getComponent(radialAxes[0])*u+normal.getComponent(radialAxes[1])*v)/distance;
             axial+=normal.getComponent(axis);
           });
-          const score=count?radial/count:0,sign=Math.sign(axial);
+          const score=count?radial/count:0;
+          // Les cylindres des tenons LDraw ont des normales radiales sur leur flanc :
+          // la somme de leurs normales axiales vaut donc souvent zéro. Déduire le sens
+          // du tenon de sa position dans le volume de la pièce, et non de ces normales.
+          // Pour un tenon intérieur, le côté extérieur est celui qui pointe vers la
+          // face extrême la plus proche sur cet axe.
+          const sign=level>center[axis]+PLANE_TOLERANCE?1:
+            level<center[axis]-PLANE_TOLERANCE?-1:Math.sign(axial);
           if(count<8||bins.size<8||score<.35||!sign)return;
           const position=center.slice();position[axis]=level;position[radialAxes[0]]=candidate.center[0];position[radialAxes[1]]=candidate.center[1];
           const direction=[0,0,0];direction[axis]=sign;
@@ -275,23 +282,38 @@
       return offset.addScaledVector(c.axis,-along).length()<=c.radius+.4;};
     const kept=triangles.filter(tri=>!protrusions.some(c=>tri.every(i=>inside(c,vertices[i].point))));
     if(!kept.length)return [];
-    const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
-    kept.forEach(tri=>tri.forEach(i=>{const p=vertices[i].point;for(let a=0;a<3;a++){min[a]=Math.min(min[a],p.getComponent(a));max[a]=Math.max(max[a],p.getComponent(a));}}));
-    const dims=[0,1,2].map(a=>Math.max(1,Math.ceil((max[a]-min[a]-1e-6)/VOXEL))),[nx,ny,nz]=dims;
-    if(nx*ny*nz>180000)return [{min,max}];
-    const cell=new Uint8Array(nx*ny*nz),id=(x,y,z)=>(y*nz+z)*nx+x;
+    const rawMin=[Infinity,Infinity,Infinity],rawMax=[-Infinity,-Infinity,-Infinity];
+    kept.forEach(tri=>tri.forEach(i=>{const p=vertices[i].point;for(let a=0;a<3;a++){rawMin[a]=Math.min(rawMin[a],p.getComponent(a));rawMax[a]=Math.max(rawMax[a],p.getComponent(a));}}));
+    // Une cellule vide de marge autour de la géométrie permet de distinguer les cavités ouvertes
+    // (habitacle, passage de roue, évidement de châssis) des volumes réellement enfermés.
+    const min=rawMin.map(v=>v-VOXEL),max=rawMax.map(v=>v+VOXEL);
+    const dims=[0,1,2].map(a=>Math.max(3,Math.ceil((max[a]-min[a]-1e-6)/VOXEL))),[nx,ny,nz]=dims;
+    if(nx*ny*nz>180000)return [{min:rawMin,max:rawMax}];
+    const total=nx*ny*nz,cell=new Uint8Array(total),id=(x,y,z)=>(y*nz+z)*nx+x;
     const mark=p=>{const x=Math.min(nx-1,Math.max(0,Math.floor((p.x-min[0])/VOXEL))),y=Math.min(ny-1,Math.max(0,Math.floor((p.y-min[1])/VOXEL))),z=Math.min(nz-1,Math.max(0,Math.floor((p.z-min[2])/VOXEL)));cell[id(x,y,z)]=1;};
     const tmp=new THREE.Vector3(),ab=new THREE.Vector3(),ac=new THREE.Vector3();
     kept.forEach(([ia,ib,ic])=>{
       const A=vertices[ia].point,B=vertices[ib].point,C=vertices[ic].point,N=vertices[ia].normal;
       ab.subVectors(B,A);ac.subVectors(C,A);
-      const n=Math.min(80,Math.max(1,Math.ceil(Math.max(A.distanceTo(B),B.distanceTo(C),C.distanceTo(A))/(VOXEL/2))));
+      const n=Math.min(120,Math.max(1,Math.ceil(Math.max(A.distanceTo(B),B.distanceTo(C),C.distanceTo(A))/(VOXEL/2))));
       for(let i=0;i<=n;i++)for(let j=0;j<=n-i;j++){
         tmp.copy(A).addScaledVector(ab,i/n).addScaledVector(ac,j/n).addScaledVector(N,-.05);mark(tmp);
       }
     });
-    for(let x=0;x<nx;x++)for(let z=0;z<nz;z++){let lo=-1,hi=-1;for(let y=0;y<ny;y++)if(cell[id(x,y,z)]){if(lo<0)lo=y;hi=y;}for(let y=lo;y>=0&&y<=hi;y++)cell[id(x,y,z)]=1;}
-    const used=new Uint8Array(cell.length),boxes=[];
+    // Marque les vides reliés à l'extérieur. Les cellules vides enfermées deviennent du volume solide,
+    // mais les ouvertures qui débouchent réellement sur l'extérieur restent libres pour le joueur.
+    const outside=new Uint8Array(total),queue=new Int32Array(total);let head=0,tail=0;
+    const seed=index=>{if(!cell[index]&&!outside[index]){outside[index]=1;queue[tail++]=index;}};
+    for(let y=0;y<ny;y++)for(let z=0;z<nz;z++){seed(id(0,y,z));seed(id(nx-1,y,z));}
+    for(let x=0;x<nx;x++)for(let z=0;z<nz;z++){seed(id(x,0,z));seed(id(x,ny-1,z));}
+    for(let x=0;x<nx;x++)for(let y=0;y<ny;y++){seed(id(x,y,0));seed(id(x,y,nz-1));}
+    while(head<tail){const index=queue[head++],x=index%nx,z=Math.floor(index/nx)%nz,y=Math.floor(index/(nx*nz));
+      if(x>0)seed(index-1);if(x+1<nx)seed(index+1);
+      if(y>0)seed(index-nx*nz);if(y+1<ny)seed(index+nx*nz);
+      if(z>0)seed(index-nx);if(z+1<nz)seed(index+nx);
+    }
+    for(let i=0;i<total;i++)if(!outside[i])cell[i]=1;
+    const used=new Uint8Array(total),boxes=[];
     for(let y=0;y<ny;y++)for(let z=0;z<nz;z++)for(let x=0;x<nx;x++){
       if(!cell[id(x,y,z)]||used[id(x,y,z)])continue;
       let x1=x;while(x1+1<nx&&cell[id(x1+1,y,z)]&&!used[id(x1+1,y,z)])x1++;

@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 // tools/update-assets.mjs
-// Workflow unique :
+// Workflow unique (une seule commande pour tout télécharger et tout contrôler) :
 //   node tools/update-assets.mjs
+//     1. télécharge les pièces des personnages (têtes, torses, jambes) listées dans character-presets.js
+//     2. régénère les catalogues (têtes…)
+//     3. télécharge les pièces du monde
+//     4. copie les sous-pièces et primitives LDraw dans assets/ldraw/ (tools/mirror-ldraw.mjs)
+//     5. contrôle les préréglages et masque ceux qui ne peuvent pas s'afficher (tools/check-presets.mjs)
 //   node tools/update-assets.mjs --force
 //   node tools/update-assets.mjs --catalogs-only
 //   node tools/update-assets.mjs --analyze
@@ -105,14 +110,21 @@ function runScript(relative, extra = []) {
 // --------------------------------------------------------------------------
 
 async function generateCatalogsAndFetchWorldParts() {
-  runScript(
-    path.join('scripts', 'generate-head-catalog.js')
-  );
+  const extra = FORCE ? ['--force'] : [];
+  const fetchScript = path.join(ROOT, 'tools', 'fetch-parts.mjs');
 
-  runScript(
-    path.join('tools', 'fetch-parts.mjs'),
-    FORCE ? ['--force'] : []
-  );
+  if (!(await exists(fetchScript))) {
+    console.warn('\n[Assets] tools/fetch-parts.mjs absent : téléchargement des pièces ignoré.');
+  } else {
+    // Les pièces des personnages d'abord : le catalogue des têtes est généré à partir des fichiers présents.
+    runScript(path.join('tools', 'fetch-parts.mjs'), ['--characters', ...extra]);
+  }
+
+  const catalogScript = path.join(ROOT, 'scripts', 'generate-head-catalog.js');
+  if (await exists(catalogScript)) runScript(path.join('scripts', 'generate-head-catalog.js'));
+  else console.warn('\n[Assets] scripts/generate-head-catalog.js absent : catalogue des têtes non régénéré.');
+
+  if (await exists(fetchScript)) runScript(path.join('tools', 'fetch-parts.mjs'), ['--world', ...extra]);
 }
 
 // --------------------------------------------------------------------------
@@ -262,392 +274,19 @@ async function addNewBuildParts() {
 }
 
 // --------------------------------------------------------------------------
-// Lecture des dépendances LDraw
-// --------------------------------------------------------------------------
-
-function references(text) {
-  const refs = new Set();
-
-  for (const line of text.split(/\r?\n/)) {
-    if (!/^\s*1\s/.test(line)) continue;
-
-    const fields = line.trim().split(/\s+/);
-
-    if (fields.length >= 15) {
-      refs.add(
-        fields.slice(14).join(' ').replace(/\\/g, '/')
-      );
-    }
-  }
-
-  return [...refs];
-}
-
-function dependencyCandidates(ref, preferredLibrary) {
-  const file = ref.toLowerCase();
-
-  const channels = preferredLibrary === 'unofficial'
-    ? ['unofficial', 'official']
-    : ['official', 'unofficial'];
-
-  const primitiveChannels = preferredLibrary === 'unofficial'
-    ? ['official', 'unofficial']
-    : channels;
-
-  if (file.startsWith('s/')) {
-    return channels.map(channel => ({
-      path: `${channel}/parts/${file}`,
-      library: channel
-    }));
-  }
-
-  if (file.startsWith('48/')) {
-    return primitiveChannels.map(channel => ({
-      path: `${channel}/p/${file}`,
-      library: channel
-    }));
-  }
-
-  if (file.startsWith('p/')) {
-    return primitiveChannels.map(channel => ({
-      path: `${channel}/${file}`,
-      library: channel
-    }));
-  }
-
-  if (
-    file.startsWith('parts/') ||
-    file.startsWith('models/')
-  ) {
-    return channels.map(channel => ({
-      path: `${channel}/${file}`,
-      library: channel
-    }));
-  }
-
-  const isPrimitive =
-    !/^\d{3,}/.test(file) &&
-    !/^u\d/.test(file);
-
-  const order = isPrimitive
-    ? primitiveChannels
-    : channels;
-
-  return order.flatMap(channel =>
-    isPrimitive
-      ? [
-          {
-            path: `${channel}/p/${file}`,
-            library: channel
-          },
-          {
-            path: `${channel}/parts/${file}`,
-            library: channel
-          }
-        ]
-      : [
-          {
-            path: `${channel}/parts/${file}`,
-            library: channel
-          },
-          {
-            path: `${channel}/p/${file}`,
-            library: channel
-          }
-        ]
-  );
-}
-
-// --------------------------------------------------------------------------
-// Téléchargement avec cache, limitation à une requête simultanée et reprises
-// --------------------------------------------------------------------------
-
-let active = 0;
-const waiting = [];
-
-async function acquireSlot() {
-  if (active < 1) {
-    active++;
-    return;
-  }
-
-  await new Promise(resolve => waiting.push(resolve));
-  active++;
-}
-
-function releaseSlot() {
-  active--;
-  waiting.shift()?.();
-}
-
-const memo = new Map();
-
-let downloaded = 0;
-let reused = 0;
-
-function retryDelay(response, attempt) {
-  const retryAfter = response.headers.get('Retry-After');
-  const seconds = Number(retryAfter);
-
-  if (Number.isFinite(seconds) && seconds > 0) {
-    return seconds * 1000;
-  }
-
-  const date = Date.parse(retryAfter || '');
-
-  if (Number.isFinite(date)) {
-    return Math.max(0, date - Date.now());
-  }
-
-  return Math.min(8000, 500 * 2 ** attempt);
-}
-
-async function getLDrawFile(relativePath) {
-  if (memo.has(relativePath)) {
-    return memo.get(relativePath);
-  }
-
-  const promise = (async () => {
-    const target = path.join(LDrawOut, relativePath);
-
-    if (!FORCE && await exists(target)) {
-      reused++;
-      return await readFile(target, 'utf8');
-    }
-
-    await acquireSlot();
-
-    try {
-      for (let attempt = 0; attempt < 6; attempt++) {
-        await sleep(350);
-
-        let response;
-
-        try {
-          response = await fetch(
-            LDrawBase + relativePath
-          );
-        } catch (error) {
-          if (attempt === 5) throw error;
-
-          await sleep(500 * 2 ** attempt);
-          continue;
-        }
-
-        if (response.status === 404) {
-          return null;
-        }
-
-        if (
-          response.status === 429 ||
-          response.status >= 500
-        ) {
-          await sleep(retryDelay(response, attempt));
-          continue;
-        }
-
-        if (!response.ok) {
-          throw new Error(
-            `HTTP ${response.status} pour ${relativePath}`
-          );
-        }
-
-        const contents = await response.text();
-
-        await mkdir(
-          path.dirname(target),
-          { recursive: true }
-        );
-
-        await writeFile(
-          target,
-          contents,
-          'utf8'
-        );
-
-        downloaded++;
-
-        return contents;
-      }
-
-      throw new Error(
-        `Trop de tentatives pour ${relativePath}.`
-      );
-    } finally {
-      releaseSlot();
-    }
-  })();
-
-  memo.set(relativePath, promise);
-
-  return promise;
-}
-
-// --------------------------------------------------------------------------
-// Parcours récursif des dépendances
-// --------------------------------------------------------------------------
-
-const missing = new Set();
-
-async function crawlDependencies(
-  text,
-  preferredLibrary,
-  origin,
-  seen
-) {
-  const jobs = references(text).map(async ref => {
-    const key = ref.toLowerCase();
-
-    if (seen.has(key)) return;
-
-    seen.add(key);
-
-    let found = null;
-    let actualLibrary = preferredLibrary;
-
-    for (
-      const candidate of dependencyCandidates(
-        ref,
-        preferredLibrary
-      )
-    ) {
-      found = await getLDrawFile(candidate.path);
-
-      if (found !== null) {
-        actualLibrary = candidate.library;
-        break;
-      }
-    }
-
-    if (found === null) {
-      missing.add(
-        `${ref} (demandé par ${origin})`
-      );
-      return;
-    }
-
-    // On poursuit avec la bibliothèque dans laquelle
-    // le fichier a réellement été trouvé.
-    await crawlDependencies(
-      found,
-      actualLibrary,
-      origin,
-      seen
-    );
-  });
-
-  await Promise.all(jobs);
-}
-
-// --------------------------------------------------------------------------
-// Recherche de tous les .dat de assets/, hors miroir LDraw
-// --------------------------------------------------------------------------
-
-async function* walkDatFiles(directory) {
-  for (
-    const entry of await readdir(
-      directory,
-      { withFileTypes: true }
-    )
-  ) {
-    const fullPath = path.join(
-      directory,
-      entry.name
-    );
-
-    if (entry.isDirectory()) {
-      if (
-        path.resolve(fullPath) !==
-        path.resolve(LDrawOut)
-      ) {
-        yield* walkDatFiles(fullPath);
-      }
-    } else if (
-      entry.isFile() &&
-      /\.dat$/i.test(entry.name)
-    ) {
-      yield fullPath;
-    }
-  }
-}
-
-// --------------------------------------------------------------------------
-// Miroir LDraw complet
+// Miroir LDraw (sous-pièces, primitives, LDConfig.ldr) : délégué à tools/mirror-ldraw.mjs
 // --------------------------------------------------------------------------
 
 async function mirrorLDraw() {
-  const roots = [];
+  runScript(path.join('tools', 'mirror-ldraw.mjs'), FORCE ? ['--force'] : []);
+}
 
-  for await (const file of walkDatFiles(ASSETS)) {
-    roots.push(file);
-  }
+// --------------------------------------------------------------------------
+// Contrôle des préréglages : masque ceux dont une pièce manque ou est inutilisable
+// --------------------------------------------------------------------------
 
-  console.log(
-    `\n${roots.length} fichier(s) .dat à analyser dans assets/`
-  );
-
-  const config = await getLDrawFile(
-    'official/LDConfig.ldr'
-  );
-
-  if (config === null) {
-    throw new Error(
-      `LDConfig.ldr introuvable sur ${LDrawBase}`
-    );
-  }
-
-  for (const file of roots) {
-    const text = await readFile(file, 'utf8');
-
-    const library =
-      /!LDRAW_ORG\s+Unofficial/i.test(text)
-        ? 'unofficial'
-        : 'official';
-
-    const origin = path.relative(
-      ROOT,
-      file
-    ).replace(/\\/g, '/');
-
-    await crawlDependencies(
-      text,
-      library,
-      origin,
-      new Set()
-    );
-  }
-
-  await mkdir(
-    LDrawOut,
-    { recursive: true }
-  );
-
-  await writeFile(
-    path.join(LDrawOut, 'README.txt'),
-    'Copie des fichiers de la bibliothèque LDraw (https://library.ldraw.org/) nécessaires au jeu, générée par tools/update-assets.mjs.\n' +
-    'Licence CC BY 4.0 : https://creativecommons.org/licenses/by/4.0/\n',
-    'utf8'
-  );
-
-  console.log(
-    `\nMiroir LDraw : ${downloaded} téléchargé(s), ` +
-    `${reused} déjà présent(s).`
-  );
-
-  if (missing.size) {
-    console.warn(
-      `\n${missing.size} référence(s) introuvable(s) :`
-    );
-
-    [...missing]
-      .sort()
-      .forEach(item => console.warn('  - ' + item));
-
-    throw new Error(
-      'Certaines dépendances LDraw sont introuvables. ' +
-      'Voir la liste ci-dessus.'
-    );
-  }
+function checkPresets() {
+  runScript(path.join('tools', 'check-presets.mjs'));
 }
 
 // --------------------------------------------------------------------------
@@ -663,6 +302,11 @@ async function analyzeConnectors() {
     path.join('tools', 'analyze-parts.mjs'),
     option
   );
+
+  // Les pièces du catalogue et les têtes de figurines ont des connecteurs
+  // différents : contrôler les têtes séparément évite de confondre le socket
+  // supérieur (coiffure) avec le socket inférieur (cou).
+  runScript(path.join('tools', 'analyze-heads.mjs'));
 }
 
 // --------------------------------------------------------------------------
@@ -685,6 +329,8 @@ async function main() {
   }
 
   await mirrorLDraw();
+
+  checkPresets();
 
   if (args.has('--analyze')) {
     await analyzeConnectors();

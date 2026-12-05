@@ -111,7 +111,7 @@
   addEventListener('pointermove',e=>{
     const p=pointers.get(e.pointerId);if(!p)return;
     p.x=e.clientX;p.y=e.clientY;
-    if(pointers.size===2){const d=pinchDistance();dist=Math.max(6,Math.min(40,dist-(d-pinch)*.045));pinch=d;}
+    if(pointers.size===2){const d=pinchDistance();dist=Math.max(.08,Math.min(40,dist-(d-pinch)*.045));pinch=d;}
   });
   const lift=e=>{pointers.delete(e.pointerId);clearTimeout(pressTimer);};
   addEventListener('pointerup',lift);addEventListener('pointercancel',lift);

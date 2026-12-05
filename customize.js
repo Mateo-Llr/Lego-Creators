@@ -61,6 +61,7 @@
     if(sd)sd.style.backgroundColor=hex(COLORS[skin]);
     if(hd)hd.style.backgroundColor=hex(COLORS[hairColor]);
     updateTitle();
+    renderDefaultsDock();
   }
   function showTab(name){
     tab=name;hoverText=null;applyTab();
@@ -79,8 +80,10 @@
     COLORS.forEach((c,i)=>{const d=(r-(c>>16&255))**2+(g-(c>>8&255))**2+(b-(c&255))**2;if(d<bestD){bestD=d;best=i;}});
     return best;
   };
+  let defaultsRev=0,defaultsDock=null;   // defaultsRev : invalide les aperçus quand les couleurs par défaut changent (mode dev)
   let saved={};
   try{saved=JSON.parse(localStorage.getItem(KEY)||'{}')||{};}catch(e){}
+  if(saved.zones&&typeof window.setCharacterZoneOverrides==='function')window.setCharacterZoneOverrides(saved.zones);   // couleurs par zone (avant le chargement des pièces)
   const savedSkinColor=Number.isInteger(saved.skinColor)?saved.skinColor:
     (Number.isInteger(saved.skin)&&saved.skin>=0&&saved.skin<LEGACY_SKINS.length?LEGACY_SKINS[saved.skin]:null);
   const savedColor=(value,fallback)=>colorIndex(Number.isInteger(value)&&COLORS.includes(value)?value:fallback);
@@ -106,7 +109,8 @@
     torsoColor:COLORS[torsoColor],sleeveColor:COLORS[sleeveColor],legsColor:COLORS[legsColor],
     torsoFile:(TORSO_MODELS[torsoIndex]||TORSO_MODELS[0]||{}).file,
     legsFile:(LEG_MODELS[legIndex]||LEG_MODELS[0]||{}).file,
-    neckFile
+    neckFile,
+    zones:typeof window.getCharacterZoneOverrides==='function'?window.getCharacterZoneOverrides():{}
   }));}catch(e){}};
 
   window.getCharacterAppearance=()=>({skinColor:COLORS[skin],hairColor:COLORS[hairColor],hairStyle,
@@ -232,12 +236,184 @@
     button.disabled=true;button.setAttribute('aria-busy','true');
     setFace(i).then(selected=>{
       button.disabled=false;button.removeAttribute('aria-busy');
-      if(selected)save();
+      if(selected){save();applyItemDefaults('head',(HEAD_MODELS[i]||{}).file);}
     }).catch(error=>{
       button.disabled=false;button.removeAttribute('aria-busy');
       button.title='Impossible de charger cette tête : voir la console.';
       console.error('Sélection de la tête impossible :',HEAD_MODELS[i].file,error);
     });
+  }
+
+  // ---------- Couleurs par défaut des éléments (voir item-colors.js) ----------
+  // Un élément qui a des couleurs par défaut les propose en pastilles (onglet de l'élément) ; le joueur choisit lesquelles appliquer.
+  const ITEM_REGIONS={head:['head'],hair:['hair'],helmet:['helmet'],neck:['neck'],torso:['torso','sleeves'],legs:['legs']};
+  const itemDefaults=(kind,file)=>window.BrickItemColors&&file?window.BrickItemColors.get(kind,file):null;
+  // couleurs de base d'un élément, sous la forme attendue par paint() (aperçus) ; undefined s'il n'en a pas
+  function previewColors(kind,file){
+    const d=itemDefaults(kind,file);if(!d)return undefined;
+    const out={};
+    ['skin','torso','sleeves','legs','hair'].forEach(k=>{if(d[k]!=null)out[k]=COLORS[colorIndex(d[k])];});
+    if(out.torso!=null&&out.sleeves==null)out.sleeves=out.torso;   // manches liées au torse tant qu'on ne les a pas choisies à part
+    return Object.keys(out).length?out:undefined;
+  }
+  // Pastilles « couleurs de l'élément » : affichées en haut de l'onglet, le joueur choisit lesquelles appliquer.
+  const REGION_LABEL={head:'Tête',hair:'Cheveux',helmet:'Casque',neck:'Cou',torso:'Torse',sleeves:'Manches',legs:'Jambes'};
+  const currentZoneColor=(region,file,id)=>{
+    const zone=(typeof window.getCharacterColorZones==='function'?window.getCharacterColorZones(region,file):[]).find(z=>z.id===id);
+    return zone?zone.color:null;
+  };
+  function defaultChips(kind,file,d){
+    const ci=value=>colorIndex(value),chips=[];
+    if(d.skin!=null)chips.push({label:'Peau',hex:d.skin,on:()=>skin===ci(d.skin),apply:()=>{skin=ci(d.skin);}});
+    if(d.hair!=null)chips.push({label:kind==='helmet'?'Casque':'Cheveux',hex:d.hair,on:()=>hairColor===ci(d.hair),apply:()=>{hairColor=ci(d.hair);}});
+    if(d.torso!=null){
+      const same=d.sleeves==null||d.sleeves===d.torso;
+      chips.push({label:same?'Torse et manches':'Torse',hex:d.torso,
+        on:()=>torsoColor===ci(d.torso)&&(!same||sleeveColor===ci(d.torso)),
+        apply:()=>{const linked=sleeveColor===torsoColor;torsoColor=ci(d.torso);if(same||linked)sleeveColor=torsoColor;}});
+      if(!same)chips.push({label:'Manches',hex:d.sleeves,on:()=>sleeveColor===ci(d.sleeves),apply:()=>{sleeveColor=ci(d.sleeves);}});
+    }else if(d.sleeves!=null)chips.push({label:'Manches',hex:d.sleeves,on:()=>sleeveColor===ci(d.sleeves),apply:()=>{sleeveColor=ci(d.sleeves);}});
+    if(d.legs!=null)chips.push({label:'Jambes',hex:d.legs,on:()=>legsColor===ci(d.legs),apply:()=>{legsColor=ci(d.legs);}});
+    Object.keys(d.zones||{}).forEach(region=>Object.keys(d.zones[region]).forEach((id,n)=>{
+      const value=d.zones[region][id];
+      chips.push({label:REGION_LABEL[region]+' · zone '+(n+1),hex:value,on:()=>currentZoneColor(region,file,id)===value,
+        apply:()=>{if(typeof window.setCharacterZoneColor==='function')window.setCharacterZoneColor(region,file,id,value);}});
+    }));
+    return chips;
+  }
+  function applyAllItemColors(kind,file,chips){   // retour aux couleurs de base de la pièce, puis toutes ses couleurs par défaut
+    if(typeof window.setCharacterZoneColor==='function'&&typeof window.getCharacterZoneOverrides==='function'){
+      const current=window.getCharacterZoneOverrides();
+      (ITEM_REGIONS[kind]||[]).forEach(region=>Object.keys(current[region+':'+file]||{}).forEach(id=>window.setCharacterZoneColor(region,file,id,null)));
+    }
+    chips.forEach(chip=>chip.apply());
+    colorsChanged(true);
+  }
+  // Choisir un élément applique AUTOMATIQUEMENT ses couleurs par défaut (comme « Tout appliquer »). Les personnages complets
+  // (applyPresetData) n'y passent pas : ils portent leurs propres couleurs. Sans couleurs par défaut, rien ne change.
+  function applyItemDefaults(kind,file){
+    if(!file||file==='none')return;
+    const d=itemDefaults(kind,file);if(!d)return;
+    const chips=defaultChips(kind,file,d);if(!chips.length)return;
+    applyAllItemColors(kind,file,chips);
+  }
+  // les couleurs actuelles du personnage, limitées à ce que l'élément porte (mode dev : « Fixer les couleurs actuelles »)
+  function snapshotColors(kind,file){
+    const out={};
+    if(kind==='head')out.skin=COLORS[skin];
+    if(kind==='hair'||kind==='helmet')out.hair=COLORS[hairColor];
+    if(kind==='torso'){out.torso=COLORS[torsoColor];out.sleeves=COLORS[sleeveColor];}
+    if(kind==='legs')out.legs=COLORS[legsColor];
+    const all=typeof window.getCharacterZoneOverrides==='function'?window.getCharacterZoneOverrides():{},zones={};
+    (ITEM_REGIONS[kind]||[]).forEach(region=>{const z=all[region+':'+file];if(z&&Object.keys(z).length)zones[region]=z;});
+    if(Object.keys(zones).length)out.zones=zones;
+    return out;
+  }
+  // Élément choisi dans l'onglet affiché (null : rien de choisi ; undefined : onglet sans élément, pas de dock)
+  const headItem=()=>({kind:'head',file:(HEAD_MODELS[faceI]||{}).file});
+  const hairItem=()=>hairStyle!=='none'?{kind:'hair',file:hairStyle}:null;
+  const helmetItem=()=>helmetFile!=='none'?{kind:'helmet',file:helmetFile}:null;
+  function dockItem(){
+    switch(tab){
+      case 'head':case 'skin':return headItem();
+      case 'hair':return hairItem();
+      case 'hairColor':return helmetItem()||hairItem();
+      case 'helmet':return helmetItem();
+      case 'neck':return neckFile!=='none'?{kind:'neck',file:neckFile}:null;
+      case 'torso':return {kind:'torso',file:(TORSO_MODELS[torsoIndex]||{}).file};
+      case 'legs':return {kind:'legs',file:(LEG_MODELS[legIndex]||{}).file};
+      default:return undefined;
+    }
+  }
+  // Placement du dock : dans la zone libre à droite de la barre d'outils quand il y a la place (mode « inline », aligné sur la barre) ;
+  // sinon juste au-dessus de la barre (mode empilé). Dans les deux cas la fenêtre « Personnage » s'arrête juste au-dessus
+  // (variable CSS --panel-bottom), pour que les deux restent visibles ensemble.
+  function layoutDock(){
+    const dock=defaultsDock,root=document.documentElement.style;
+    const barRect=bar.getBoundingClientRect(),vw=window.innerWidth,vh=window.innerHeight,gap=10;
+    const barReserve=Math.max(0,vh-barRect.top);   // du bas de l'écran au haut de la barre
+    if(!dock||dock.el.hidden){root.setProperty('--panel-bottom',(barReserve+gap)+'px');return;}
+    const rightInset=Math.max(0,vw-charPanel.getBoundingClientRect().right);
+    const free=vw-rightInset-(barRect.right+12);
+    const inline=free>=(dock.dev?430:340);
+    dock.el.classList.toggle('inline',inline);
+    root.setProperty('--bar-h',barRect.height+'px');
+    root.setProperty('--dock-max',Math.max(0,free)+'px');
+    const bottom=inline?Math.max(0,vh-barRect.bottom):barReserve+gap;
+    root.setProperty('--dock-bottom',bottom+'px');
+    const dockH=dock.el.offsetHeight;
+    root.setProperty('--panel-bottom',(inline?Math.max(barReserve,bottom+dockH)+gap:bottom+dockH+gap)+'px');
+  }
+  function buildDock(){
+    const el=document.createElement('section');el.id='charDock';el.hidden=true;el.setAttribute('aria-label','Couleurs de l’élément choisi');
+    const head=document.createElement('div');head.className='dock-head';
+    const title=document.createElement('span');title.className='dock-title';title.textContent='Couleurs';
+    const all=document.createElement('button');all.type='button';all.className='dock-all';all.textContent='Tout appliquer';
+    all.title='Appliquer toutes les couleurs de cet élément';
+    head.append(title,all);
+    const row=document.createElement('div');row.className='dock-row';
+    const main=document.createElement('div');main.className='dock-main';main.append(head,row);
+    el.append(main);
+    const dock={el,main,head,row,all,dev:null,sig:'',chips:[],buttons:[],item:null};
+    all.onclick=()=>{if(dock.item&&dock.chips.length)applyAllItemColors(dock.item.kind,dock.item.file,dock.chips);};
+    if(window.BRICKWORLD_DEV&&window.BrickItemColors){   // mode développeur : régler les couleurs par défaut sans quitter l'onglet
+      const box=document.createElement('div');box.className='dock-dev';
+      const info=document.createElement('span');info.className='dock-dev-info';
+      const mk=(text,tip,fn)=>{const b=document.createElement('button');b.type='button';b.className='dock-dev-btn';b.textContent=text;b.title=tip;b.setAttribute('aria-label',tip);b.onclick=fn;return b;};   // icône seule : le bloc reste étroit, le texte est dans l'infobulle
+      const fix=mk('📌','Fixer les couleurs actuelles : les enregistrer comme couleurs par défaut de cet élément',()=>{
+        const it=dock.item;if(!it||!it.file)return;
+        window.BrickItemColors.set(it.kind,it.file,snapshotColors(it.kind,it.file));defaultsRev++;refresh();
+      });
+      const clear=mk('∅','Aucune couleur par défaut : retirer celles de cet élément (le joueur garde ses couleurs)',()=>{
+        const it=dock.item;if(!it||!it.file)return;
+        window.BrickItemColors.clear(it.kind,it.file);defaultsRev++;refresh();
+      });
+      const exp=mk('⬇','Exporter le code à coller dans item-colors.js pour rendre les réglages définitifs',()=>window.BrickItemColors.openExport());
+      box.append(info,fix,clear,exp);el.appendChild(box);
+      dock.dev={box,info,fix,clear};
+    }
+    // après un clic souris, le bouton rend le focus (sinon Espace / flèches resteraient captés par lui)
+    el.addEventListener('click',e=>{const b=e.target.closest('button');if(b&&e.detail>0)b.blur();});
+    document.body.appendChild(el);
+    new MutationObserver(()=>renderDefaultsDock()).observe(charPanel,{attributes:true,attributeFilter:['hidden']});   // fermé par n'importe quel moyen : le dock suit
+    if(typeof ResizeObserver==='function'){const ro=new ResizeObserver(layoutDock);ro.observe(el);ro.observe(bar);}
+    window.addEventListener('resize',layoutDock);
+    return dock;
+  }
+  defaultsDock=buildDock();
+  const STATUS_TEXT={explicit:'définies',derived:'déduites d’un préréglage',none:'aucune'};
+  function renderDefaultsDock(){
+    const dock=defaultsDock;if(!dock)return;
+    const item=charPanel.hidden?undefined:dockItem();
+    const d=item&&item.file?itemDefaults(item.kind,item.file):null;
+    if(item===undefined||(!d&&!dock.dev)){dock.el.hidden=true;dock.item=null;dock.sig='';layoutDock();return;}
+    dock.item=item||null;
+    dock.main.hidden=!d;
+    if(d){
+      const sig=item.kind+':'+item.file+':'+JSON.stringify(d)+':'+defaultsRev;
+      if(sig!==dock.sig){
+        dock.sig=sig;dock.chips=defaultChips(item.kind,item.file,d);
+        dock.all.hidden=dock.chips.length<2;
+        dock.row.textContent='';
+        dock.buttons=dock.chips.map(chip=>{
+          const b=document.createElement('button');b.type='button';b.className='dock-sw';
+          const dot=document.createElement('i');dot.style.backgroundColor=hex(chip.hex);
+          const text=document.createElement('span');text.textContent=chip.label;
+          b.append(dot,text);
+          const colorName=PAL[colorIndex(chip.hex)][1];b.title=chip.label+' : '+colorName;b.setAttribute('aria-label',chip.label+' : '+colorName);
+          b.onclick=()=>{chip.apply();colorsChanged(true);};
+          dock.row.appendChild(b);return b;
+        });
+      }
+      dock.buttons.forEach((b,i)=>{const on=!!dock.chips[i].on();b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));});
+    }else{dock.chips=[];dock.buttons=[];dock.sig='';}
+    if(dock.dev){
+      const file=item&&item.file,status=file?window.BrickItemColors.status(item.kind,file):'none';
+      dock.dev.fix.disabled=!file;dock.dev.clear.disabled=!file||status==='none';
+      dock.dev.info.textContent='Dev · '+(file?STATUS_TEXT[status]:'aucun élément');
+      dock.dev.info.title='Couleurs par défaut de cet élément : '+(file?STATUS_TEXT[status]:'choisis d’abord un élément');
+    }
+    dock.el.hidden=false;layoutDock();
   }
 
   // ---------- Aperçus 3D : file d'attente unique + invalidation par dépendances ----------
@@ -262,9 +438,24 @@
   async function captureNow(spec){
     if(typeof window.hudCapture!=='function')throw new Error('Capture des aperçus indisponible.');
     await preload(spec);
+    // un préréglage s'affiche avec SES couleurs : les réglages de zones du joueur sont suspendus le temps de la capture
+    const keepZones=spec.colors&&typeof window.getCharacterZoneOverrides==='function'?window.getCharacterZoneOverrides():null;
+    if(keepZones)window.setCharacterZoneOverrides({});
     if(spec.colors)paint(spec.colors);   // couleurs propres au préréglage, rétablies juste après la capture
+    // Une coiffure / un casque est posé selon la tête du JOUEUR (snapLDrawHairToHead). Dans l'aperçu d'un préréglage, la tête
+    // est celle du préréglage : on repose donc, le temps de la capture, la coiffure sur cette tête-là (puis on la remet).
+    const o=spec.options||{},moved=[];
+    if(Number.isInteger(spec.head)&&spec.head!==faceI&&typeof window.getHairPositionForHead==='function'){
+      const headModel=headModels.get(spec.head);
+      [spec.hair&&spec.hair!=='none'?hairGroups.get(spec.hair):null,o.helmetFile&&o.helmetFile!=='none'?helmetGroups.get(o.helmetFile):null]
+        .filter(Boolean).forEach(group=>{
+          if(!headModel)return;
+          try{const position=window.getHairPositionForHead(headModel);moved.push([group,group.position.clone()]);group.position.copy(position);}
+          catch(error){console.warn('[Aperçu] position de la coiffure :',error);}
+        });
+    }
     try{return await window.hudCapture(spec.size,spec.head,spec.hair,spec.options);}
-    finally{if(spec.colors)paintAll();}
+    finally{moved.forEach(([group,position])=>group.position.copy(position));if(spec.colors)paintAll();if(keepZones)window.setCharacterZoneOverrides(keepZones);}
   }
   function capture(spec){   // une seule capture à la fois : le rendu hors écran et les couleurs temporaires sont partagés
     const run=()=>captureNow(spec);
@@ -320,10 +511,11 @@
     if(g)galleryTimer=setTimeout(()=>refreshGallery(g),60);
   }
 
-  const sk=()=>COLORS[skin],all=()=>[skin,hairColor,torsoColor,sleeveColor,legsColor,faceI].join(',');
-  const headGallery=makeGallery('head',()=>String(sk()));
-  const hairGallery=makeGallery('hair',()=>[COLORS[hairColor],sk(),faceI].join(','));hairGallery.skipIntegrated=true;
-  const helmetGallery=makeGallery('helmet',()=>[COLORS[hairColor],sk(),faceI].join(','));helmetGallery.skipIntegrated=true;
+  const zsig=()=>(typeof window.getCharacterZoneOverrides==='function'?JSON.stringify(window.getCharacterZoneOverrides()):'')+'#'+defaultsRev;
+  const sk=()=>COLORS[skin],all=()=>[skin,hairColor,torsoColor,sleeveColor,legsColor,faceI].join(',')+'|'+zsig();
+  const headGallery=makeGallery('head',()=>String(sk())+'|'+zsig());
+  const hairGallery=makeGallery('hair',()=>[COLORS[hairColor],sk(),faceI].join(',')+'|'+zsig());hairGallery.skipIntegrated=true;
+  const helmetGallery=makeGallery('helmet',()=>[COLORS[hairColor],sk(),faceI].join(',')+'|'+zsig());helmetGallery.skipIntegrated=true;
   const neckGallery=makeGallery('neck',()=>all()+','+legIndex+','+torsoIndex);
   const torsoGallery=makeGallery('torso',()=>all()+','+legIndex);
   const legsGallery=makeGallery('legs',()=>all()+','+torsoIndex);
@@ -348,49 +540,70 @@
   }
 
   // ---------- Personnages complets ----------
-  const PRESETS=Array.isArray(window.BRICKWORLD_PRESETS)?window.BRICKWORLD_PRESETS:[];
+  let PRESETS=Array.isArray(window.BRICKWORLD_PRESETS)?window.BRICKWORLD_PRESETS:[];
   const presetButtons=[];
   const presetColors=preset=>{
     const c=preset.colors||{},pick=(value,fallback)=>COLORS[colorIndex(value!=null?value:fallback)];
     const skinValue=pick(preset.skin,COLORS[skin]),torso=pick(c.torso,DEFAULT_BODY_COLOR);
-    return {skin:skinValue,torso,sleeves:pick(c.sleeves,c.torso!=null?c.torso:DEFAULT_BODY_COLOR),legs:pick(c.legs,DEFAULT_BODY_COLOR)};
+    const out={skin:skinValue,torso,sleeves:pick(c.sleeves,c.torso!=null?c.torso:DEFAULT_BODY_COLOR),legs:pick(c.legs,DEFAULT_BODY_COLOR)};
+    if(c.hair!=null)out.hair=pick(c.hair);   // cheveux ET casque ; absent : la couleur actuelle du joueur est conservée
+    return out;
   };
-  PRESETS.forEach((preset,index)=>{
-    const b=document.createElement('button');b.type='button';b.className='preset-card';
-    const preview=document.createElement('span');preview.className='preset-preview head-card-preview-pending';
-    const name=document.createElement('strong');name.textContent=preset.name;
-    const sub=document.createElement('small');sub.textContent=preset.subtitle;
-    b.append(preview,name,sub);b.title='Appliquer '+preset.name;
-    b.onclick=()=>applyPreset(index,b);presetOptions.appendChild(b);presetButtons.push(b);
-    addItem(presetGallery,b,preview,()=>{
-      const hi=HEAD_MODELS.findIndex(h=>h.file===preset.head),torso=TORSO_MODELS.find(t=>t.file===preset.torso),
-            legs=LEG_MODELS.find(l=>l.file===preset.legs);
-      if(hi<0||!torso||!legs)throw new Error('Modèle absent du catalogue : '+preset.name);
-      // tête, torse et jambes du préréglage, SANS la coiffure / le casque actuels, avec les couleurs du préréglage
-      return {size:144,head:hi,hair:'none',options:{torsoFile:torso.file,legsFile:legs.file,helmetFile:'none',neckFile:preset.neck||'none',fullCharacter:true},colors:presetColors(preset)};
-    },'preset-preview');
-  });
+  // Coiffure OU casque d'un préréglage ('none' si absent, introuvable au catalogue, ou si la tête est moulée : cheveux intégrés).
+  function presetHeadgear(preset){
+    const head=HEAD_MODELS.find(h=>h.file===preset.head);
+    if(!head||head.customHead)return {hair:'none',helmet:'none'};
+    const helmet=preset.helmet&&availableHelmetFiles.has(preset.helmet)?preset.helmet:'none';
+    const style=preset.hair?String(preset.hair).replace(/\.dat$/i,''):'none';
+    return {helmet,hair:helmet==='none'&&availableHairStyles.has(style)?style:'none'};
+  }
+  function buildPresetCards(){   // reconstruit les cartes (aussi appelé par l'éditeur de préréglages après un enregistrement)
+    presetOptions.textContent='';presetButtons.length=0;presetGallery.items.length=0;
+    PRESETS.forEach((preset,index)=>{
+      const b=document.createElement('button');b.type='button';b.className='preset-card';
+      const preview=document.createElement('span');preview.className='preset-preview head-card-preview-pending';
+      const name=document.createElement('strong');name.textContent=preset.name;
+      const sub=document.createElement('small');sub.textContent=preset.subtitle||'';
+      b.append(preview,name,sub);b.title='Appliquer '+preset.name;
+      b.onclick=()=>applyPreset(index,b);presetOptions.appendChild(b);presetButtons.push(b);
+      addItem(presetGallery,b,preview,()=>{
+        const hi=HEAD_MODELS.findIndex(h=>h.file===preset.head),torso=TORSO_MODELS.find(t=>t.file===preset.torso),
+              legs=LEG_MODELS.find(l=>l.file===preset.legs),gear=presetHeadgear(preset);
+        if(hi<0||!torso||!legs)throw new Error('Modèle absent du catalogue : '+preset.name);
+        // tête, torse, jambes et coiffure / casque du préréglage, avec ses couleurs (et non ceux du joueur)
+        return {size:144,head:hi,hair:gear.hair,options:{torsoFile:torso.file,legsFile:legs.file,helmetFile:gear.helmet,neckFile:preset.neck||'none',fullCharacter:true},colors:presetColors(preset)};
+      },'preset-preview');
+    });
+  }
+  buildPresetCards();
   function presetIsActive(preset){
-    const hi=HEAD_MODELS.findIndex(h=>h.file===preset.head),c=presetColors(preset);
+    const hi=HEAD_MODELS.findIndex(h=>h.file===preset.head),c=presetColors(preset),gear=presetHeadgear(preset);
     return hi===faceI&&(TORSO_MODELS[torsoIndex]||{}).file===preset.torso&&(LEG_MODELS[legIndex]||{}).file===preset.legs&&
       COLORS[skin]===c.skin&&COLORS[torsoColor]===c.torso&&COLORS[sleeveColor]===c.sleeves&&COLORS[legsColor]===c.legs&&
-      hairStyle==='none'&&helmetFile==='none'&&neckFile===(preset.neck||'none');
+      (c.hair==null||COLORS[hairColor]===c.hair)&&
+      hairStyle===gear.hair&&helmetFile===gear.helmet&&neckFile===(preset.neck||'none');
   }
-  async function applyPreset(index,button){
-    const preset=PRESETS[index];if(!preset)return;
-    setBusy(button,true);
+  async function applyPresetData(preset,button){
+    if(!preset)return;
+    if(button)setBusy(button,true);
     try{
       const hi=HEAD_MODELS.findIndex(h=>h.file===preset.head),ti=TORSO_MODELS.findIndex(t=>t.file===preset.torso),li=LEG_MODELS.findIndex(l=>l.file===preset.legs);
       if(hi<0||ti<0||li<0)throw new Error('Une ou plusieurs pièces ne sont pas déclarées dans les catalogues.');
-      const c=presetColors(preset);
+      const c=presetColors(preset),gear=presetHeadgear(preset);
+      if(typeof window.setCharacterZoneOverrides==='function')window.setCharacterZoneOverrides({});   // un personnage complet repart de ses couleurs d'origine
       skin=colorIndex(c.skin);torsoColor=colorIndex(c.torso);sleeveColor=colorIndex(c.sleeves);legsColor=colorIndex(c.legs);
+      if(c.hair!=null)hairColor=colorIndex(c.hair);
       paintAll();invalidateHud();   // les couleurs changent tout de suite, pendant que les modèles se chargent
       await setFace(hi);await setTorso(ti,false);await setLegs(li,false);
-      setHairStyle('none',false);await setHelmet('none',false);await setNeck(preset.neck||'none',false);
+      // coiffure OU casque (les deux s'excluent) : on retire d'abord l'un puis l'autre avant de poser celui du préréglage
+      if(gear.helmet!=='none')await setHelmet(gear.helmet,false);
+      else{await setHelmet('none',false);setHairStyle(gear.hair,false);}
+      await setNeck(preset.neck||'none',false);
       paintAll();save();refresh();invalidateHud();
     }catch(error){console.warn('[Préréglage] Application partielle de '+preset.name,error);}
-    finally{setBusy(button,false);}
+    finally{if(button)setBusy(button,false);}
   }
+  const applyPreset=(index,button)=>applyPresetData(PRESETS[index],button);
 
   // ---------- Construction du menu ----------
   const cards=[],hairStyleButtons=[];
@@ -399,45 +612,165 @@
     b.title=name;b.setAttribute('aria-label',name);
     hoverTitle(b,name);b.onclick=()=>pickFace(i,b);
     headOptions.appendChild(b);cards.push(b);
-    addItem(headGallery,b,preview,()=>({size:96,head:i}),'head-card-preview');
+    addItem(headGallery,b,preview,()=>({size:96,head:i,colors:previewColors('head',(HEAD_MODELS[i]||{}).file)}),'head-card-preview');
   });
   [['none','Aucune'],...HAIR_MODELS.map(hair=>[hair.file.replace(/\.dat$/i,''),hair.name])].forEach(([style,label])=>{
     const {b,preview}=makeCard('head-card');   // même carte que les têtes
     b.title=label;b.setAttribute('aria-label',label);
-    hoverTitle(b,label);b.onclick=()=>setHairStyle(style);
+    hoverTitle(b,label);b.onclick=()=>{setHairStyle(style);applyItemDefaults('hair',style);};
     hairOptions.appendChild(b);hairStyleButtons.push([style,b]);
-    addItem(hairGallery,b,preview,()=>({size:96,hair:style}),'head-card-preview');
+    addItem(hairGallery,b,preview,()=>({size:96,hair:style,colors:previewColors('hair',style)}),'head-card-preview');
   });
   [{file:'none',name:'Aucun casque'},...HELMET_MODELS].forEach(helmet=>{
     const {b,preview}=makeCard('head-card');
     b.title=helmet.name;b.setAttribute('aria-label',helmet.name);hoverTitle(b,helmet.name);
-    bindAsync(b,()=>setHelmet(helmet.file),'ce casque',helmet.file);
+    bindAsync(b,()=>setHelmet(helmet.file).then(ok=>{if(ok)applyItemDefaults('helmet',helmet.file);return ok;}),'ce casque',helmet.file);
     helmetOptions.appendChild(b);helmetButtons.push(b);
-    addItem(helmetGallery,b,preview,()=>({size:96,options:{helmetFile:helmet.file}}),'head-card-preview');
+    addItem(helmetGallery,b,preview,()=>({size:96,options:{helmetFile:helmet.file},colors:previewColors('helmet',helmet.file)}),'head-card-preview');
   });
   [{file:'none',name:'Aucun accessoire'},...NECK_MODELS].forEach(part=>{
     const {b,preview}=makeCard('head-card');
     b.title=part.name;b.setAttribute('aria-label',part.name);hoverTitle(b,part.name);
-    bindAsync(b,()=>setNeck(part.file),'cet accessoire de cou',part.file);
+    bindAsync(b,()=>setNeck(part.file).then(ok=>{if(ok)applyItemDefaults('neck',part.file);return ok;}),'cet accessoire de cou',part.file);
     neckOptions.appendChild(b);neckButtons.push(b);
     addItem(neckGallery,b,preview,()=>({size:96,options:{neckFile:part.file}}),'head-card-preview');
   });
   TORSO_MODELS.forEach((torso,i)=>{
     const {b,preview}=makeCard('head-card');
     b.title=torso.name;b.setAttribute('aria-label',torso.name);hoverTitle(b,torso.name);
-    bindAsync(b,()=>setTorso(i),'ce torse',torso.file);
+    bindAsync(b,()=>setTorso(i).then(ok=>{if(ok)applyItemDefaults('torso',torso.file);return ok;}),'ce torse',torso.file);
     torsoOptions.appendChild(b);torsoButtons.push(b);
-    addItem(torsoGallery,b,preview,()=>({size:96,options:{torsoFile:torso.file}}),'head-card-preview');
+    addItem(torsoGallery,b,preview,()=>({size:96,options:{torsoFile:torso.file},colors:previewColors('torso',torso.file)}),'head-card-preview');
   });
   LEG_MODELS.forEach((legs,i)=>{
     const {b,preview}=makeCard('head-card leg-card');
     b.title=legs.name;b.setAttribute('aria-label',legs.name);hoverTitle(b,legs.name);
-    bindAsync(b,()=>setLegs(i),'ces jambes',legs.file);
+    bindAsync(b,()=>setLegs(i).then(ok=>{if(ok)applyItemDefaults('legs',legs.file);return ok;}),'ces jambes',legs.file);
     legOptions.appendChild(b);legButtons.push(b);
-    addItem(legsGallery,b,preview,()=>({size:96,options:{legsFile:legs.file}}),'head-card-preview');
+    addItem(legsGallery,b,preview,()=>({size:96,options:{legsFile:legs.file},colors:previewColors('legs',legs.file)}),'head-card-preview');
   });
 
+
+  // ---------- Palettes par zone de couleur ----------
+  // Une pièce LDraw porte souvent plusieurs couleurs. Chaque couleur significative (au-delà de la couleur principale, déjà
+  // réglée par les palettes ci-dessus) reçoit sa propre palette. Le nombre de palettes suit le nombre de couleurs de la pièce ;
+  // la taille de chacune s'adapte : une seule zone → toute la palette ; plusieurs zones → les teintes proches d'abord.
+  const zoneStyle=document.createElement('style');
+  zoneStyle.textContent=`.zone-box{margin:6px 0 12px;padding:8px 10px;border-radius:12px;background:rgba(127,127,127,.12)}
+.zone-box[hidden]{display:none}
+.zone-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.zone-row{margin:8px 0}
+.zone-head{display:flex;align-items:center;gap:8px;font-size:13px}
+.zone-chip{width:18px;height:18px;border-radius:50%;border:2px solid rgba(0,0,0,.3);flex:none}
+.zone-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.zone-reset{font:inherit;font-size:12px;padding:2px 8px;border-radius:8px;border:1px solid rgba(127,127,127,.5);background:transparent;color:inherit;cursor:pointer}
+.zone-reset:disabled{opacity:.35;cursor:default}
+.zone-swatches{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.zone-sw{width:26px;height:26px;padding:0;border-radius:8px;border:2px solid rgba(0,0,0,.28);cursor:pointer}
+.zone-sw.orig{border-style:dashed;border-color:rgba(255,255,255,.85);box-shadow:0 0 0 1px rgba(0,0,0,.45)}
+.zone-sw.on{outline:3px solid #1b72f2;outline-offset:1px}
+.zone-more>summary{cursor:pointer;font-size:12px;opacity:.75;margin-top:6px}`;
+  document.head.appendChild(zoneStyle);
+
+  const rgbOf=value=>[value>>16&255,value>>8&255,value&255];
+  const colorDistance=(a,b)=>{const p=rgbOf(a),q=rgbOf(b);return (p[0]-q[0])**2+(p[1]-q[1])**2+(p[2]-q[2])**2;};
+  function toneVariants(value){   // nuances plus sombres / plus claires de la couleur d'origine
+    const color=new THREE.Color(value),hsl={};color.getHSL(hsl);
+    return [-.24,-.12,.12,.24].map(delta=>new THREE.Color().setHSL(hsl.h,hsl.s,Math.min(.95,Math.max(.05,hsl.l+delta))).getHex());
+  }
+  function zoneSwatches(zone,zoneCount){
+    const shown=new Set([zone.defaultColor]),primary=[{hex:zone.defaultColor,orig:true}];
+    toneVariants(zone.defaultColor).forEach(hex=>{if(!shown.has(hex)){shown.add(hex);primary.push({hex});}});
+    // palette du jeu triée par proximité avec la couleur d'origine : les bons choix d'abord
+    const sorted=COLORS.filter(hex=>!shown.has(hex)).sort((a,b)=>colorDistance(a,zone.defaultColor)-colorDistance(b,zone.defaultColor));
+    const near=zoneCount<=1?sorted.length:zoneCount<=3?14:8;
+    sorted.slice(0,near).forEach(hex=>primary.push({hex}));
+    return {primary,more:sorted.slice(near).map(hex=>({hex}))};
+  }
+  const zoneMount=[];
+  const zoneFile=(list,index)=>(list[index]||list[0]||{}).file;
+  const ZONE_SECTIONS=[
+    {tab:'head',region:'head',title:'Couleurs de la tête',file:()=>(HEAD_MODELS[faceI]||HEAD_MODELS[initialHeadIndex]||{}).file,anchor:headOptions,mode:'before'},
+    {tab:'hair',region:'hair',title:'Couleurs de la coiffure',file:()=>hairStyle!=='none'?hairStyle:null,anchor:hairOptions,mode:'before'},
+    {tab:'hairColor',region:'hair',title:'Couleurs de la coiffure',file:()=>hairStyle!=='none'?hairStyle:null,anchor:hairColorOptions,mode:'after'},
+    {tab:'hairColor',region:'helmet',title:'Couleurs du casque',file:()=>helmetFile!=='none'?helmetFile:null,anchor:'previous',mode:'after'},
+    {tab:'helmet',region:'helmet',title:'Couleurs du casque',file:()=>helmetFile!=='none'?helmetFile:null,anchor:helmetColorOptions,mode:'after'},
+    {tab:'neck',region:'neck',title:'Couleurs de l’accessoire',file:()=>neckFile!=='none'?neckFile:null,anchor:neckOptions,mode:'before'},
+    {tab:'torso',region:'torso',title:'Autres couleurs du torse',file:()=>zoneFile(TORSO_MODELS,torsoIndex),anchor:torsoColorOptions,mode:'after'},
+    {tab:'torso',region:'sleeves',title:'Autres couleurs des manches',file:()=>zoneFile(TORSO_MODELS,torsoIndex),anchor:sleeveColorOptions,mode:'after'},
+    {tab:'legs',region:'legs',title:'Autres couleurs des jambes',file:()=>zoneFile(LEG_MODELS,legIndex),anchor:legsColorOptions,mode:'after'}
+  ];
+  let previousBox=null;
+  ZONE_SECTIONS.forEach(section=>{
+    const box=document.createElement('div');box.className='zone-box';box.hidden=true;section.box=box;section.sig='';
+    const anchor=section.anchor==='previous'?previousBox:section.anchor;
+    if(anchor){if(section.mode==='before')anchor.before(box);else anchor.after(box);previousBox=box;}
+    else section.box=null;
+  });
+  function buildZoneSection(section,file,zones){
+    const box=section.box;box.textContent='';
+    const title=document.createElement('div');title.className='group-label zone-title';
+    const label=document.createElement('span');label.textContent=section.title+' ('+zones.length+')';title.appendChild(label);
+    if(zones.length>1){
+      const all=document.createElement('button');all.type='button';all.className='zone-reset';all.textContent='↺ Tout';all.title='Retrouver toutes les couleurs d’origine';
+      all.onclick=()=>{zones.forEach(zone=>window.setCharacterZoneColor(section.region,file,zone.id,null));save();refresh();invalidateHud();};
+      title.appendChild(all);
+    }
+    box.appendChild(title);
+    section.rows=zones.map((zone,index)=>{
+      const row=document.createElement('div');row.className='zone-row';
+      const head=document.createElement('div');head.className='zone-head';
+      const chip=document.createElement('span');chip.className='zone-chip';
+      const name=document.createElement('span');name.className='zone-name';
+      name.textContent='Zone '+(index+1)+' · '+PAL[colorIndex(zone.defaultColor)][1];
+      const reset=document.createElement('button');reset.type='button';reset.className='zone-reset';reset.textContent='↺';reset.title='Couleur d’origine';
+      reset.onclick=()=>{window.setCharacterZoneColor(section.region,file,zone.id,null);save();refresh();invalidateHud();};
+      head.append(chip,name,reset);row.appendChild(head);
+      const {primary,more}=zoneSwatches(zone,zones.length),buttons=[];
+      const makeSwatch=item=>{
+        const b=document.createElement('button');b.type='button';b.className='zone-sw'+(item.orig?' orig':'');
+        b.style.backgroundColor=hex(item.hex);b.dataset.hex=String(item.hex);
+        const colorName=item.orig?'Couleur d’origine':PAL[colorIndex(item.hex)][1];
+        b.title=colorName;b.setAttribute('aria-label',name.textContent+' : '+colorName);
+        b.onclick=()=>{
+          window.setCharacterZoneColor(section.region,file,zone.id,item.hex===zone.defaultColor?null:item.hex);
+          save();refresh();invalidateHud();
+        };
+        buttons.push(b);return b;
+      };
+      const rowOne=document.createElement('div');rowOne.className='zone-swatches';primary.forEach(item=>rowOne.appendChild(makeSwatch(item)));
+      row.appendChild(rowOne);
+      if(more.length){
+        const details=document.createElement('details');details.className='zone-more';
+        const summary=document.createElement('summary');summary.textContent='Toutes les couleurs';details.appendChild(summary);
+        const rowTwo=document.createElement('div');rowTwo.className='zone-swatches';more.forEach(item=>rowTwo.appendChild(makeSwatch(item)));
+        details.appendChild(rowTwo);row.appendChild(details);
+      }
+      box.appendChild(row);
+      return {id:zone.id,chip,reset,buttons};
+    });
+  }
+  function renderZoneSections(){
+    const read=typeof window.getCharacterColorZones==='function'?window.getCharacterColorZones:null;
+    ZONE_SECTIONS.forEach(section=>{
+      if(!section.box)return;
+      const file=read?section.file():null,zones=file?read(section.region,file):[];
+      if(!zones.length){section.box.hidden=true;section.sig='';return;}
+      section.box.hidden=false;
+      const sig=section.region+':'+file+':'+zones.map(zone=>zone.id).join(',');
+      if(sig!==section.sig){section.sig=sig;buildZoneSection(section,file,zones);}
+      zones.forEach(zone=>{   // état : pastille, bouton « origine », swatch sélectionné
+        const row=section.rows.find(item=>item.id===zone.id);if(!row)return;
+        row.chip.style.backgroundColor=hex(zone.color);
+        row.reset.disabled=zone.color===zone.defaultColor;
+        row.buttons.forEach(b=>{const on=Number(b.dataset.hex)===zone.color;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));});
+      });
+    });
+  }
+  window.addEventListener('brickworld:zones',()=>{try{renderZoneSections();}catch(error){console.warn('[Zones] affichage impossible :',error);}});
+
   function refresh(){
+    renderZoneSections();
     skinPalette.refresh();hairColorPalette.refresh();helmetColorPalette.refresh();
     torsoColorPalette.refresh();sleeveColorPalette.refresh();legsColorPalette.refresh();
     presetButtons.forEach((b,i)=>{const on=presetIsActive(PRESETS[i]);b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));});
@@ -453,6 +786,7 @@
     hairStyleButtons.forEach(([style,b])=>{
       const on=style===hairStyle;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));
     });
+    renderDefaultsDock();
     scheduleGalleries();
   }
   const palette=(container,get,set)=>container?makePalette(container,get,set):{refresh(){}};   // tolère un index.html plus ancien
@@ -478,7 +812,7 @@
     }
   };
   settingsBtn.addEventListener('click',()=>{if(!settingsPanel.hidden)closeChar();});
-  document.addEventListener('pointerdown',e=>{if(!bar.contains(e.target)&&!charPanel.contains(e.target))closeChar();});
+  document.addEventListener('pointerdown',e=>{if(!bar.contains(e.target)&&!charPanel.contains(e.target)&&!(defaultsDock&&defaultsDock.el.contains(e.target)))closeChar();});
   tabButtons.forEach(b=>{b.onclick=()=>showTab(b.dataset.tab);});
   charClose.onclick=closeChar;
   // après un clic souris, le bouton rend le focus (sinon Espace / flèches resteraient captés par lui)
@@ -489,6 +823,35 @@
   if(typeof ui==='function'){
     const baseUi=ui;
     window.ui=function(){baseUi.apply(this,arguments);refresh();};
+  }
+
+  // ---------- Mode développeur : éditeur de préréglages (?dev=1, voir character-presets.js) ----------
+  if(window.BRICKWORLD_DEV&&typeof window.BRICKWORLD_SAVE_PRESETS_DEV==='function'){
+    window.BrickPresetDev={
+      catalogs:()=>({heads:HEAD_MODELS,torsos:TORSO_MODELS,legs:LEG_MODELS,necks:NECK_MODELS,hairs:HAIR_MODELS,helmets:HELMET_MODELS,colors:COLORS}),
+      source:()=>JSON.parse(JSON.stringify(window.BRICKWORLD_PRESETS_SOURCE||PRESETS)),
+      commit(list){PRESETS=window.BRICKWORLD_SAVE_PRESETS_DEV(list);buildPresetCards();refresh();return PRESETS.length;},
+      reset(){window.BRICKWORLD_RESET_PRESETS_DEV();location.reload();},
+      apply:preset=>applyPresetData(preset,null),
+      snapshot(){   // le personnage actuellement affiché, sous forme de préréglage
+        const head=HEAD_MODELS[faceI]||{},torso=TORSO_MODELS[torsoIndex]||{},legs=LEG_MODELS[legIndex]||{};
+        const p={name:'Nouveau personnage',subtitle:'',head:head.file,torso:torso.file,legs:legs.file,skin:COLORS[skin],
+          colors:{torso:COLORS[torsoColor],sleeves:COLORS[sleeveColor],legs:COLORS[legsColor],hair:COLORS[hairColor]}};
+        if(neckFile!=='none')p.neck=neckFile;
+        if(!head.customHead){if(helmetFile!=='none')p.helmet=helmetFile;else if(hairStyle!=='none')p.hair=hairStyle+'.dat';}
+        return p;
+      }
+    };
+    const editBtn=document.createElement('button');editBtn.type='button';editBtn.className='zone-reset';
+    editBtn.textContent='✎ Éditer les préréglages (dev)';editBtn.style.cssText='margin:0 0 8px;padding:4px 10px';
+    presetOptions.parentNode.insertBefore(editBtn,presetOptions);
+    editBtn.onclick=()=>{
+      if(window.BrickPresetEditor)return window.BrickPresetEditor.open();
+      const s=document.createElement('script');s.src='preset-editor.js';
+      s.onload=()=>window.BrickPresetEditor&&window.BrickPresetEditor.open();
+      s.onerror=()=>alert('preset-editor.js est introuvable : il doit être à côté des autres fichiers .js.');
+      document.head.appendChild(s);
+    };
   }
 
   // ---------- Restauration de la dernière sélection ----------

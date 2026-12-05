@@ -1,3 +1,146 @@
+// ---------- Corps rigide pour les assemblages de briques détachés et pour les véhicules (aucune dépendance) ----------
+// Un corps = centre de masse + orientation + vitesses + tenseur d'inertie complet (matrice 3×3, repère local), plus un
+// nuage de points de contact (repère local, relatif au centre de masse).
+// Le monde fournit contact(x,y,z,marge,sortie) : surface la plus proche (distance signée « gap », normale unitaire).
+// Contacts spéculatifs (aucune traversée à grande vitesse) + impulsions séquentielles avec frottement de Coulomb :
+// les contacts sont désormais 3D (murs, flancs de pièces, rampes), pas seulement des sols horizontaux.
+// Un `hook(corps,h)` optionnel est appelé à chaque sous-pas pour appliquer des forces (suspension, pneus…).
+const RigidBody=(()=>{
+  const GRAVITY=26,MU=.55,ITERATIONS=10,REST_TIME=.4,BIAS=8,MAXPUSH=3;
+  const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const mulMV=(M,v)=>[M[0]*v[0]+M[1]*v[1]+M[2]*v[2],M[3]*v[0]+M[4]*v[1]+M[5]*v[2],M[6]*v[0]+M[7]*v[1]+M[8]*v[2]];
+  const transpose=M=>[M[0],M[3],M[6],M[1],M[4],M[7],M[2],M[5],M[8]];
+  function mulMM(A,B){
+    const C=new Array(9);
+    for(let i=0;i<3;i++)for(let j=0;j<3;j++)C[i*3+j]=A[i*3]*B[j]+A[i*3+1]*B[3+j]+A[i*3+2]*B[6+j];
+    return C;
+  }
+  function invert(M){
+    const [a,b,c,d,e,f,g,h,i]=M;
+    const A=e*i-f*h,B=f*g-d*i,C=d*h-e*g,det=a*A+b*B+c*C;
+    if(Math.abs(det)<1e-18)return null;
+    const s=1/det;
+    return [A*s,(c*h-b*i)*s,(b*f-c*e)*s,B*s,(a*i-c*g)*s,(c*d-a*f)*s,C*s,(b*g-a*h)*s,(a*e-b*d)*s];
+  }
+  function rotate(q,v){
+    const x=q[0],y=q[1],z=q[2],w=q[3];
+    const tx=2*(y*v[2]-z*v[1]),ty=2*(z*v[0]-x*v[2]),tz=2*(x*v[1]-y*v[0]);
+    return [v[0]+w*tx+(y*tz-z*ty),v[1]+w*ty+(z*tx-x*tz),v[2]+w*tz+(x*ty-y*tx)];
+  }
+  function toMatrix(q){
+    const x=q[0],y=q[1],z=q[2],w=q[3],xx=x*x,yy=y*y,zz=z*z,xy=x*y,xz=x*z,yz=y*z,wx=w*x,wy=w*y,wz=w*z;
+    return [1-2*(yy+zz),2*(xy-wz),2*(xz+wy),2*(xy+wz),1-2*(xx+zz),2*(yz-wx),2*(xz-wy),2*(yz+wx),1-2*(xx+yy)];
+  }
+  function updateFrame(b){
+    b.R=toMatrix(b.q);
+    b.iw=mulMM(mulMM(b.R,b.invInertia),transpose(b.R));   // inverse de l'inertie dans le repère monde
+  }
+  // inertia : nombre (sphère équivalente) ou tenseur 3×3 (tableau de 9) autour du centre de masse, axes du repère local.
+  function create(o){
+    let I=o.inertia;
+    if(typeof I==='number')I=[I,0,0,0,I,0,0,0,I];
+    I=I.slice();
+    const eps=Math.max(1e-9,(I[0]+I[4]+I[8])/3*1e-3);I[0]+=eps;I[4]+=eps;I[8]+=eps;   // jamais singulier
+    const inv=invert(I)||[1,0,0,0,1,0,0,0,1];
+    let radius=0;for(const p of o.points)radius=Math.max(radius,Math.hypot(p[0],p[1],p[2]));
+    const b={
+      pos:o.position.slice(),q:(o.quaternion||[0,0,0,1]).slice(),v:(o.velocity||[0,0,0]).slice(),w:(o.angular||[0,0,0]).slice(),
+      mass:o.mass,invMass:1/o.mass,invInertia:inv,points:o.points,radius,
+      mu:o.friction===undefined?MU:o.friction,restitution:o.restitution===undefined?.12:o.restitution,
+      gravity:o.gravity===undefined?GRAVITY:o.gravity,noSleep:!!o.noSleep,
+      still:0,rest:false,contacts:0,time:0
+    };
+    updateFrame(b);
+    return b;
+  }
+  const pointVelocity=(b,r)=>{const wr=cross(b.w,r);return [b.v[0]+wr[0],b.v[1]+wr[1],b.v[2]+wr[2]];};
+  function applyImpulse(b,r,J){
+    b.v[0]+=J[0]*b.invMass;b.v[1]+=J[1]*b.invMass;b.v[2]+=J[2]*b.invMass;
+    const dw=mulMV(b.iw,cross(r,J));b.w[0]+=dw[0];b.w[1]+=dw[1];b.w[2]+=dw[2];
+  }
+  // masse effective le long de la direction d, pour une impulsion appliquée au point r
+  function effectiveInverseMass(b,r,d){const rd=cross(r,d),a=mulMV(b.iw,rd);return b.invMass+dot(rd,a);}
+
+  // Plus proche face d'une boîte alignée sur les axes (objet {min:{x,y,z},max:{x,y,z}}) : distance signée (négative à l'intérieur)
+  // et normale sortante. `best` conserve le meilleur candidat ; à égalité, la normale verticale vers le haut l'emporte.
+  function boxContact(box,x,y,z,margin,best){
+    const mn=box.min,mx=box.max;
+    let sep=mn.x-x,axis=0,sign=-1,e=x-mx.x;
+    if(e>sep){sep=e;sign=1;}
+    e=mn.y-y;if(e>sep){sep=e;axis=1;sign=-1;}
+    e=y-mx.y;if(e>sep){sep=e;axis=1;sign=1;}
+    e=mn.z-z;if(e>sep){sep=e;axis=2;sign=-1;}
+    e=z-mx.z;if(e>sep){sep=e;axis=2;sign=1;}
+    if(sep>margin)return;
+    const score=sep-(axis===1&&sign>0?1e-4:0);
+    if(score<best.score){
+      best.score=score;best.gap=sep;best.nx=axis===0?sign:0;best.ny=axis===1?sign:0;best.nz=axis===2?sign:0;best.found=true;
+    }
+  }
+  const newBest=()=>({score:Infinity,gap:Infinity,nx:0,ny:1,nz:0,found:false});
+
+  function step(b,h,world,hook){
+    if(b.rest)return;
+    updateFrame(b);
+    if(hook){hook(b,h);}
+    const invM=b.invMass,n=b.points.length;
+    b.v[1]-=b.gravity*h;
+    const speed0=Math.hypot(b.v[0],b.v[1],b.v[2])+Math.hypot(b.w[0],b.w[1],b.w[2])*b.radius;
+    const margin=Math.max(.04,speed0*h*2+.04);
+    const active=[];let contacts=0;
+    for(let i=0;i<n;i++){
+      const r=rotate(b.q,b.points[i]);
+      const c=world.contact(b.pos[0]+r[0],b.pos[1]+r[1],b.pos[2]+r[2],margin);
+      if(!c)continue;
+      if(c.gap<.03)contacts++;
+      const nrm=[c.nx,c.ny,c.nz];
+      const t1=cross(nrm,Math.abs(nrm[1])<.9?[0,1,0]:[1,0,0]);
+      const l=Math.hypot(t1[0],t1[1],t1[2]);t1[0]/=l;t1[1]/=l;t1[2]/=l;
+      const t2=cross(nrm,t1);
+      const vn0=dot(pointVelocity(b,r),nrm);
+      let bounce=-Infinity;
+      if(vn0<-3&&c.gap<=Math.abs(vn0)*h*1.5)bounce=-b.restitution*vn0;   // petit rebond à l'impact
+      active.push({r,n:nrm,t1,t2,gap:c.gap,bounce,
+        kn:effectiveInverseMass(b,r,nrm),k1:effectiveInverseMass(b,r,t1),k2:effectiveInverseMass(b,r,t2),jn:0,j1:0,j2:0});
+    }
+    b.contacts=contacts;
+    for(let it=0;it<ITERATIONS;it++){
+      for(const c of active){
+        let vn=dot(pointVelocity(b,c.r),c.n);
+        let vmin=c.gap>=0?-c.gap/h:Math.min(-c.gap*BIAS,MAXPUSH);
+        if(c.bounce>vmin)vmin=c.bounce;
+        const acc=Math.max(0,c.jn+(vmin-vn)/c.kn),d=acc-c.jn;c.jn=acc;
+        if(d!==0)applyImpulse(b,c.r,[c.n[0]*d,c.n[1]*d,c.n[2]*d]);
+        if(c.gap<.05&&c.jn>0){                          // frottement de Coulomb : cône borné par mu × impulsion normale
+          const vr=pointVelocity(b,c.r);
+          let a1=c.j1-dot(vr,c.t1)/c.k1,a2=c.j2-dot(vr,c.t2)/c.k2;
+          const cap=b.mu*c.jn,len=Math.hypot(a1,a2);
+          if(len>cap&&len>0){a1*=cap/len;a2*=cap/len;}
+          const d1=a1-c.j1,d2=a2-c.j2;c.j1=a1;c.j2=a2;
+          applyImpulse(b,c.r,[c.t1[0]*d1+c.t2[0]*d2,c.t1[1]*d1+c.t2[1]*d2,c.t1[2]*d1+c.t2[2]*d2]);
+        }
+      }
+    }
+    // intégration
+    b.pos[0]+=b.v[0]*h;b.pos[1]+=b.v[1]*h;b.pos[2]+=b.v[2]*h;
+    const q=b.q,wx=b.w[0],wy=b.w[1],wz=b.w[2];
+    const dq=[.5*h*(q[3]*wx+wy*q[2]-wz*q[1]),.5*h*(q[3]*wy+wz*q[0]-wx*q[2]),.5*h*(q[3]*wz+wx*q[1]-wy*q[0]),.5*h*(-(wx*q[0]+wy*q[1]+wz*q[2]))];
+    q[0]+=dq[0];q[1]+=dq[1];q[2]+=dq[2];q[3]+=dq[3];
+    const len=Math.hypot(q[0],q[1],q[2],q[3])||1;q[0]/=len;q[1]/=len;q[2]/=len;q[3]/=len;
+    // amortissement (air + pertes aux contacts)
+    const lin=1-.05*h,ang=contacts?1-4*h:1-.4*h;
+    b.v[0]*=lin;b.v[1]*=lin;b.v[2]*=lin;b.w[0]*=ang;b.w[1]*=ang;b.w[2]*=ang;
+    b.time+=h;
+    if(b.noSleep)return;
+    // repos : au contact, quasi immobile pendant REST_TIME
+    const speed=Math.hypot(b.v[0],b.v[1],b.v[2]),spin=Math.hypot(b.w[0],b.w[1],b.w[2]);
+    if(contacts>=2&&speed<.2&&spin<.35)b.still+=h;else b.still=0;
+    if(b.still>=REST_TIME||b.time>10){b.rest=true;b.v=[0,0,0];b.w=[0,0,0];}
+  }
+  return {create,step,rotate,toMatrix,updateFrame,applyImpulse,pointVelocity,effectiveInverseMass,boxContact,newBest,mulMV,GRAVITY};
+})();
+
 
 // Construction par connecteurs LDraw : catalogue, prévisualisation, accrochage et collisions.
 // Chargé après figure.js (loadDatModel / LDRAW_SCALE) et avant app.js.
@@ -10,7 +153,13 @@
   let lastGhostUpdate=0;
   let lastGhostState='';
   let parts=[],selectedId=null,selected=null,ghost=null,ghostKey='',lastCandidate=null,loading=new Map();
+  let pendingAssembly=null,assemblyGhosts=[];
+  const fallingAssemblies=new Set();
+  const remotePending=new Set(),remoteRemoved=new Set(),remoteLatest=new Map();
+  const PHYSICS={gravity:26,maxFall:40,connectorTolerance:.22,supportTolerance:.06,maxLift:2.4,anchorTolerance:.3};
+  const dynamicObjects=new WeakSet();   // pièces en mouvement hors du système de pose (véhicule en conduite)
 
+  const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
   const EPS=.025;
   const COLLISION_CELL_SIZE=2;
   const GHOST_UPDATE_INTERVAL=30;
@@ -109,7 +258,8 @@
       studs:connectors.filter(c=>c.type==='stud'&&c.role==='output').length,
       sockets:connectors.filter(c=>c.type==='socket'&&c.role==='input').length,
       bars:connectors.filter(c=>c.type==='bar'&&c.role==='output').length,
-      clips:connectors.filter(c=>c.type==='clip'&&c.role==='input').length
+      clips:connectors.filter(c=>c.type==='clip'&&c.role==='input').length,
+      total:connectors.length
     };
 
     group.userData.partConnectors=connectors;
@@ -175,6 +325,15 @@
       });
 
       const analysis=BrickConnectors.analyze(raw);
+      // Sous-fichiers LDraw manquants (assets/ldraw/…) : le maillage est alors presque vide et aucun tenon / creux n'est
+      // détecté. Les connecteurs du catalogue masquaient ce problème (ex. 4 « barres » sur le Car Base) : on le signale.
+      const sourceText=String(raw.userData&&raw.userData.ldrawSourceText||'');
+      if(/stu[dg]/i.test(sourceText)&&!analysis.connectors.some(c=>c.type==='stud'||c.type==='socket')){
+        const absent=await missingDependencies(entry,sourceText);
+        throw new Error('modèle LDraw incomplet ('+entry.url+')'+(absent.length
+          ?' ; le navigateur ne trouve pas : '+absent.slice(0,8).join(', ')+(absent.length>8?'…':'')
+          :' ; toutes les sous-pièces directes répondent, le problème vient d\u2019un sous-fichier plus profond ou du cache : Ctrl+F5, puis node tools/analyze-parts.mjs --only '+entry.id));
+      }
       applyCatalogConnectors(entry,analysis);
 
       if(!analysis.connectors.length){
@@ -189,7 +348,8 @@
         }
       });
 
-      console.info('[Construction] '+entry.name+' : connecteurs',template.userData.partConnectorSummary,'boîtes de collision :',template.userData.partBoxes.length);
+      console.info('[Construction] '+entry.name+' : connecteurs '+JSON.stringify(template.userData.partConnectorSummary)+
+        ' ; boîtes de collision : '+template.userData.partBoxes.length);
 
       templates.set(id,template);
 
@@ -209,6 +369,29 @@
     }finally{
       loading.delete(id);
     }
+  }
+
+  // Diagnostic : quelles références directes du .dat le navigateur ne peut-il pas lire dans assets/ldraw/ ?
+  async function missingDependencies(entry,text){
+    const refs=new Set();
+    text.split(/\r?\n/).forEach(line=>{
+      if(!/^\s*1\s/.test(line))return;
+      const f=line.trim().split(/\s+/);
+      if(f.length>=15)refs.add(f.slice(14).join(' ').replace(/\\/g,'/').toLowerCase());
+    });
+    const channels=entry.library==='unofficial'?['unofficial','official']:['official','unofficial'];
+    const absent=[];
+    for(const ref of refs){
+      const primitive=!/^\d{3,}/.test(ref)&&!/^u\d/.test(ref)&&!ref.startsWith('s/');
+      const paths=ref.startsWith('s/')?channels.map(c=>c+'/parts/'+ref)
+        :channels.flatMap(c=>primitive?[c+'/p/'+ref,c+'/parts/'+ref]:[c+'/parts/'+ref,c+'/p/'+ref]);
+      let found=false;
+      for(const p of paths){
+        try{const r=await fetch('assets/ldraw/'+p,{method:'HEAD',cache:'no-store'});if(r.ok){found=true;break;}}catch(_){}
+      }
+      if(!found)absent.push(ref);
+    }
+    return absent;
   }
 
   // Connecteurs déclarés dans catalog.json (voir README) : complètent ou remplacent la détection automatique.
@@ -231,7 +414,13 @@
       };
     });
     if(entry.connectorMode==='replace'){
-      analysis.connectors=added;
+      // "replace" remplace uniquement les familles explicitement décrites dans le catalogue.
+      // Les autres familles restent détectées depuis le vrai maillage LDraw : par exemple
+      // 30643 déclare ses quatre axes, mais ses tenons supérieurs et ses creux inférieurs
+      // doivent continuer à être récupérés automatiquement depuis 30643.dat.
+      const replacedTypes=new Set(added.map(c=>c.type));
+      analysis.connectors=analysis.connectors.filter(c=>!replacedTypes.has(c.type));
+      analysis.connectors.push(...added);
       return;
     }
     added.forEach(a=>{
@@ -243,23 +432,82 @@
 
   function worldConnector(object,connector){
     object.updateMatrixWorld(true);
-
-    return {
-      connector,
-      position:new THREE.Vector3(...connector.position)
-        .applyMatrix4(object.matrixWorld)
-    };
+    const position=new THREE.Vector3(...connector.position).applyMatrix4(object.matrixWorld);
+    const axis=new THREE.Vector3(...connector.axis).transformDirection(object.matrixWorld).normalize();
+    return {connector,position,axis};
   }
+
+  // Hauteur du relief sous un rectangle. Les cases d'eau comptent pour 0 (l'ancien terrMax() renvoyait Infinity
+  // dès qu'une case d'eau était touchée, ce qui désactivait toute collision avec la terre ferme voisine).
+  function terrainTop(x0,z0,x1,z1){
+    const i0=Math.floor(x0+HALF+.001),j0=Math.floor(z0+HALF+.001);
+    const i1=Math.max(i0+1,Math.ceil(x1+HALF-.001)),j1=Math.max(j0+1,Math.ceil(z1+HALF-.001));
+    let top=0;
+    for(let ix=i0;ix<i1;ix++)for(let iz=j0;iz<j1;iz++){
+      const level=cellL(ix,iz);
+      if(level>=1)top=Math.max(top,level*P);
+    }
+    return top;
+  }
+  // Sol « statique » : relief + briques générées du monde (pas les pièces construites). Utilisé par vehicle.js.
+  function staticGroundHeight(x,maxY,z){
+    let floor=terrainTop(x,z,x,z);
+    if(typeof bricksNear==='function'){
+      for(const b of bricksNear(x,z,x,z)){
+        const top=b.y+b.h;
+        if(top<=maxY+.001&&x>=b.x-b.w/2&&x<=b.x+b.w/2&&z>=b.z-b.d/2&&z<=b.z+b.d/2)floor=Math.max(floor,top);
+      }
+    }
+    return floor;
+  }
+  if(typeof window.getStaticGroundHeight!=='function')window.getStaticGroundHeight=staticGroundHeight;
 
   function worldBoxes(object){
     object.updateMatrixWorld(true);
+    const matrix=object.matrixWorld.clone();
+    return (object.userData.partBoxes||[]).map(b=>{
+      const localBox=new THREE.Box3(new THREE.Vector3(...b.min),new THREE.Vector3(...b.max));
+      const worldBox=localBox.clone().applyMatrix4(matrix);
+      // L'AABB ne sert qu'au broad-phase. On conserve aussi la boîte orientée d'origine
+      // pour que les tests précis ne remplissent pas artificiellement les vides d'une pièce tournée.
+      worldBox._oriented={localBox,matrix};
+      return worldBox;
+    });
+  }
 
-    return (object.userData.partBoxes||[]).map(b=>
-      new THREE.Box3(
-        new THREE.Vector3(...b.min),
-        new THREE.Vector3(...b.max)
-      ).applyMatrix4(object.matrixWorld)
-    );
+  // Intersection exacte entre une boîte locale transformée (OBB) et une AABB monde.
+  // SAT sur les 3 axes de chaque boîte et leurs 9 produits vectoriels.
+  function orientedBoxIntersectsAABB(oriented,aabb,margin=0){
+    if(!oriented||!oriented._oriented)return shrink(oriented).intersectsBox(aabb);
+    const local=oriented._oriented.localBox.clone();
+    if(margin){local.min.addScalar(margin);local.max.addScalar(-margin);if(local.isEmpty())return false;}
+    const matrix=oriented._oriented.matrix;
+    const c=local.getCenter(new THREE.Vector3()).applyMatrix4(matrix);
+    const h=local.getSize(new THREE.Vector3()).multiplyScalar(.5);
+    const e=[new THREE.Vector3(1,0,0),new THREE.Vector3(0,1,0),new THREE.Vector3(0,0,1)];
+    const axes=e.map(v=>v.transformDirection(matrix));
+    const ac=aabb.getCenter(new THREE.Vector3()),ah=aabb.getSize(new THREE.Vector3()).multiplyScalar(.5);
+    const delta=ac.sub(c),A=[ah.x,ah.y,ah.z],B=[h.x,h.y,h.z];
+    const u=[[1,0,0],[0,1,0],[0,0,1]];
+    const R=Array.from({length:3},(_,i)=>u.map((_,j)=>axes[i].getComponent(j)));
+    const abs=R.map(row=>row.map(v=>Math.abs(v)+1e-8));
+    for(let i=0;i<3;i++){
+      const rb=B[0]*abs[0][i]+B[1]*abs[1][i]+B[2]*abs[2][i];
+      if(Math.abs(delta.getComponent(i))>A[i]+rb)return false;
+    }
+    for(let i=0;i<3;i++){
+      const ra=A[0]*abs[i][0]+A[1]*abs[i][1]+A[2]*abs[i][2];
+      const t=Math.abs(delta.dot(axes[i]));
+      if(t>ra+B[i])return false;
+    }
+    for(let i=0;i<3;i++)for(let j=0;j<3;j++){
+      const i1=(i+1)%3,i2=(i+2)%3,j1=(j+1)%3,j2=(j+2)%3;
+      const ra=A[i1]*abs[j][i2]+A[i2]*abs[j][i1];
+      const rb=B[j1]*abs[j2][i]+B[j2]*abs[j1][i];
+      const t=Math.abs(delta.getComponent(i2)*R[j][i1]-delta.getComponent(i1)*R[j][i2]);
+      if(t>ra+rb)return false;
+    }
+    return true;
   }
 
   const MAX_CELL_SPAN=64;
@@ -280,7 +528,7 @@
 
     if(!data){
       const boxes=worldBoxes(object);
-      const entries=boxes.map(box=>({box,shrunk:shrink(box)}));
+      const entries=boxes.map(box=>({box,shrunk:shrink(box),oriented:box._oriented}));
       const cells=new Map();
 
       const oversized=[];
@@ -345,32 +593,58 @@
     return b;
   }
 
-  function jointOverlap(intersection,parentObject,parentConnector,childObject,childConnector){
-    const parent=worldConnector(parentObject,parentConnector);
-
-    const axis=new THREE.Vector3(...parentConnector.axis)
-      .transformDirection(parentObject.matrixWorld);
-
-    const center=intersection.getCenter(new THREE.Vector3());
-    const delta=center.sub(parent.position);
-    const along=delta.dot(axis);
-
-    delta.addScaledVector(axis,-along);
-
-    const radius=Math.max(
-      parentConnector.radius,
-      childConnector.radius
-    )*1.45;
-
-    return delta.length()<=radius&&along>=-.28&&along<=.32;
+  // ---------- Connexions : tables spatiales de connecteurs (évite les boucles O(n²)) ----------
+  const CONN_CELL=2;   // ≥ tolérance maximale d'un emboîtement
+  const cellCoord=v=>Math.floor(v/CONN_CELL);
+  function connectorRecords(object){
+    object.updateMatrixWorld(true);
+    return (object.userData.partConnectors||[]).map(connector=>({
+      object,connector,
+      position:new THREE.Vector3(...connector.position).applyMatrix4(object.matrixWorld),
+      axis:new THREE.Vector3(...connector.axis).transformDirection(object.matrixWorld).normalize()
+    }));
+  }
+  function recordGrid(records){
+    const grid=new Map();
+    records.forEach(record=>{
+      const key=cellCoord(record.position.x)+','+cellCoord(record.position.y)+','+cellCoord(record.position.z);
+      let bucket=grid.get(key);
+      if(!bucket){bucket=[];grid.set(key,bucket);}
+      bucket.push(record);
+    });
+    return grid;
+  }
+  // visit() renvoie true pour arrêter la recherche.
+  function forNearbyRecords(grid,position,visit){
+    const cx=cellCoord(position.x),cy=cellCoord(position.y),cz=cellCoord(position.z);
+    for(let x=cx-1;x<=cx+1;x++)for(let y=cy-1;y<=cy+1;y++)for(let z=cz-1;z<=cz+1;z++){
+      const bucket=grid.get(x+','+y+','+z);
+      if(bucket)for(const record of bucket)if(visit(record))return true;
+    }
+    return false;
+  }
+  function recordsLinked(a,b,floor,pad){
+    if(a.object===b.object||!BrickConnectors.canConnect(a.connector,b.connector))return false;
+    if(a.axis.dot(b.axis)>-.72)return false;
+    // connect() enfonce les deux connecteurs d'une profondeur commune : on tolère précisément cette profondeur.
+    const insertion=Math.min(a.connector.depth||0,b.connector.depth||0);
+    return a.position.distanceTo(b.position)<=Math.max(floor,insertion*1.35+pad);
+  }
+  function placedRecords(object){
+    const data=placedDataFor(object);
+    if(!data.records){data.records=connectorRecords(object);data.grid=recordGrid(data.records);}
+    return data;
+  }
+  function hasPhysicalConnectorEngagement(obstacleObject,childRecords){
+    const data=placedRecords(obstacleObject);
+    return childRecords.some(child=>forNearbyRecords(data.grid,child.position,other=>recordsLinked(other,child,.28,.10)));
   }
 
-  // Prépare une seule fois les volumes des obstacles pour une recherche complète.
   function createCollisionContext(){
     const obstacles=[];
 
     for(const object of placed.values()){
-      obstacles.push({object,...placedDataFor(object)});
+      if(!dynamicObjects.has(object))obstacles.push({object,...placedDataFor(object)});
     }
 
     return {
@@ -391,15 +665,7 @@
 
     if(cache.has(key))return cache.get(key);
 
-    const width=Math.max(.05,box.max.x-box.min.x);
-    const depth=Math.max(.05,box.max.z-box.min.z);
-
-    const height=terrMax(
-      box.min.x,
-      box.min.z,
-      width,
-      depth
-    );
+    const height=terrainTop(box.min.x,box.min.z,box.max.x,box.max.z);
 
     cache.set(key,height);
 
@@ -429,7 +695,7 @@
       const x=ix+.5;
       for(let iz=minZ;iz<=maxZ;iz++){
         const z=iz+.5;
-        const top=terrMax(x-.5,z-.5,1,1);
+        const top=terrainTop(x-.5,z-.5,x+.5,z+.5);
         if(!Number.isFinite(top)||top<=0)continue;
         if(box.max.y<=top+.001||box.min.y>=top+TERRAIN_STUD_HEIGHT-.001)continue;
 
@@ -453,78 +719,64 @@
     return false;
   }
 
+  // Briques générées du monde (maisons, troncs…) : elles n'étaient pas testées du tout auparavant.
+  function overlapsWorldBricks(box){
+    if(typeof bricksNear!=='function')return false;
+    const s=shrink(box);
+    if(s.max.x<=s.min.x||s.max.z<=s.min.z)return false;
+    for(const b of bricksNear(s.min.x,s.min.z,s.max.x,s.max.z)){
+      if(s.max.x>b.x-b.w/2&&s.min.x<b.x+b.w/2&&s.max.z>b.z-b.d/2&&s.min.z<b.z+b.d/2&&s.max.y>b.y&&s.min.y<b.y+b.h)return true;
+    }
+    return false;
+  }
+
   function collides(object,parentObject,parentConnector,childConnector,context=null){
     if(!context)context=createCollisionContext();
-
     const candidateBoxes=worldBoxes(object);
-
     if(!candidateBoxes.length)return false;
-
     const candidateBounds=boundsOf(candidateBoxes);
 
-    // Test global contre le joueur.
+    // Joueur.
     if(candidateBounds.intersectsBox(context.playerBox)){
-      for(const box of candidateBoxes){
-        if(shrink(box).intersectsBox(context.playerBox)){
-          return true;
-        }
-      }
+      for(const box of candidateBoxes)if(orientedBoxIntersectsAABB(box,context.playerBox,.015))return true;
     }
 
-    // Test du terrain avec cache par colonne de volumes.
+    // Relief, tenons du terrain et briques du monde.
     for(const box of candidateBoxes){
-      const terrain=terrainHeightForBox(box,context.terrainCache);
-
-      if(Number.isFinite(terrain)&&box.min.y<terrain-.04){
-        return true;
-      }
-
-      if(overlapsTerrainStud(box,parentObject,parentConnector,object)){
-        return true;
-      }
+      if(box.min.y<terrainHeightForBox(box,context.terrainCache)-.04)return true;
+      if(!context.freeGround&&overlapsTerrainStud(box,parentObject,parentConnector,object))return true;
+      if(overlapsWorldBricks(box))return true;
     }
 
-    // Test contre les autres pièces.
+    // Enfoncement toléré dans la pièce parente : profondeur d'emboîtement du couple de connecteurs choisi.
+    let jointDepth=-1,jointAxis=null;
+    if(parentConnector&&childConnector&&parentObject&&placed.has(parentObject.userData.placementId)){
+      jointDepth=Math.min(parentConnector.depth||0,childConnector.depth||0)+.15;
+      jointAxis=new THREE.Vector3(...parentConnector.axis).transformDirection(parentObject.matrixWorld).normalize();
+    }
+
+    // Autres pièces posées.
+    let childRecords=null;
     for(const obstacle of context.obstacles){
-      if(!candidateBounds.intersectsBox(obstacle.bounds)){
-        continue;
-      }
-
+      if(!candidateBounds.intersectsBox(obstacle.bounds))continue;
+      // Un emboîtement compatible et réellement aligné est une liaison mécanique : les boîtes de collision
+      // remplissent les creux, on ne rejette donc pas la pose à cause de la pièce qui la supporte.
+      if(!childRecords)childRecords=connectorRecords(object);
+      if(hasPhysicalConnectorEngagement(obstacle.object,childRecords))continue;
       for(const box of candidateBoxes){
-        if(!box.intersectsBox(obstacle.bounds)){
-          continue;
-        }
-
+        if(!box.intersectsBox(obstacle.bounds))continue;
         const shrunkBox=shrink(box);
-
         for(const entry of nearbyObstacleBoxes(shrunkBox,obstacle.cells,obstacle.oversized)){
-          if(!shrunkBox.intersectsBox(entry.box)){
-            continue;
+          if(!shrunkBox.intersectsBox(entry.shrunk)||!orientedBoxIntersectsAABB(entry.box,shrunkBox,.015))continue;
+          if(jointAxis&&obstacle.object===parentObject){
+            const size=shrunkBox.clone().intersect(entry.shrunk).getSize(new THREE.Vector3());
+            const penetration=Math.abs(jointAxis.x)*size.x+Math.abs(jointAxis.y)*size.y+Math.abs(jointAxis.z)*size.z;
+            if(penetration<=jointDepth)continue;
           }
-
-          const intersection=shrunkBox.clone()
-            .intersect(entry.shrunk);
-
-          if(intersection.isEmpty())continue;
-
-          if(
-            parentObject===obstacle.object&&
-            jointOverlap(
-              intersection,
-              parentObject,
-              parentConnector,
-              object,
-              childConnector
-            )
-          ){
-            continue;
-          }
-
           return true;
         }
       }
     }
-
     return false;
   }
 
@@ -653,8 +905,7 @@
       .sort((a,b)=>
         a.position.distanceToSquared(hit.point)-
         b.position.distanceToSquared(hit.point)
-      )
-      .slice(0,12);
+      );
 
     return {
       hit,
@@ -665,89 +916,151 @@
     };
   }
 
+  // Soulève une pièce posée sur le relief pour qu'elle repose sur la case la PLUS HAUTE de son empreinte
+  // (avant, un 4x10 était refusé dès que le sol n'était pas plat).
+  function liftAboveTerrain(ghostObject,context){
+    let need=0;
+    for(const box of worldBoxes(ghostObject)){
+      need=Math.max(need,terrainHeightForBox(box,context.terrainCache)-box.min.y);
+    }
+    if(need>PHYSICS.maxLift)return false;
+    if(need>.0005){ghostObject.position.y+=need;ghostObject.updateMatrixWorld(true);}
+    return true;
+  }
+
+  // Face visée sur une pièce déjà posée : si un connecteur est tout près du point touché (on vise un tenon,
+  // dont le flanc est vertical), son axe fait foi ; sinon, la normale de la surface touchée.
+  function aimedFace(target,records,aim){
+    let nearest=null,best=.6;
+    records.forEach(r=>{const d=r.position.distanceTo(aim);if(d<best){best=d;nearest=r;}});
+    if(nearest)return nearest.axis.clone();
+    const hit=target.hit;
+    if(hit&&hit.face&&hit.object)return hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
+    return null;
+  }
+
   function chooseCandidate(target,ghostObject){
     if(!selected)return null;
-
     const childConnectors=ghostObject.userData.partConnectors||[];
+    const aim=(target.point||target.hit.point).clone();
+    const onTerrain=target.kind!=='part';
+    const turn=Number(rot)||0;
 
-    const parents=target.kind==='part'
-      ?target.connectors
-      :[worldConnector(target.object,target.connector)];
-
-    const candidates=[];
-
-    parents.forEach(parent=>{
-      childConnectors.forEach(child=>{
-        if(!BrickConnectors.canConnect(parent.connector,child)){
-          return;
-        }
-
-        const distance=parent.position.distanceTo(
-          target.point||target.hit.point
-        );
-
-        candidates.push({
-          parent:parent.connector,
-          child,
-          score:distance-
-            (parent.connector.confidence||0)*.015-
-            (child.confidence||0)*.015
-        });
-      });
-    });
-
-    candidates.sort((a,b)=>a.score-b.score);
-
-    // Un seul contexte pour tous les candidats de cette prévisualisation.
-    const context=createCollisionContext();
-    const centred=target.kind!=='part';   // terrain / brique : on centre la pièce sous le curseur
-    const aim=target.point||target.hit.point;
-    let best=null,bestDistance=Infinity;
-
-    for(const candidate of candidates.slice(0,48)){
-      for(const turn of [rot?1:0]){
-        BrickConnectors.connect(
-          target.object,
-          candidate.parent,
-          ghostObject,
-          candidate.child,
-          turn
-        );
-
-        if(collides(
-          ghostObject,
-          target.object,
-          candidate.parent,
-          candidate.child,
-          context
-        )){
-          continue;
-        }
-
-        if(!centred){
-          return {
-            ...candidate,
-            turn,
-            collisionContext:context
-          };
-        }
-
-        const centre=boundsOf(worldBoxes(ghostObject)).getCenter(new THREE.Vector3());
-        const distance=Math.hypot(centre.x-aim.x,centre.z-aim.z);
-
-        if(distance<bestDistance){
-          bestDistance=distance;
-          best={...candidate,turn,collisionContext:context};
-        }
+    let parents;
+    if(onTerrain){
+      parents=[worldConnector(target.object,target.connector)];
+    }else{
+      // Seuls les connecteurs de la face visée sont candidats. Sans ce filtre, la pose « brique branchée sous la base »
+      // (dans le sol, donc toujours refusée) était plus proche du curseur que la pose « brique sur la base » et
+      // épuisait la liste d'essais avant que la bonne ne soit testée.
+      const records=target.connectors.map(c=>worldConnector(target.object,c.connector));
+      const face=aimedFace(target,records,aim);
+      let list=records;
+      if(face){
+        const facing=records.filter(r=>r.axis.dot(face)>.5);
+        if(facing.length)list=facing;
       }
+      parents=list.sort((a,b)=>a.position.distanceToSquared(aim)-b.position.distanceToSquared(aim)).slice(0,32);
+    }
+    parents=parents.filter(p=>childConnectors.some(c=>BrickConnectors.canConnect(p.connector,c)));
+    if(!parents.length){
+      const context=createCollisionContext();
+      return onTerrain
+        ?freeGroundPose(target,ghostObject,aim,turn,context)
+        :freeSurfacePose(target,ghostObject,aim,turn,context);
     }
 
-    if(best){
-      // Replace la pièce sur le meilleur candidat (la boucle l'a laissée sur le dernier essayé).
-      BrickConnectors.connect(target.object,best.parent,ghostObject,best.child,best.turn);
+    // Centre local de la pièce : évite de recalculer toutes ses boîtes pour chaque pose essayée.
+    const localBoxes=(ghostObject.userData.partBoxes||[]).map(b=>new THREE.Box3(new THREE.Vector3(...b.min),new THREE.Vector3(...b.max)));
+    const localCentre=boundsOf(localBoxes).getCenter(new THREE.Vector3());
+
+    // 1) Poser virtuellement la pièce sur chaque couple de connecteurs (opération peu coûteuse)…
+    const poses=[];
+    parents.forEach(parent=>childConnectors.forEach(child=>{
+      if(!BrickConnectors.canConnect(parent.connector,child))return;
+      BrickConnectors.connect(target.object,parent.connector,ghostObject,child,turn);
+      const up=UP.clone().transformDirection(ghostObject.matrixWorld);
+      poses.push({
+        parent:parent.connector,child,
+        tilt:up.y>.9?0:up.y>-.2?1:2,                                  // 0 = à l'endroit, 1 = sur le côté, 2 = à l'envers
+        distance:localCentre.clone().applyMatrix4(ghostObject.matrixWorld).distanceTo(aim)
+          -(parent.connector.confidence||0)*.01-(child.confidence||0)*.01
+      });
+    }));
+    if(!poses.length){
+      const context=createCollisionContext();
+      return onTerrain
+        ?freeGroundPose(target,ghostObject,aim,turn,context)
+        :freeSurfacePose(target,ghostObject,aim,turn,context);
     }
 
-    return best;
+    // 2) …puis n'essayer que l'orientation la plus naturelle disponible, la pose la plus proche du curseur d'abord.
+    const bestTilt=Math.min(...poses.map(p=>p.tilt));
+    const ordered=poses.filter(p=>p.tilt===bestTilt).sort((a,b)=>a.distance-b.distance);
+    const context=createCollisionContext();
+    for(const pose of ordered.slice(0,96)){
+      BrickConnectors.connect(target.object,pose.parent,ghostObject,pose.child,turn);
+      if(onTerrain&&!liftAboveTerrain(ghostObject,context))continue;
+      if(collides(ghostObject,target.object,pose.parent,pose.child,context))continue;
+      return {parent:pose.parent,child:pose.child,turn,collisionContext:context};
+    }
+    return onTerrain
+      ?freeGroundPose(target,ghostObject,aim,turn,context)
+      :freeSurfacePose(target,ghostObject,aim,turn,context);
+  }
+
+  // Pose libre sur une face supérieure : utile pour les tuiles, pièces lisses et éléments
+  // dont la face de contact ne possède pas de connecteur détectable. La grille reste alignée
+  // sur les tenons LEGO et la collision conserve le contrôle des chevauchements.
+  function freeSurfacePose(target,ghostObject,aim,turn,context){
+    if(!target||target.kind!=='part'||!target.hit||!target.hit.face)return null;
+    const normal=target.hit.face.normal.clone()
+      .transformDirection(target.hit.object.matrixWorld).normalize();
+    if(normal.y<.65)return null;
+
+    ghostObject.position.set(0,0,0);
+    ghostObject.quaternion.setFromAxisAngle(UP,(turn%4)*Math.PI/2);
+    ghostObject.scale.set(1,1,1);
+    ghostObject.updateMatrixWorld(true);
+
+    const initial=boundsOf(worldBoxes(ghostObject));
+    if(initial.isEmpty())return null;
+    const size=initial.getSize(new THREE.Vector3());
+    const centre=initial.getCenter(new THREE.Vector3());
+    const snap=(value,extent)=>Math.round(extent)%2?Math.floor(value)+.5:Math.round(value);
+
+    ghostObject.position.set(
+      snap(aim.x,size.x)-centre.x,
+      aim.y-initial.min.y,
+      snap(aim.z,size.z)-centre.z
+    );
+    ghostObject.updateMatrixWorld(true);
+
+    context.freeGround=false;
+    if(collides(ghostObject,target.object,null,null,context))return null;
+    return {parent:null,child:null,turn,free:true,surface:true,collisionContext:context};
+  }
+
+  // Pose libre sur le sol : si aucun emboîtement n'est possible (pièce sans creux compatible, relief irrégulier,
+  // connecteurs absents), la pièce se pose quand même à plat, alignée sur la grille, sur la case la plus haute de
+  // son empreinte. Les tenons du terrain sont ignorés (la pièce les recouvre).
+  function freeGroundPose(target,ghostObject,aim,turn,context){
+    ghostObject.position.set(0,0,0);
+    ghostObject.quaternion.setFromAxisAngle(UP,(turn%4)*Math.PI/2);
+    ghostObject.scale.set(1,1,1);
+    ghostObject.updateMatrixWorld(true);
+    const first=boundsOf(worldBoxes(ghostObject));
+    if(first.isEmpty())return null;
+    const size=first.getSize(new THREE.Vector3()),centre=first.getCenter(new THREE.Vector3());
+    const snap=(value,extent)=>Math.round(extent)%2?Math.floor(value)+.5:Math.round(value);
+    ghostObject.position.set(snap(aim.x,size.x)-centre.x,0,snap(aim.z,size.z)-centre.z);
+    ghostObject.updateMatrixWorld(true);
+    const placedBounds=boundsOf(worldBoxes(ghostObject));
+    ghostObject.position.y+=terrainTop(placedBounds.min.x,placedBounds.min.z,placedBounds.max.x,placedBounds.max.z)-placedBounds.min.y;
+    ghostObject.updateMatrixWorld(true);
+    context.freeGround=true;
+    if(collides(ghostObject,target.object,target.connector||null,null,context))return null;
+    return {parent:target.connector||null,child:null,turn,free:true,collisionContext:context};
   }
 
   function disposeObject(object){
@@ -893,6 +1206,51 @@
     });
   }
 
+  function clearAssemblyGhosts(){
+    assemblyGhosts.forEach(entry=>{if(entry.object)disposeObject(entry.object);});
+    assemblyGhosts=[];
+  }
+  async function prepareAssembly(specs){
+    if(!Array.isArray(specs)||!specs.length)return false;
+    if(!parts.length)await initialize();
+    const clean=specs.map(s=>({kind:'part',id:String(s.id||''),color:Number(s.color),matrix:Array.isArray(s.matrix)?s.matrix.slice():null}));
+    const invalid=clean.find(s=>!parts.some(p=>p.id===s.id)||!Number.isInteger(s.color)||s.color<0||s.color>0xffffff||!s.matrix||s.matrix.length!==16||!s.matrix.every(Number.isFinite));
+    if(invalid){console.warn('[Construction] pièce invalide dans assemblage',invalid);return false;}
+    // Charger toutes les géométries avant de modifier l'état de placement :
+    // une erreur ne laisse jamais un ghost partiel ou un import bloqué.
+    const templatesReady=await Promise.all(clean.map(s=>loadPart(s.id)));
+    await select(clean[0].id);
+    pendingAssembly=clean;
+    clearAssemblyGhosts();
+    for(let i=1;i<clean.length;i++){
+      const object=clonePart(templatesReady[i],clean[i].color,true);
+      object.visible=false;scene.add(object);
+      assemblyGhosts.push({object,spec:clean[i]});
+    }
+    lastCandidate=null;lastGhostState='';lastGhostUpdate=0;
+    // Le placement groupé doit rester actif même si le menu catalogue vient d'être fermé.
+    if(typeof window.setBuildMode==='function'&&!window.build)window.setBuildMode(true);
+    return true;
+  }
+  function applyAssemblyGhosts(){
+    if(!pendingAssembly||!ghost||!ghost.visible)return;
+    ghost.updateMatrixWorld(true);
+    const base=new THREE.Matrix4().fromArray(pendingAssembly[0].matrix);
+    const inverse=base.clone().invert();
+    const delta=ghost.matrixWorld.clone().multiply(inverse);
+    assemblyGhosts.forEach(entry=>{
+      const matrix=delta.clone().multiply(new THREE.Matrix4().fromArray(entry.spec.matrix));
+      matrix.decompose(entry.object.position,entry.object.quaternion,entry.object.scale);
+      entry.object.updateMatrix();
+      entry.object.updateMatrixWorld(true);
+      entry.object.visible=true;
+    });
+  }
+  function cancelAssembly(){
+    pendingAssembly=null;clearAssemblyGhosts();
+    lastCandidate=null;lastGhostState='';
+  }
+
   function updateGhostImpl(){
     const state=[
       build,selectedId,COLORS[color],rot,placementRevision,
@@ -912,7 +1270,7 @@
     lastGhostState=state;
 
     if(!build||!selected){
-      if(ghost)ghost.visible=false;
+      if(ghost)ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);
       lastCandidate=null;
       return;
     }
@@ -920,7 +1278,7 @@
     const target=pickTarget();
 
     if(!target){
-      if(ghost)ghost.visible=false;
+      if(ghost)ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);
       lastCandidate=null;
       return;
     }
@@ -938,7 +1296,7 @@
     const candidate=chooseCandidate(target,ghost);
 
     if(!candidate){
-      ghost.visible=false;
+      ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);
       lastCandidate=null;
       return;
     }
@@ -949,6 +1307,7 @@
       candidate,
       revision:placementRevision
     };
+    applyAssemblyGhosts();
 
     ghost.traverse(node=>{
       if(node.isMesh){
@@ -976,42 +1335,380 @@
     }catch(_){}
   }
 
+  // ======================= Connexions, appuis et chute =======================
+  // Les pièces reliées par des connecteurs forment un composant rigide. Un composant est « soutenu » s'il repose
+  // sur le relief, une brique du monde ou un autre composant soutenu ; sinon il tombe tout droit (translation
+  // pure) jusqu'au premier appui. La distance de chute est calculée une fois : pas d'intégration de rotation,
+  // d'où des atterrissages exacts, alignés sur la grille.
+  function connectedComponents(){
+    const objects=[...placed.values()];
+    const records=[];
+    objects.forEach(object=>connectorRecords(object).forEach(r=>records.push(r)));
+    const grid=recordGrid(records);
+    const parent=new Map(objects.map(o=>[o,o]));
+    const find=o=>{
+      let root=o;
+      while(parent.get(root)!==root)root=parent.get(root);
+      while(parent.get(o)!==root){const next=parent.get(o);parent.set(o,root);o=next;}
+      return root;
+    };
+    records.forEach(a=>forNearbyRecords(grid,a.position,b=>{
+      if(a.object!==b.object&&recordsLinked(a,b,PHYSICS.connectorTolerance,.055)){
+        const ra=find(a.object),rb=find(b.object);
+        if(ra!==rb)parent.set(ra,rb);
+      }
+      return false;
+    }));
+    const groups=new Map();
+    objects.forEach(o=>{const r=find(o);if(!groups.has(r))groups.set(r,[]);groups.get(r).push(o);});
+    return [...groups.values()];
+  }
+
+  function connectedPartsOf(object){
+    return connectedComponents().find(component=>component.includes(object))||[object];
+  }
+
+  const overlap2D=(a,b,margin=0)=>a.max.x-margin>b.min.x&&a.min.x+margin<b.max.x&&a.max.z-margin>b.min.z&&a.min.z+margin<b.max.z;
+
+  // ---------- Surfaces portantes ----------
+  // Hauteur du sol sous un point : relief (si includeTerrain), briques générées du monde, pièces posées de `grid`.
+  // Seules comptent les surfaces situées au plus SUPPORT_MARGIN au-dessus du point : on ne « monte » pas sur le flanc d'une pièce.
+  const SUPPORT_CELL=2,SUPPORT_MARGIN=.5;
+  function gridOfBoxes(objects){
+    const grid=new Map();
+    objects.forEach(object=>{
+      placedDataFor(object).boxes.forEach(box=>{
+        const x1=Math.floor(box.max.x/SUPPORT_CELL),z1=Math.floor(box.max.z/SUPPORT_CELL);
+        for(let x=Math.floor(box.min.x/SUPPORT_CELL);x<=x1;x++)for(let z=Math.floor(box.min.z/SUPPORT_CELL);z<=z1;z++){
+          const key=x+','+z;let bucket=grid.get(key);
+          if(!bucket){bucket=[];grid.set(key,bucket);}
+          bucket.push(box);
+        }
+      });
+    });
+    return grid;
+  }
+  function floorHeight(x,y,z,grid,includeTerrain){
+    let floor=includeTerrain?terrainTop(x,z,x,z):-Infinity;
+    if(typeof bricksNear==='function'){
+      for(const b of bricksNear(x,z,x,z)){
+        const top=b.y+b.h;
+        if(top<=y+SUPPORT_MARGIN&&top>floor&&x>=b.x-b.w/2&&x<=b.x+b.w/2&&z>=b.z-b.d/2&&z<=b.z+b.d/2)floor=top;
+      }
+    }
+    const bucket=grid&&grid.get(Math.floor(x/SUPPORT_CELL)+','+Math.floor(z/SUPPORT_CELL));
+    if(bucket)for(const box of bucket){
+      if(box.max.y<=y+SUPPORT_MARGIN&&box.max.y>floor&&x>=box.min.x&&x<=box.max.x&&z>=box.min.z&&z<=box.max.z)floor=box.max.y;
+    }
+    return floor;
+  }
+  let supportIndex=null,supportRevision=-1;
+  function currentSupportIndex(){
+    if(supportRevision!==placementRevision||!supportIndex){
+      supportIndex=gridOfBoxes([...placed.values()].filter(o=>o.parent===scene&&!dynamicObjects.has(o)));
+      supportRevision=placementRevision;
+    }
+    return supportIndex;
+  }
+
+  // ---------- Monde de collision 3D pour les corps rigides ----------
+  // Toutes les surfaces sont des boîtes alignées sur les axes : sol de base (y=0), colonnes du relief, briques du monde
+  // et pièces posées (hors pièces en mouvement). contact() renvoie la face la plus proche d'un point : distance signée
+  // et normale (verticale pour un sol, horizontale pour un mur ou le flanc d'une pièce).
+  function makeWorld(grid){
+    const tb={min:{x:0,y:0,z:0},max:{x:0,y:0,z:0}};
+    function contact(x,y,z,margin){
+      const best=RigidBody.newBest();
+      if(y<=margin){best.score=y-1e-4;best.gap=y;best.nx=0;best.ny=1;best.nz=0;best.found=true;}
+      const i0=Math.floor(x-margin+HALF),i1=Math.floor(x+margin+HALF),j0=Math.floor(z-margin+HALF),j1=Math.floor(z+margin+HALF);
+      for(let i=i0;i<=i1;i++)for(let j=j0;j<=j1;j++){
+        const level=cellL(i,j);if(!(level>=1))continue;
+        tb.min.x=i-HALF;tb.min.y=-50;tb.min.z=j-HALF;tb.max.x=i+1-HALF;tb.max.y=level*P;tb.max.z=j+1-HALF;
+        RigidBody.boxContact(tb,x,y,z,margin,best);
+      }
+      if(typeof bricksNear==='function'){
+        for(const b of bricksNear(x-margin,z-margin,x+margin,z+margin)){
+          tb.min.x=b.x-b.w/2;tb.min.y=b.y;tb.min.z=b.z-b.d/2;tb.max.x=b.x+b.w/2;tb.max.y=b.y+b.h;tb.max.z=b.z+b.d/2;
+          RigidBody.boxContact(tb,x,y,z,margin,best);
+        }
+      }
+      if(grid){
+        const x1=Math.floor((x+margin)/SUPPORT_CELL),z1=Math.floor((z+margin)/SUPPORT_CELL);
+        for(let cx=Math.floor((x-margin)/SUPPORT_CELL);cx<=x1;cx++)for(let cz=Math.floor((z-margin)/SUPPORT_CELL);cz<=z1;cz++){
+          const bucket=grid.get(cx+','+cz);
+          if(bucket)for(const box of bucket)RigidBody.boxContact(box,x,y,z,margin,best);
+        }
+      }
+      return best.found?best:null;
+    }
+    // Hauteur de la surface portante la plus haute sous (x,z) qui ne dépasse pas maxY (le relief compte toujours).
+    const floor=(x,maxY,z)=>floorHeight(x,maxY-SUPPORT_MARGIN,z,grid,true);
+    return {contact,floor};
+  }
+  const currentWorld=()=>makeWorld(currentSupportIndex());
+
+  // ---------- Points de contact d'une pièce (repère de la pièce) : 8 coins + 6 centres de faces de son volume ----------
+  const sampleCache=new WeakMap();
+  function samplePoints(object){
+    const boxes=object.userData.partBoxes||[];
+    let points=sampleCache.get(boxes);
+    if(!points){
+      const bounds=new THREE.Box3();
+      boxes.forEach(b=>{bounds.expandByPoint(new THREE.Vector3(...b.min));bounds.expandByPoint(new THREE.Vector3(...b.max));});
+      points=[];
+      if(!bounds.isEmpty()){
+        const c=bounds.getCenter(new THREE.Vector3());
+        for(const x of [bounds.min.x,bounds.max.x])for(const y of [bounds.min.y,bounds.max.y])for(const z of [bounds.min.z,bounds.max.z])points.push(new THREE.Vector3(x,y,z));
+        points.push(new THREE.Vector3(bounds.min.x,c.y,c.z),new THREE.Vector3(bounds.max.x,c.y,c.z),
+          new THREE.Vector3(c.x,bounds.min.y,c.z),new THREE.Vector3(c.x,bounds.max.y,c.z),
+          new THREE.Vector3(c.x,c.y,bounds.min.z),new THREE.Vector3(c.x,c.y,bounds.max.z));
+      }
+      sampleCache.set(boxes,points);
+    }
+    return points;
+  }
+
+  // Masse (volume des boîtes), centre de masse et dimensions d'un ensemble de pièces.
+  function massOf(component){
+    let mass=0;
+    const com=new THREE.Vector3(),bounds=new THREE.Box3(),tmp=new THREE.Vector3(),size=new THREE.Vector3();
+    component.forEach(object=>placedDataFor(object).boxes.forEach(box=>{
+      box.getSize(size);
+      const volume=Math.max(1e-6,size.x*size.y*size.z);
+      box.getCenter(tmp);com.addScaledVector(tmp,volume);mass+=volume;bounds.union(box);
+    }));
+    if(mass>0)com.multiplyScalar(1/mass);
+    return {mass,com,bounds};
+  }
+
+  // Points de contact représentatifs : doublons fusionnés, extrêmes dans 26 directions conservés en priorité
+  // (un coin perdu ferait s'enfoncer le corps dans le sol), le reste réparti régulièrement.
+  function reducePoints(points,limit){
+    const seen=new Map();
+    points.forEach(p=>{const key=Math.round(p[0]*20)+','+Math.round(p[1]*20)+','+Math.round(p[2]*20);if(!seen.has(key))seen.set(key,p);});
+    const unique=[...seen.values()];
+    if(unique.length<=limit)return unique;
+    const chosen=new Set();
+    for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(let c=-1;c<=1;c++){
+      if(!a&&!b&&!c)continue;
+      let best=null,bestScore=-Infinity;
+      unique.forEach(p=>{const s=p[0]*a+p[1]*b+p[2]*c;if(s>bestScore){bestScore=s;best=p;}});
+      if(best)chosen.add(best);
+    }
+    const rest=unique.filter(p=>!chosen.has(p)),stride=Math.max(1,Math.ceil(rest.length/Math.max(1,limit-chosen.size)));
+    rest.forEach((p,i)=>{if(i%stride===0&&chosen.size<limit)chosen.add(p);});
+    return [...chosen];
+  }
+
+  // Description physique d'un ensemble de pièces (repère monde) : masse, centre de masse, tenseur d'inertie 3×3
+  // (somme des boîtes + théorème des axes parallèles) et points de contact relatifs au centre de masse.
+  // `pointObjects` (facultatif) limite les points de contact à certaines pièces.
+  function describeBody(objects,pointObjects,limit=320){
+    const {mass,com,bounds}=massOf(objects);
+    const I=[0,0,0,0,0,0,0,0,0],size=new THREE.Vector3(),c=new THREE.Vector3();
+    objects.forEach(object=>placedDataFor(object).boxes.forEach(box=>{
+      box.getSize(size);box.getCenter(c);
+      const m=Math.max(1e-6,size.x*size.y*size.z),dx=c.x-com.x,dy=c.y-com.y,dz=c.z-com.z,d2=dx*dx+dy*dy+dz*dz;
+      I[0]+=m*((size.y*size.y+size.z*size.z)/12+d2-dx*dx);I[4]+=m*((size.x*size.x+size.z*size.z)/12+d2-dy*dy);I[8]+=m*((size.x*size.x+size.y*size.y)/12+d2-dz*dz);
+      I[1]-=m*dx*dy;I[3]-=m*dx*dy;I[2]-=m*dx*dz;I[6]-=m*dx*dz;I[5]-=m*dy*dz;I[7]-=m*dy*dz;
+    }));
+    const points=[],v=new THREE.Vector3();
+    (pointObjects||objects).forEach(object=>{
+      object.updateMatrixWorld(true);
+      samplePoints(object).forEach(p=>{v.copy(p).applyMatrix4(object.matrixWorld);points.push([v.x-com.x,v.y-com.y,v.z-com.z]);});
+    });
+    return {mass,com:com.clone(),inertia:I,points:reducePoints(points,limit),bounds};
+  }
+
+  // ---------- Équilibre ----------
+  function hull2D(points){
+    const unique=[...new Map(points.map(p=>[p.x.toFixed(3)+','+p.z.toFixed(3),p])).values()].sort((a,b)=>a.x-b.x||a.z-b.z);
+    if(unique.length<3)return unique;
+    const cross=(o,a,b)=>(a.x-o.x)*(b.z-o.z)-(a.z-o.z)*(b.x-o.x);
+    const lower=[],upper=[];
+    unique.forEach(p=>{while(lower.length>=2&&cross(lower[lower.length-2],lower[lower.length-1],p)<=0)lower.pop();lower.push(p);});
+    for(let i=unique.length-1;i>=0;i--){const p=unique[i];while(upper.length>=2&&cross(upper[upper.length-2],upper[upper.length-1],p)<=0)upper.pop();upper.push(p);}
+    lower.pop();upper.pop();return lower.concat(upper);
+  }
+  function hullArea(hull){let a=0;for(let i=0;i<hull.length;i++){const p=hull[i],q=hull[(i+1)%hull.length];a+=p.x*q.z-q.x*p.z;}return Math.abs(a)*.5;}
+  function insideHull(point,hull,margin){
+    for(let i=0;i<hull.length;i++){
+      const a=hull[i],b=hull[(i+1)%hull.length],dx=b.x-a.x,dz=b.z-a.z;
+      if((dx*(point.z-a.z)-dz*(point.x-a.x))<-margin*Math.hypot(dx,dz))return false;
+    }
+    return true;
+  }
+
+  // Posé sur le relief (tenons du terrain) : un ensemble dont le dessous touche le sol est tenu en place.
+  function touchesTerrain(component){
+    for(const object of component){
+      for(const box of placedDataFor(object).boxes){
+        if(box.max.x-box.min.x<=2*EPS||box.max.z-box.min.z<=2*EPS)continue;
+        const top=terrainTop(box.min.x+EPS,box.min.z+EPS,box.max.x-EPS,box.max.z-EPS);
+        if(top>0&&box.min.y-top<=PHYSICS.anchorTolerance)return true;
+      }
+    }
+    return false;
+  }
+  // Posé sur d'autres pièces ou des briques du monde : il tient seulement si son centre de masse est au-dessus
+  // de la surface de contact (enveloppe convexe des points d'appui). Sinon il bascule.
+  function balancedOn(component,grid){
+    const contacts=[],point=new THREE.Vector3();
+    component.forEach(object=>{
+      object.updateMatrixWorld(true);
+      samplePoints(object).forEach(p=>{
+        point.copy(p).applyMatrix4(object.matrixWorld);
+        const gap=point.y-floorHeight(point.x,point.y,point.z,grid,false);
+        if(gap<=.06&&gap>=-.2)contacts.push({x:point.x,z:point.z});
+      });
+    });
+    const hull=hull2D(contacts);
+    return hull.length>=3&&hullArea(hull)>.02&&insideHull(massOf(component).com,hull,.06);
+  }
+
+  // ======================= Chute : corps rigides =======================
+  // Un ensemble instable devient un corps rigide (masse, centre de masse, rotation). Il tombe, touche le sol par un
+  // coin, pivote autour de ce contact sous son poids et se couche ; au repos, ses pièces redeviennent des pièces posées.
+  function dissolveAssembly(assembly){
+    const body=assembly.userData.body,moving=body&&!body.rest;
+    (assembly.userData.members||[]).forEach(object=>{
+      if(object.parent!==assembly)return;                 // pièce retirée entre-temps
+      if(moving){
+        const origin=object.getWorldPosition(new THREE.Vector3());
+        const offset=[origin.x-body.pos[0],origin.y-body.pos[1],origin.z-body.pos[2]];
+        const spin=[body.w[1]*offset[2]-body.w[2]*offset[1],body.w[2]*offset[0]-body.w[0]*offset[2],body.w[0]*offset[1]-body.w[1]*offset[0]];
+        object.userData.fallMotion={v:[body.v[0]+spin[0],body.v[1]+spin[1],body.v[2]+spin[2]],w:body.w.slice()};
+      }
+      placedCollisionData.delete(object);
+      scene.attach(object);
+      dynamicObjects.delete(object);
+    });
+    scene.remove(assembly);
+    fallingAssemblies.delete(assembly);
+  }
+
+  function createAssembly(component){
+    const desc=describeBody(component);                  // avant tout déplacement : les pièces sont encore dans la scène
+    const {mass,com}=desc;
+    if(!(mass>0)||!Number.isFinite(com.x+com.y+com.z)||!desc.points.length)return;
+    const assembly=new THREE.Group();
+    assembly.name='LEGO-Rigid-Assembly';
+    assembly.position.copy(com);
+    scene.add(assembly);assembly.updateMatrixWorld(true);
+
+    let count=0;const velocity=[0,0,0],spin=[0,0,0];
+    component.forEach(object=>{
+      placedCollisionData.delete(object);
+      assembly.attach(object);dynamicObjects.add(object);
+      const motion=object.userData.fallMotion;
+      if(motion){for(let i=0;i<3;i++){velocity[i]+=motion.v[i];spin[i]+=motion.w[i];}count++;delete object.userData.fallMotion;}
+    });
+    if(count){for(let i=0;i<3;i++){velocity[i]/=count;spin[i]/=count;}}   // une chute en cours garde son élan
+
+    assembly.userData={legoRigidAssembly:true,members:component.slice(),
+      body:RigidBody.create({position:[com.x,com.y,com.z],mass,inertia:desc.inertia,points:desc.points,velocity,angular:spin})};
+    fallingAssemblies.add(assembly);
+  }
+
+  function detachUnsupportedAssemblies(){
+    // Les chutes en cours sont recalculées : chaque retrait peut créer de nouveaux ensembles (leur élan est conservé).
+    [...fallingAssemblies].forEach(dissolveAssembly);
+
+    const components=connectedComponents();
+    const stable=new Set(),supports=[];
+    components.forEach(component=>{
+      if(component.some(o=>dynamicObjects.has(o)))stable.add(component);                   // véhicule en conduite
+      else if(touchesTerrain(component)){stable.add(component);supports.push(...component);}
+    });
+    let progress=true;
+    while(progress){
+      progress=false;
+      const grid=gridOfBoxes(supports);
+      components.forEach(component=>{
+        if(stable.has(component))return;
+        if(balancedOn(component,grid)){stable.add(component);supports.push(...component);progress=true;}
+      });
+    }
+    components.forEach(component=>{
+      if(stable.has(component))component.forEach(object=>{delete object.userData.fallMotion;});   // l'élan d'une chute interrompue ne doit pas survivre
+      else createAssembly(component);
+    });
+    lastCandidate=null;lastGhostState='';placementRevision++;
+  }
+
+  function updatePhysics(dt){
+    if(!fallingAssemblies.size)return;
+    const total=Math.min(.05,Math.max(0,dt)),world=currentWorld(),landed=[];
+    fallingAssemblies.forEach(assembly=>{
+      const body=assembly.userData.body;
+      // sous-pas : au moins 120 Hz, et jamais plus de ~15 cm de déplacement par sous-pas à haute vitesse
+      const travel=(Math.hypot(body.v[0],body.v[1],body.v[2])+Math.hypot(body.w[0],body.w[1],body.w[2])*body.radius)*total;
+      const steps=Math.min(10,Math.max(1,Math.ceil(total*120),Math.ceil(travel/.15))),h=total/steps;
+      for(let i=0;i<steps&&!body.rest;i++)RigidBody.step(body,h,world);
+      assembly.position.set(body.pos[0],body.pos[1],body.pos[2]);
+      assembly.quaternion.set(body.q[0],body.q[1],body.q[2],body.q[3]);
+      assembly.updateMatrixWorld(true);
+      assembly.userData.members.forEach(object=>placedCollisionData.delete(object));
+      if(body.rest)landed.push(assembly);
+    });
+    if(!landed.length)return;
+    landed.forEach(dissolveAssembly);
+    placementRevision++;lastCandidate=null;lastGhostState='';
+  }
+
+  // Après qu'un véhicule a roulé, ou si des pièces ont bougé hors du système de pose.
+  function refreshObjects(objects){
+    (objects||[...placed.values()]).forEach(object=>placedCollisionData.delete(object));
+    placementRevision++;lastCandidate=null;lastGhostState='';
+  }
+  function setDynamic(objects,on){
+    (objects||[]).forEach(object=>{if(on)dynamicObjects.add(object);else dynamicObjects.delete(object);});
+    refreshObjects(objects);
+  }
+  function settle(){detachUnsupportedAssemblies();}
+
+
   function place(){
+    if(pendingAssembly&&lastCandidate&&ghost&&ghost.visible){
+      ghost.updateMatrixWorld(true);
+      const base=new THREE.Matrix4().fromArray(pendingAssembly[0].matrix);
+      const delta=ghost.matrixWorld.clone().multiply(base.clone().invert());
+      const specs=pendingAssembly.map(s=>{
+        const matrix=delta.clone().multiply(new THREE.Matrix4().fromArray(s.matrix));
+        return {kind:'part',id:s.id,color:s.color,matrix:matrix.toArray()};
+      });
+      const count=specs.length;
+      pendingAssembly=null;clearAssemblyGhosts();
+      if(ghost)ghost.visible=false;
+      lastCandidate=null;lastGhostState='';
+      Promise.all(specs.map(spec=>addRemote(spec,{allowDuplicate:true}))).then(results=>{
+        const placedCount=results.filter(Boolean).length;
+        if(placedCount!==count)console.error('[Construction] Assemblage incomplet : '+placedCount+'/'+count);
+        placementRevision++;lastCandidate=null;lastGhostState='';
+      }).catch(error=>console.error('[Construction] Import assemblage :',error));
+      return true;
+    }
     if(!lastCandidate||!ghost||!ghost.visible){
       return false;
     }
 
     const placeStart=performance.now();
-    renderStats('avant pose');
-
     const object=clonePart(selected,COLORS[color],false);
     const {target,candidate,revision}=lastCandidate;
 
     scene.add(object);
 
-    try{
-      BrickConnectors.connect(
-        target.object,
-        candidate.parent,
-        object,
-        candidate.child,
-        candidate.turn
-      );
-    }catch(error){
-      console.error('Pose impossible :',error);
-      disposeObject(object);
-      lastCandidate=null;
-      lastGhostState='';
-      return false;
-    }
+    // On reprend exactement la pose de la prévisualisation (y compris le soulèvement au-dessus du relief).
+    ghost.updateMatrixWorld(true);
+    object.position.copy(ghost.position);
+    object.quaternion.copy(ghost.quaternion);
+    object.scale.copy(ghost.scale);
+    object.updateMatrix();
+    object.updateMatrixWorld(true);
 
-    // Réutilise les calculs de collision de la prévisualisation
-    // si aucune pièce n'a été ajoutée ou retirée depuis.
-    const context=revision===placementRevision
-      ?candidate.collisionContext
-      :null;
-
-    const collisionContext=context||createCollisionContext();
+    // Réutilise les calculs de collision de la prévisualisation si rien n'a changé depuis.
+    const collisionContext=(revision===placementRevision&&candidate.collisionContext)||createCollisionContext();
+    collisionContext.freeGround=!!candidate.free;
 
     // Le joueur peut avoir bougé depuis la dernière prévisualisation.
     collisionContext.playerBox.set(
@@ -1019,26 +1716,16 @@
       new THREE.Vector3(pl.x+.48,pl.y+playerHeight()-.1,pl.z+.48)
     );
 
-    if(collides(
-      object,
-      target.object,
-      candidate.parent,
-      candidate.child,
-      collisionContext
-    )){
+    if(collides(object,target.object,candidate.parent,candidate.child,collisionContext)){
       disposeObject(object);
       return false;
     }
 
-    const id='p'+Date.now().toString(36)+
-      Math.random().toString(36).slice(2,7);
+    const id='p'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 
     object.userData.partColor=COLORS[color];
     object.userData.placementId=id;
     object.userData.partPlacement=true;
-
-    object.updateMatrix();
-    object.updateMatrixWorld(true);
 
     placedCollisionData.set(object,placedDataFor(object));
     placed.set(id,object);
@@ -1048,9 +1735,6 @@
     lastGhostState='';
 
     console.info('[Construction] pose de '+object.userData.partName+' en '+(performance.now()-placeStart).toFixed(1)+' ms');
-    setTimeout(()=>renderStats('1 s après la pose'),1000);
-    setTimeout(()=>renderStats('3 s après la pose'),3000);
-
     return true;
   }
 
@@ -1074,20 +1758,19 @@
     disposeObject(object);
 
     lastCandidate=null;
+    detachUnsupportedAssemblies();
 
     return true;
   }
-
   function serialize(){
-    return [...placed.values()].map(object=>({
-      kind:'part',
-      id:object.userData.partId,
-      color:object.userData.partColor||0xffffff,
-      matrix:object.matrix.toArray()
-    }));
+    scene.updateMatrixWorld(true);
+    return [...placed.values()].map(object=>{
+      object.updateWorldMatrix(true,false);
+      return {kind:'part',uid:String(object.userData.remoteId||object.userData.placementId||''),id:object.userData.partId,color:object.userData.partColor||0xffffff,matrix:object.matrixWorld.toArray()};
+    });
   }
 
-  async function addRemote(spec){
+  async function addRemote(spec,options={}){
     if(!parts.length){
       await initialize();
     }
@@ -1110,14 +1793,18 @@
       return null;
     }
 
-    const key=spec.id+'|'+
-      spec.matrix.map(v=>Number(v).toFixed(4)).join(',');
+    const key=spec.id+'|'+spec.matrix.map(v=>Number(v).toFixed(4)).join(',');
+    const remoteId=typeof spec.uid==='string'&&spec.uid.length<=100?spec.uid:null;
+    if(remoteId){
+      const existing=[...placed.values()].find(o=>o.userData.remoteId===remoteId);
+      if(existing)return existing;
+      if(remotePending.has(remoteId)||remoteRemoved.has(remoteId))return null;
+      remotePending.add(remoteId);
+    }else if(!options.allowDuplicate&&[...placed.values()].some(o=>o.userData.remoteKey===key))return null;
 
-    if([...placed.values()].some(o=>o.userData.remoteKey===key)){
-      return null;
-    }
-
-    const template=await loadPart(spec.id);
+    let template;
+    try{template=await loadPart(spec.id);}catch(error){if(remoteId)remotePending.delete(remoteId);throw error;}
+    if(remoteId){remotePending.delete(remoteId);if(remoteRemoved.has(remoteId))return null;if(remoteLatest.has(remoteId)){spec=Object.assign({},spec,{matrix:remoteLatest.get(remoteId)});remoteLatest.delete(remoteId);}}
     const object=clonePart(template,spec.color,false);
 
     object.matrix.fromArray(spec.matrix);
@@ -1130,8 +1817,9 @@
     object.matrixAutoUpdate=true;
 
     object.userData.partColor=spec.color|0;
-    object.userData.placementId='remote-'+key;
+    object.userData.placementId=options.allowDuplicate?'assembly-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8):'remote-'+key;
     object.userData.remoteKey=key;
+    object.userData.remoteId=remoteId;
     object.userData.partPlacement=true;
 
     scene.add(object);
@@ -1144,35 +1832,44 @@
     return object;
   }
 
+  function updateRemote(spec){
+    if(!spec||typeof spec.uid!=='string'||!Array.isArray(spec.matrix)||spec.matrix.length!==16)return false;
+    const object=[...placed.values()].find(o=>o.userData.remoteId===spec.uid);
+    if(!object){if(remotePending.has(spec.uid)){remoteLatest.set(spec.uid,spec.matrix.slice());return true;}return false;}
+    object.matrix.fromArray(spec.matrix);
+    object.matrix.decompose(object.position,object.quaternion,object.scale);
+    object.matrixAutoUpdate=true;
+    object.updateMatrixWorld(true);
+    placedCollisionData.set(object,placedDataFor(object));
+    placementRevision++;lastCandidate=null;lastGhostState='';
+    return true;
+  }
   function removeRemote(spec){
-    const key=spec.id+'|'+
-      spec.matrix.map(v=>Number(v).toFixed(4)).join(',');
-
-    for(const [id,object] of placed){
-      if(object.userData.remoteKey===key){
-        placed.delete(id);
-        placementRevision++;
-
-        disposeObject(object);
-        lastCandidate=null;
-
-        return true;
+    const remoteId=spec&&typeof spec.uid==='string'?spec.uid:null;
+    if(remoteId){
+      remoteRemoved.add(remoteId);remotePending.delete(remoteId);
+      for(const [id,object] of placed){
+        if(object.userData.remoteId!==remoteId)continue;
+        placed.delete(id);placementRevision++;disposeObject(object);
+        lastCandidate=null;detachUnsupportedAssemblies();return true;
       }
+      return false;
     }
-
+    const key=spec.id+'|'+spec.matrix.map(v=>Number(v).toFixed(4)).join(',');
+    for(const [id,object] of placed){if(object.userData.remoteKey===key){placed.delete(id);placementRevision++;disposeObject(object);lastCandidate=null;detachUnsupportedAssemblies();return true;}}
     return false;
   }
 
   function clear(){
+    cancelAssembly();
+    remotePending.clear();remoteRemoved.clear();remoteLatest.clear();
+    [...fallingAssemblies].forEach(assembly=>scene.remove(assembly));
+    fallingAssemblies.clear();
     placed.forEach(disposeObject);
     placed.clear();
     placementRevision++;
-
     lastCandidate=null;
-
-    if(ghost){
-      ghost.visible=false;
-    }
+    if(ghost)ghost.visible=false;
   }
 
   function blocksPlayer(x,y,z){
@@ -1180,61 +1877,43 @@
       new THREE.Vector3(x-R,y+STEP,z-R),
       new THREE.Vector3(x+R,y+playerHeight(),z+R)
     );
-
     for(const object of placed.values()){
+      if(dynamicObjects.has(object))continue;
       for(const entry of placedDataFor(object).entries){
-        if(entry.shrunk.intersectsBox(player)){
-          return true;
-        }
+        if(entry.shrunk.intersectsBox(player)&&orientedBoxIntersectsAABB(entry.box,player,.015))return true;
       }
     }
-
     return false;
   }
 
   function groundHeight(x,y,z,current){
     let top=current||0;
-
     for(const object of placed.values()){
+      if(dynamicObjects.has(object))continue;
       for(const box of placedDataFor(object).boxes){
-        if(box.max.y>y+STEP+.001||box.max.y<=top){
-          continue;
-        }
-
-        if(
-          x+R>box.min.x&&
-          x-R<box.max.x&&
-          z+R>box.min.z&&
-          z-R<box.max.z
-        ){
-          top=box.max.y;
-        }
+        if(box.max.y>y+STEP+.001||box.max.y<=top)continue;
+        if(x+R>box.min.x&&x-R<box.max.x&&z+R>box.min.z&&z-R<box.max.z)top=box.max.y;
       }
     }
-
     return top;
   }
 
+  // Copie colorée d'une pièce, hors du monde : sert aux miniatures du menu de construction (build-menu.js).
+  async function previewObject(id,colorHex){
+    return clonePart(await loadPart(id),colorHex,false);
+  }
+
   window.BrickBuilder=Object.freeze({
-    initialize,
-    list,
-    select,
-    selectIndex,
-    selectedPart,
-    renderOptions,
-    refreshOptions,
-    updateGhost,
-    place,
-    removeAt,
-    serialize,
-    addRemote,
-    removeRemote,
-    clear,
-    blocksPlayer,
-    groundHeight,
-    get selectedId(){
-      return selectedId;
-    }
+    initialize,list,select,selectIndex,selectedPart,previewObject,
+    getPlacedObjects(){return [...placed.values()];},
+    getConnectedParts:connectedPartsOf,
+    getStaticGroundHeight:staticGroundHeight,
+    refreshObjects,setDynamic,settle,
+    describeBody,getWorld:currentWorld,RigidBody,
+    renderOptions,refreshOptions,updateGhost,updatePhysics,
+    place,removeAt,serialize,addRemote,updateRemote,removeRemote,prepareAssembly,cancelAssembly,clear,
+    blocksPlayer,groundHeight,
+    get selectedId(){return selectedId;}
   });
 
 })();

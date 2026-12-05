@@ -65,14 +65,23 @@ THREE.FileLoader.prototype.load=function(url,onLoad,onProgress,onError){
 
 async function loadModel(entry){
   const library=path.join(root,'assets','ldraw',entry.library||'official').replace(/\\/g,'/');
+  const officialLibrary=path.join(root,'assets','ldraw','official').replace(/\\/g,'/');
+  const config=path.join(officialLibrary,'LDConfig.ldr');
   const partFile=path.join(tilesDir,entry.file);
   if(!fs.existsSync(partFile))throw new Error('fichier '+entry.file+' absent de assets/tiles/');
+  if(!fs.existsSync(config))throw new Error('LDConfig.ldr introuvable : '+config);
   const text=fs.readFileSync(partFile,'utf8');
   const loader=new THREE.LDrawLoader();
-  loader.setPath(library+'/');
   loader.setFileMap({});                              // parse() seul ne l'initialise pas (load() le fait)
-  const config=path.join(library,'LDConfig.ldr');
-  if(fs.existsSync(config)){try{await loader.preloadMaterials(library+'/LDConfig.ldr');}catch(_){}}
+  // Three.js r128 n'expose pas preloadMaterials(). Parser LDConfig.ldr
+  // remplit loader.materials ; setMaterials() les installe dans le scope
+  // racine pour qu'ils restent disponibles pendant l'analyse de la pièce.
+  const configText=fs.readFileSync(config,'utf8');
+  await new Promise((resolve,reject)=>{
+    try{loader.parse(configText,officialLibrary+'/',resolve);}catch(error){reject(error);}
+  });
+  loader.setMaterials(loader.materials.slice());
+  loader.setPath(library+'/');
   const missing=[],warn=console.warn;
   console.warn=(...a)=>{const m=a.join(' ');if(/could not be found/.test(m))missing.push(m.replace(/^LDrawLoader: /,''));else warn(...a);};
   try{

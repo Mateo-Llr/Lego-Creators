@@ -29,11 +29,11 @@ if(FREEZE_MATRICES){
   const sceneAdd=scene.add;
   scene.add=function(){sceneAdd.apply(this,arguments);for(let i=0;i<arguments.length;i++){const o=arguments[i];if(o&&o.isObject3D)o.matrixWorldNeedsUpdate=true;}return this;};   // tout objet ajouté est calculé au moins une fois
 }
-const cam=new THREE.PerspectiveCamera(55,1,.5,400);
+const cam=new THREE.PerspectiveCamera(55,1,.05,400);
 // Ciel dégradé avec halo de soleil (comme les journées claires de Lego Worlds)
-const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:false,uniforms:{sun:{value:new THREE.Vector3(24,38,16).normalize()}},
+const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:false,uniforms:{sun:{value:new THREE.Vector3(24,38,16).normalize()},night:{value:0}},
   vertexShader:'varying vec3 v;void main(){v=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-  fragmentShader:'varying vec3 v;uniform vec3 sun;void main(){float h=clamp(v.y,0.,1.);vec3 c=mix(vec3(.84,.93,1.),vec3(.27,.58,.93),pow(h,.55));float d=max(dot(v,sun),0.);c+=vec3(1.,.9,.7)*(pow(d,220.)*1.2+pow(d,8.)*.16);gl_FragColor=vec4(pow(c,vec3(2.2)),1.);\n#include <encodings_fragment>\n}'});
+  fragmentShader:'varying vec3 v;uniform vec3 sun;uniform float night;void main(){float h=clamp(v.y,0.,1.);vec3 c=mix(vec3(.84,.93,1.),vec3(.27,.58,.93),pow(h,.55));float d=max(dot(v,sun),0.);c+=vec3(1.,.9,.7)*(pow(d,220.)*1.2+pow(d,8.)*.16);c=mix(c,vec3(.006,.009,.035),night*.94);gl_FragColor=vec4(pow(c,vec3(2.2)),1.);\n#include <encodings_fragment>\n}'});
 const skyMesh=new THREE.Mesh(new THREE.SphereGeometry(300,32,16),skyMat);skyMesh.frustumCulled=false;skyMesh.renderOrder=-1000;   // dessiné en premier : ne masque jamais le terrain lointain
 scene.add(skyMesh);
 try{ // reflets doux du ciel sur le plastique
@@ -44,7 +44,7 @@ try{ // reflets doux du ciel sur le plastique
   gd.rotation.x=-Math.PI/2;gd.position.y=-25;es.add(gd);                 // rebond vert de l'herbe
   scene.environment=pm.fromScene(es,.02).texture;
 }catch(e){}
-scene.add(new THREE.HemisphereLight(0xbfdcff,0x7d9a58,.45));
+const hemi=new THREE.HemisphereLight(0xbfdcff,0x7d9a58,.45);scene.add(hemi);
 const sun=new THREE.DirectionalLight(0xffeccc,1.5); sun.position.set(24,38,16); sun.castShadow=true;
 sun.shadow.mapSize.set(3072,3072); sun.shadow.bias=-.0004; sun.shadow.normalBias=.03; sun.shadow.radius=3;
 Object.assign(sun.shadow.camera,{left:-28,right:28,top:28,bottom:-28,near:1,far:120});

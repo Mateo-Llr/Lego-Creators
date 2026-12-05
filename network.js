@@ -66,15 +66,16 @@
 
   // ---------- pièces posées par les joueurs ----------
   const matrixKey=m=>m.map(v=>Number(v).toFixed(4)).join(',');
-  const specId=s=>s.kind==='part'?'part:'+s.id+'@'+matrixKey(s.matrix):s.w+'x'+s.d+'x'+(+s.h).toFixed(3)+'@'+(+s.x).toFixed(3)+','+(+s.y).toFixed(3)+','+(+s.z).toFixed(3);
-  const pack=s=>s.kind==='part'?{kind:'part',id:s.id,color:s.color,matrix:s.matrix.slice()}:{w:s.w,d:s.d,h:s.h,x:s.x,y:s.y,z:s.z,color:s.color};
+  const specId=s=>s.kind==='part'?'part:'+String(s.uid||s.id+'@'+matrixKey(s.matrix)):s.w+'x'+s.d+'x'+(+s.h).toFixed(3)+'@'+(+s.x).toFixed(3)+','+(+s.y).toFixed(3)+','+(+s.z).toFixed(3);
+  const pack=s=>s.kind==='part'?{kind:'part',uid:s.uid,id:s.id,color:s.color,matrix:s.matrix.slice()}:{w:s.w,d:s.d,h:s.h,x:s.x,y:s.y,z:s.z,color:s.color};
   function cleanBrick(b){
     if(!b||typeof b!=='object')return null;
     if(b.kind==='part'){
       if(typeof b.id!=='string'||!/^[a-z0-9][a-z0-9_.-]{0,39}$/i.test(b.id)||!num(b.color)||b.color<0||b.color>0xffffff||
         !Number.isInteger(b.color)||!Array.isArray(b.matrix)||b.matrix.length!==16||!b.matrix.every(v=>num(v)&&Math.abs(v)<=50000)||
         Math.abs(b.matrix[3])>1e-5||Math.abs(b.matrix[7])>1e-5||Math.abs(b.matrix[11])>1e-5||Math.abs(b.matrix[15]-1)>1e-5)return null;
-      return {kind:'part',id:b.id,color:b.color|0,matrix:b.matrix.slice()};
+      if(b.uid!=null&&(typeof b.uid!=='string'||!b.uid.length||b.uid.length>100))return null;
+      return {kind:'part',uid:b.uid||null,id:b.id,color:b.color|0,matrix:b.matrix.slice()};
     }
     if(![b.w,b.d,b.h,b.x,b.y,b.z,b.color].every(num))return null;
     if(b.w<1||b.w>16||b.d<1||b.d>16||b.h<=0||b.h>4||Math.abs(b.x)>5e4||Math.abs(b.z)>5e4||Math.abs(b.y)>300)return null;
@@ -88,8 +89,8 @@
   function remoteAdd(b){
     const id=specId(b);if(known.has(id))return;
     if(b.kind==='part'){
-      const spec={kind:'part',id:b.id,color:b.color,matrix:b.matrix.slice()};known.set(id,spec);
-      if(window.BrickBuilder)BrickBuilder.addRemote(spec).catch(error=>console.warn('Pièce distante impossible à charger :',error));
+      const spec={kind:'part',uid:b.uid||id,id:b.id,color:b.color,matrix:b.matrix.slice()};known.set(id,spec);
+      if(window.BrickBuilder)BrickBuilder.addRemote(spec).catch(error=>{known.delete(id);console.warn('Pièce distante impossible à charger :',error);});
       return;
     }
     const spec={w:b.w,d:b.d,h:b.h,x:b.x,y:b.y,z:b.z,color:b.color,object:null},key=chunkKeyForWorld(spec.x,spec.z);
@@ -109,11 +110,19 @@
     lastBV=bv;lastPV=placedVersion;return true;
   }
   function scanBricks(){
-    const cur=new Map();placedBricks.forEach(a=>a.forEach(s=>cur.set(specId(s),s)));
+    const cur=new Map();
+    placedBricks.forEach(a=>a.forEach(s=>cur.set(specId(s),s)));
     if(window.BrickBuilder)BrickBuilder.serialize().forEach(s=>cur.set(specId(s),s));
-    cur.forEach((s,id)=>{if(!known.has(id)){known.set(id,s);sendAll({t:'add',b:pack(s)});}});
+    cur.forEach((s,id)=>{
+      const previous=known.get(id);
+      if(!previous){known.set(id,s);sendAll({t:'add',b:pack(s)});return;}
+      if(s.kind==='part'&&matrixKey(previous.matrix)!==matrixKey(s.matrix)){
+        known.set(id,s);sendAll({t:'move',b:pack(s)});
+      }
+    });
     known.forEach((s,id)=>{if(!cur.has(id)){known.delete(id);sendAll({t:'rm',b:pack(s)});}});
   }
+
   function sendBricks(c){
     const list=[];placedBricks.forEach(a=>a.forEach(s=>list.push(pack(s))));
     if(window.BrickBuilder)BrickBuilder.serialize().forEach(s=>list.push(pack(s)));
@@ -138,7 +147,49 @@
 
   // ---------- apparence (tête, peau, coiffure, casque, torse, jambes, objet tenu) ----------
   const DEFAULT_LOOK={skinColor:0xFAC80A,hairColor:0xD7BA8C,hairStyle:'none',helmetFile:'none',
-    head:null,torsoFile:'76382.dat',legsFile:'73200b.dat',item:null};
+    head:null,torsoFile:'76382.dat',legsFile:'73200b.dat',item:null,zones:{}};
+  // Zones de couleur (plusieurs couleurs par pièce) : { 'region:fichier': { c<code LDraw>: 0xRRGGBB } }.
+  const ZONE_KEY_RE=/^(head|hair|helmet|neck|legs|torso|sleeves):[\w.\-]{1,60}$/,ZONE_ID_RE=/^c\d{1,4}$/;
+  function cleanZones(z){
+    const out={};
+    if(!z||typeof z!=='object')return out;
+    Object.keys(z).slice(0,8).forEach(key=>{
+      if(!ZONE_KEY_RE.test(key)||!z[key]||typeof z[key]!=='object')return;
+      Object.keys(z[key]).slice(0,6).forEach(id=>{if(ZONE_ID_RE.test(id)&&hexOk(z[key][id]))(out[key]=out[key]||{})[id]=z[key][id];});
+    });
+    return out;
+  }
+  function lookZoneKeys(look){   // pièces réellement portées : seules leurs zones comptent
+    return [['head',look.head&&look.head.file],['hair',look.hairStyle!=='none'&&look.hairStyle],
+      ['helmet',look.helmetFile!=='none'&&look.helmetFile],['neck',look.neckFile!=='none'&&look.neckFile],
+      ['legs',look.legsFile],['torso',look.torsoFile],['sleeves',look.torsoFile]]
+      .filter(([region,file])=>region&&file).map(([region,file])=>region+':'+file);
+  }
+  const splitZoneKey=key=>{const i=key.indexOf(':');return [key.slice(0,i),key.slice(i+1)];};
+  function applyLookZones(look,mats){   // couleurs des zones de CETTE figurine (sinon : couleur d'origine, pas celle du joueur local)
+    if(typeof window.getCharacterZoneMaterials!=='function')return;
+    const zones=look&&look.zones||{};
+    lookZoneKeys(look).forEach(key=>{
+      const [region,file]=splitZoneKey(key),set=zones[key]||{};
+      window.getCharacterZoneMaterials(region,file).forEach(({id,material,base})=>{
+        const clone=mats.get(material);
+        if(clone&&clone.color)clone.color.copy(hexOk(set[id])?lin(set[id]):base);
+      });
+    });
+  }
+  function randomZones(look){   // tenue cohérente : les zones reprennent surtout les couleurs déjà choisies, parfois une couleur de la palette
+    const out={};
+    if(typeof window.getCharacterColorZones!=='function')return out;
+    lookZoneKeys(look).forEach(key=>{
+      const [region,file]=splitZoneKey(key);if(region==='head')return;   // la tête garde ses couleurs d'origine
+      window.getCharacterColorZones(region,file).forEach(zone=>{
+        if(Math.random()<.35)return;   // une partie des zones garde sa teinte d'origine
+        const pool=[look.torsoColor,look.sleeveColor,look.legsColor,look.hairColor,COLORS[Math.floor(Math.random()*COLORS.length)],COLORS[Math.floor(Math.random()*COLORS.length)]];
+        (out[key]=out[key]||{})[zone.id]=pool[Math.floor(Math.random()*pool.length)];
+      });
+    });
+    return out;
+  }
   const hexOk=v=>Number.isInteger(v)&&v>=0&&v<=0xFFFFFF;
   const nameOk=(s,n)=>typeof s==='string'&&s.length<=n&&/^[\w.\-]+$/.test(s)?s:null;
   function cleanLook(l){   // données reçues du réseau : on ne garde que des noms de fichiers sûrs, qui servent à chercher dans NOS catalogues
@@ -148,11 +199,12 @@
     const neckFile=nameOk(l.neckFile,40);
     const torsoFile=nameOk(l.torsoFile,40);
     return {skinColor:hexOk(l.skinColor)?l.skinColor:DEFAULT_LOOK.skinColor,hairColor:hexOk(l.hairColor)?l.hairColor:DEFAULT_LOOK.hairColor,
+      torsoColor:hexOk(l.torsoColor)?l.torsoColor:0x1E5AA8,sleeveColor:hexOk(l.sleeveColor)?l.sleeveColor:(hexOk(l.torsoColor)?l.torsoColor:0x1E5AA8),legsColor:hexOk(l.legsColor)?l.legsColor:0x333333,
       hairStyle:nameOk(l.hairStyle,40)||'none',
       helmetFile:helmetFile&& (helmetFile==='none'||HELMET_MODELS.some(model=>model.file===helmetFile))?helmetFile:'none',
       neckFile:neckFile&&(neckFile==='none'||NECK_MODELS.some(model=>model.file===neckFile))?neckFile:'none',
       head,torsoFile:torsoFile&&TORSO_MODELS.some(model=>model.file===torsoFile)?torsoFile:DEFAULT_LOOK.torsoFile,
-      legsFile:nameOk(l.legsFile,40)||DEFAULT_LOOK.legsFile,item:nameOk(l.item,40)};
+      legsFile:nameOk(l.legsFile,40)||DEFAULT_LOOK.legsFile,item:nameOk(l.item,40),zones:cleanZones(l.zones)};
   }
   const sRGBhex=col=>col.clone().convertLinearToSRGB().getHex();
   function myLook(){
@@ -163,22 +215,29 @@
       if(h)head={file:h.file,custom:!!h.customHead};
       if(heldItemIndex>=0&&ITEM_MODELS[heldItemIndex])item=ITEM_MODELS[heldItemIndex].file;
     }catch(e){}
-    return {
+    const look={
       skinColor:hexOk(ap.skinColor)?ap.skinColor:sRGBhex(headMaterial.color),
       hairColor:hexOk(ap.hairColor)?ap.hairColor:sRGBhex(hairMaterial.color),
+      torsoColor:hexOk(ap.torsoColor)?ap.torsoColor:0x1E5AA8,sleeveColor:hexOk(ap.sleeveColor)?ap.sleeveColor:(hexOk(ap.torsoColor)?ap.torsoColor:0x1E5AA8),legsColor:hexOk(ap.legsColor)?ap.legsColor:0x333333,
       hairStyle:ap.helmetFile&&ap.helmetFile!=='none'?'none':
         (typeof ap.hairStyle==='string'?ap.hairStyle:(typeof selectedHairStyle==='string'?selectedHairStyle:'none')),
       helmetFile:nameOk(ap.helmetFile,40)||'none',neckFile:nameOk(ap.neckFile,40)||'none',
       head,torsoFile:nameOk(ap.torsoFile,40)||DEFAULT_LOOK.torsoFile,
       legsFile:nameOk(ap.legsFile,40)||DEFAULT_LOOK.legsFile,item
     };
+    const all=typeof window.getCharacterZoneOverrides==='function'?window.getCharacterZoneOverrides():{};
+    look.zones={};lookZoneKeys(look).forEach(key=>{if(all[key])look.zones[key]=all[key];});
+    return look;
   }
   let lastLookSig='';
 
   // ---------- avatars ----------
-  function hairPosition(head){   // même calcul que snapLDrawHairToHead (figure.js), mais pour la tête de l'autre joueur
+  function hairPosition(head){   // même calcul que snapLDrawHairToHead (figure.js), mais pour la tête de l'autre joueur / du PNJ
+    if(typeof window.getHairPositionForHead==='function'){
+      try{return window.getHairPositionForHead(head);}catch(e){console.warn('[Figurine] position de coiffure :',e);return null;}
+    }
     head.updateMatrix();
-    const m=(head.userData.legoConnectors||[]).filter(q=>q.type==='stud'&&q.role==='output').map(q=>({q,
+    const m=((head.userData.accessoryStuds||head.userData.legoConnectors)||[]).filter(q=>q.type==='stud'&&q.role==='output').map(q=>({q,
       position:new THREE.Vector3(...q.position).applyMatrix4(head.matrix),
       axis:new THREE.Vector3(...q.axis).transformDirection(head.matrix)})).filter(q=>q.axis.y>.9).sort((x,y)=>y.position.y-x.position.y)[0];
     return m?m.position.clone().addScaledVector(m.axis,-m.q.depth*LDRAW_SCALE):null;
@@ -228,6 +287,11 @@
     const skinC=lin(look.skinColor),hairC=lin(look.hairColor);
     (Array.isArray(window.characterSkinMaterials)?window.characterSkinMaterials:[headMaterial]).forEach(m=>{const cl=mats.get(m);if(cl)cl.color.copy(skinC);});
     const hm=mats.get(hairMaterial);if(hm)hm.color.copy(hairC);
+    const tc=lin(look.torsoColor),sc=lin(look.sleeveColor),lc=lin(look.legsColor);
+    if(typeof bodyTorsoMaterial!=='undefined'&&mats.get(bodyTorsoMaterial))mats.get(bodyTorsoMaterial).color.copy(tc);
+    if(typeof bodySleeveMaterial!=='undefined'&&mats.get(bodySleeveMaterial))mats.get(bodySleeveMaterial).color.copy(sc);
+    if(typeof hipsMat!=='undefined'&&mats.get(hipsMat))mats.get(hipsMat).color.copy(lc);
+    applyLookZones(look,mats);
     const uAL={value:0},uAR={value:0},legOffset=assets.legs?assets.legs.userData.legAnimationOffset||0:0,
       uLegMin={value:1.1+legOffset},uLegMax={value:1.7+legOffset},uLegPivot={value:1.45+legOffset},
       patch=(sh,norm)=>{
@@ -237,7 +301,7 @@
     const hips=mats.get(hipsMat);if(hips)hips.onBeforeCompile=sh=>patch(sh,true);
     if(legMeshes.length){
       const dm=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});dm.onBeforeCompile=sh=>patch(sh,false);
-      legMeshes.forEach(o=>{o.customDepthMaterial=dm;});extra.push(dm);   // l'ombre des jambes suit aussi l'animation
+      legMeshes.forEach(o=>{o.customDepthMaterial=dm;o.brickLegUniforms={uAL,uAR,uLegMin,uLegMax,uLegPivot};if(window.__brickLegSSAOBeforeRender)o.onBeforeRender=window.__brickLegSSAOBeforeRender;});extra.push(dm);   // SSAO : mêmes angles que l'animation de CETTE figurine   // l'ombre des jambes suit aussi l'animation
     }
     const A=(assets.torso?assets.torso.arms:(typeof arms!=='undefined'?arms:[])).map(o=>node.get(o)).filter(Boolean);
     if(assets.item&&assets.torso){
@@ -253,6 +317,27 @@
       }
     }
     root.position.set(0,assets.legs?assets.legs.userData.characterYOffset||0:0,0);root.rotation.set(0,0,0);root.scale.set(1,1,1);root.visible=true;
+    // Même correctif que le joueur (alignLegsToTorso, figure.js) : le dessus de la plaque des hanches est collé au dessous
+    // réel du torse de CETTE figurine (le clone hérite sinon de l'alignement du torse porté par le joueur local),
+    // puis la figurine est descendue pour que les pieds touchent le sol.
+    {
+      const legsCopy=assets.legs&&node.get(assets.legs),torsoCopy=assets.torso&&node.get(assets.torso.torso),
+        footLocalY=assets.legs&&assets.legs.userData.footLocalY;
+      if(legsCopy&&torsoCopy&&Number.isFinite(footLocalY)){
+        root.updateMatrixWorld(true);
+        const inv=root.matrixWorld.clone().invert(),box=new THREE.Box3().makeEmpty(),part=new THREE.Box3();
+        torsoCopy.traverse(n=>{
+          if(!n.isMesh||!n.geometry)return;
+          if(!n.geometry.boundingBox)n.geometry.computeBoundingBox();
+          part.copy(n.geometry.boundingBox).applyMatrix4(inv.clone().multiply(n.matrixWorld));box.union(part);
+        });
+        if(Number.isFinite(box.min.y)){
+          const alignY=box.min.y-(typeof LEG_CONTACT_Y==='number'?LEG_CONTACT_Y:2);
+          legsCopy.position.y=alignY;
+          root.position.y=-(footLocalY+alignY);
+        }
+      }
+    }
     A.forEach(o=>o.rotation.set(0,0,0));
     let top=4.6;try{const bx=new THREE.Box3().setFromObject(root);if(isFinite(bx.max.y)&&bx.max.y>1&&bx.max.y<20)top=bx.max.y;}catch(e){}
     return {root,upper:node.get(upperBody),arms:A,uAL,uAR,top,mats:[...mats.values(),...extra]};
@@ -260,8 +345,9 @@
   function makeAvatar(p){
     const col='hsl('+hue(p.id)+' 85% 64%)',g=new THREE.Group();g.rotation.order='YXZ';scene.add(g);
     const tag=document.createElement('div');tag.className='net-tag';tag.textContent=p.name;tag.style.color=col;tagsEl.appendChild(tag);
-    return {g,root:null,arms:[],uAL:null,uAR:null,top:4.6,mats:[],tag,lookReq:0,
-      tx:0,ty:0,tz:0,tr:0,air:false,dead:false,init:false,hv:0,phase:0,airK:0};
+    return {g,root:null,arms:[],uAL:null,uAR:null,top:4.6,mats:[],baseColors:[],tag,lookReq:0,
+      tx:0,ty:0,tz:0,tr:0,air:false,dead:false,init:false,hv:0,phase:0,airK:0,
+      hitFlash:0,knockX:0,knockZ:0};
   }
   function makeBrickFallback(p){
     const root=new THREE.Group();
@@ -320,7 +406,7 @@
       const torso=typeof window.loadCharacterTorso==='function'?await window.loadCharacterTorso(look.torsoFile):null;
       const legs=typeof window.loadCharacterLegModel==='function'?await window.loadCharacterLegModel(look.legsFile):null;
       const integrated=!!(HEAD_MODELS[hi]&&HEAD_MODELS[hi].customHead);
-      const helmet=look.helmetFile!=='none'&&typeof window.loadCharacterHelmet==='function'?
+      const helmet=!integrated&&look.helmetFile!=='none'&&typeof window.loadCharacterHelmet==='function'?
         await window.loadCharacterHelmet(look.helmetFile):null;
       const hair=!helmet&&!integrated&&look.hairStyle!=='none'?await window.loadCharacterHair(look.hairStyle):null;
       const ii=look.item?ITEM_MODELS.findIndex(q=>q.file===look.item):-1;
@@ -337,26 +423,63 @@
       }
     }catch(e){console.warn('[Multijoueur] apparence de '+p.name+' :',e);}
     if(p.av!==a||req!==a.lookReq)return;
-    if(!part)part=makeBrickFallback(p);
+    if(!part){
+      // Secours fidèle : reconstruire une vraie figurine LDraw avec les mêmes chargeurs
+      // que les PNJ, plutôt que d'afficher un assemblage de primitives Three.js.
+      try{if(typeof window.createNpcFigure==='function')part=await window.createNpcFigure(look);}catch(err){console.warn('[Multijoueur] reconstruction LEGO distante :',err);}
+    }
+    if(!part){console.warn('[Multijoueur] modèle LEGO distant indisponible pour '+p.name);return;}
     disposeBody(a);
-    a.root=part.root;a.arms=part.arms;a.uAL=part.uAL;a.uAR=part.uAR;a.top=part.top;a.mats=part.mats;a.g.add(a.root);
+    a.root=part.root;a.arms=part.arms;a.uAL=part.uAL;a.uAR=part.uAR;a.top=part.top;a.mats=part.mats;
+    a.baseColors=a.mats.map(material=>material.color?material.color.clone():null);a.g.add(a.root);
   }
+  // Un PNJ qui porte un élément ayant des couleurs par défaut (item-colors.js) les reçoit, comme le joueur quand il le choisit :
+  // peau, cheveux/casque, torse, manches, jambes, puis zones. Ces zones sont fixées (look.fixedZones) et n'entrent pas dans le tirage aléatoire.
+  function applyItemDefaultsToLook(look){
+    const B=window.BrickItemColors;if(!B||typeof B.get!=='function')return look;
+    const fixed={};
+    [['head',look.head&&look.head.file],['hair',look.hairStyle],['helmet',look.helmetFile],['neck',look.neckFile],['torso',look.torsoFile],['legs',look.legsFile]]
+      .forEach(([kind,file])=>{
+        if(!file||file==='none')return;
+        let d=null;try{d=B.get(kind,file);}catch(e){}
+        if(!d)return;
+        if(hexOk(d.skin))look.skinColor=d.skin;
+        if(hexOk(d.hair))look.hairColor=d.hair;
+        if(hexOk(d.torso)){look.torsoColor=d.torso;if(!hexOk(d.sleeves))look.sleeveColor=d.torso;}   // manches liées au torse tant qu'elles n'ont pas leur couleur
+        if(hexOk(d.sleeves))look.sleeveColor=d.sleeves;
+        if(hexOk(d.legs))look.legsColor=d.legs;
+        Object.keys(d.zones||{}).forEach(region=>{fixed[region+':'+file]=Object.assign({},d.zones[region]);});
+      });
+    const zones=cleanZones(fixed);
+    if(Object.keys(zones).length)look.fixedZones=zones;
+    return look;
+  }
+  window.getRandomNpcAppearance=()=>{
+    const choose=a=>a[Math.floor(Math.random()*a.length)], head=choose(HEAD_MODELS), torso=choose(TORSO_MODELS), legs=choose(LEG_MODELS);
+    const molded=!!(head&&head.customHead);   // tête moulée : ni coiffure ni casque
+    const hair=choose(HAIR_MODELS); const helmet=choose(HELMET_MODELS); const neck=choose(NECK_MODELS);
+    const palette=[0x1E5AA8,0xB40000,0x237841,0xFAC80A,0xFFFFFF,0x333333,0xD67923,0x441A91,0x8A3B12,0x00A2A5];
+    const c=()=>choose(palette);return applyItemDefaultsToLook({head:head?{file:head.file,custom:!!head.customHead}:null,torsoFile:torso&&torso.file,legsFile:legs&&legs.file,skinColor:choose([0xFAC80A,0xF6D7B3,0xBB805A,0xAA7D55,0x8B5A3C,0x7A4A2B]),hairColor:choose([0x1B2A34,0x352100,0x5F3109,0xD7BA8C,0xD67923,0xB40000,0x969696]),hairStyle:!molded&&!helmet&&hair&&hair.file?hair.file.replace(/\.dat$/i,''):'none',helmetFile:!molded&&helmet&&helmet.file||'none',neckFile:neck&&neck.file||'none',torsoColor:c(),sleeveColor:c(),legsColor:c(),randomZones:true});
+  };
   window.createNpcFigure=async appearance=>{
     await characterModelsPromise;
     const look=Object.assign({},myLook(),appearance||{});
+    if(!appearance||!appearance.zones)look.zones={};   // ne pas hériter des couleurs de zones du joueur local
     let hi=look.head?HEAD_MODELS.findIndex(h=>h.file===look.head.file&&!!h.customHead===!!look.head.custom):-1;
     if(hi<0)hi=initialHeadIndex;
     const head=HEAD_MODELS.length?await loadHeadModel(hi):null;
     const torso=typeof window.loadCharacterTorso==='function'?await window.loadCharacterTorso(look.torsoFile):null;
     const legs=typeof window.loadCharacterLegModel==='function'?await window.loadCharacterLegModel(look.legsFile):null;
     const integrated=!!(HEAD_MODELS[hi]&&HEAD_MODELS[hi].customHead);
-    const helmet=look.helmetFile!=='none'&&typeof window.loadCharacterHelmet==='function'?
+    const helmet=!integrated&&look.helmetFile!=='none'&&typeof window.loadCharacterHelmet==='function'?
       await window.loadCharacterHelmet(look.helmetFile):null;
     const hair=!helmet&&!integrated&&look.hairStyle!=='none'?await window.loadCharacterHair(look.hairStyle):null;
     const neck=look.neckFile!=='none'&&typeof window.loadCharacterNeck==='function'?
       await window.loadCharacterNeck(look.neckFile):null;
     const ii=look.item?ITEM_MODELS.findIndex(item=>item.file===look.item):-1;
     const item=ii>=0?await loadHeldItem(ii):null;
+    if(look.randomZones)look.zones=randomZones(look);   // les pièces sont chargées : leurs zones existent
+    if(look.fixedZones)look.zones=Object.assign({},look.zones,look.fixedZones);   // zones définies par item-colors.js : prioritaires sur le hasard
     const part=cloneFigure(look,{
       head:head||headModels.get(initialHeadIndex)||null,hair,helmet,neck,item,
       torso:torso||bodyModels.get(0)||null,legs:legs||legModels.get(0)||null
@@ -373,18 +496,30 @@
     p.look=l;applyLook(p);
   }
   function removePlayer(id){const p=players.get(id);if(!p)return null;disposeAvatar(p.av);players.delete(id);return p;}
+  const remoteDeathDebris=[];
+  const remoteDeathSound=new Audio('assets/break.mp3');remoteDeathSound.preload='auto';
+  function playRemoteDeathSound(){try{remoteDeathSound.pause();remoteDeathSound.currentTime=0;remoteDeathSound.play().catch(()=>{});}catch(e){}}
+  function burstRemote(a){
+    if(!a.root)return;a.root.updateMatrixWorld(true);
+    a.root.traverse(mesh=>{if(!mesh.isMesh||!mesh.visible)return;const center=new THREE.Vector3();mesh.geometry.computeBoundingBox();mesh.geometry.boundingBox.getCenter(center);const part=mesh.clone();part.geometry=mesh.geometry.clone();if(part.geometry.attributes.aLegMask)part.geometry.deleteAttribute('aLegMask');part.geometry.translate(-center.x,-center.y,-center.z);part.material=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();(Array.isArray(part.material)?part.material:[part.material]).forEach(m=>{m.transparent=true;m.depthWrite=false;});part.position.copy(center.applyMatrix4(mesh.matrixWorld));mesh.matrixWorld.decompose(new THREE.Vector3(),part.quaternion,part.scale);scene.add(part);remoteDeathDebris.push({mesh:part,vx:(Math.random()-.5)*5,vy:3+Math.random()*4,vz:(Math.random()-.5)*5,rx:(Math.random()-.5)*10,ry:(Math.random()-.5)*10,rz:(Math.random()-.5)*10,life:2.8});});
+    a.root.visible=false;playRemoteDeathSound();
+  }
+  function updateRemoteDeathDebris(dt){for(let i=remoteDeathDebris.length-1;i>=0;i--){const o=remoteDeathDebris[i],m=o.mesh;o.life-=dt;o.vy-=22*dt;m.position.x+=o.vx*dt;m.position.y+=o.vy*dt;m.position.z+=o.vz*dt;m.rotation.x+=o.rx*dt;m.rotation.y+=o.ry*dt;m.rotation.z+=o.rz*dt;const floor=typeof ground==='function'?ground(m.position.x,m.position.y,m.position.z)+.12:-1e9;if(m.position.y<floor){m.position.y=floor;o.vy=Math.max(0,-o.vy*.2);o.vx*=.7;o.vz*=.7;}if(o.life<.45)(Array.isArray(m.material)?m.material:[m.material]).forEach(q=>q.opacity=Math.max(0,o.life/.45));if(o.life<=0){scene.remove(m);m.geometry.dispose();(Array.isArray(m.material)?m.material:[m.material]).forEach(q=>q.dispose());remoteDeathDebris.splice(i,1);}}}
   function setState(id,m){
     const p=players.get(id);if(!p||!p.av||![m.x,m.y,m.z,m.r].every(num))return;
-    const a=p.av;a.tx=m.x;a.ty=m.y;a.tz=m.z;a.tr=m.r;a.air=!!m.a;a.dead=!!m.d;
+    const a=p.av;a.tx=m.x;a.ty=m.y;a.tz=m.z;a.tr=m.r;a.air=!!m.a;const nextDead=!!m.d;if(nextDead&&!a.wasDead)burstRemote(a);if(!nextDead&&a.wasDead&&a.root)a.root.visible=true;a.dead=nextDead;a.wasDead=nextDead;
   }
   function updateAvatars(dt){
-    const k=lerpK(16,dt);
+    updateRemoteDeathDebris(dt);const k=lerpK(16,dt);
     players.forEach(p=>{
       const a=p.av;if(!a)return;
       if(!a.init){a.g.position.set(a.tx,a.ty,a.tz);a.g.rotation.y=a.tr;a.init=true;}
       const ox=a.g.position.x,oz=a.g.position.z;
       if(Math.hypot(a.tx-ox,a.tz-oz)>20||Math.abs(a.ty-a.g.position.y)>20)a.g.position.set(a.tx,a.ty,a.tz);   // téléportation (réapparition, nouveau monde)
       else{a.g.position.x+=(a.tx-ox)*k;a.g.position.y+=(a.ty-a.g.position.y)*k;a.g.position.z+=(a.tz-oz)*k;}
+      if(a.hitFlash>0){a.hitFlash=Math.max(0,a.hitFlash-dt);const tint=Math.min(1,(a.hitFlash/.34)*1.7);a.mats.forEach((material,i)=>{if(material.color&&a.baseColors[i])material.color.copy(a.baseColors[i]).lerp(new THREE.Color(0xff1717),tint);});}
+      else a.mats.forEach((material,i)=>{if(material.color&&a.baseColors[i])material.color.copy(a.baseColors[i]);});
+      a.g.position.x+=a.knockX*dt;a.g.position.z+=a.knockZ*dt;a.knockX*=Math.exp(-8*dt);a.knockZ*=Math.exp(-8*dt);
       const inst=Math.hypot(a.g.position.x-ox,a.g.position.z-oz)/Math.max(dt,.001);
       a.hv+=(Math.min(inst,14)-a.hv)*lerpK(10,dt);
       const d=Math.atan2(Math.sin(a.tr-a.g.rotation.y),Math.cos(a.tr-a.g.rotation.y));a.g.rotation.y+=d*lerpK(14,dt);
@@ -422,10 +557,28 @@
     switch(m.t){
       case 'p':setState(id,m);return true;
       case 'add':{const b=cleanBrick(m.b);if(b){remoteAdd(b);needSync=true;}return true;}
+      case 'move':{const b=cleanBrick(m.b);if(b&&b.kind==='part'){const key=specId(b),old=known.get(key);if(old){known.set(key,b);if(window.BrickBuilder)BrickBuilder.updateRemote(b);} }return true;}
       case 'rm':{const b=cleanBrick(m.b);if(b)remoteRemove(b);return true;}
       case 'look':{const p=players.get(id);if(p)setLook(p,m.look);return true;}
       case 'name':{const p=players.get(id);if(p){p.name=cleanName(m.name)||p.name;if(p.av)p.av.tag.textContent=p.name;}return true;}
       case 'world':if(Number.isInteger(m.seed))applyWorld(m.seed,[]);return true;
+      case 'attack':{
+        if([m.x,m.z,m.r].every(num)){
+          const tx=m.x+Math.sin(m.r)*1.45,tz=m.z+Math.cos(m.r)*1.45;
+          if(window.NPCs&&typeof NPCs.damageAt==='function')NPCs.damageAt(tx,tz,1,2.25);
+          // Chaque client applique le feedback visuel à la figurine LEGO réellement
+          // touchée, pas seulement à son propre joueur local.
+          players.forEach(target=>{
+            if(target.id===id||!target.av||!target.av.root||target.av.dead)return;
+            const avatar=target.av,dx=avatar.g.position.x-tx,dz=avatar.g.position.z-tz;
+            if(Math.hypot(dx,dz)<1.5){const len=Math.hypot(dx,dz)||1;avatar.hitFlash=.34;avatar.knockX=dx/len*7;avatar.knockZ=dz/len*7;}
+          });
+          if(typeof pl!=='undefined'&&Math.hypot(pl.x-tx,pl.z-tz)<1.45){
+            const now=performance.now();if(!window.__lastNetHit||now-window.__lastNetHit>450){window.__lastNetHit=now;if(typeof window.applyPlayerHit==='function')window.applyPlayerHit(m.x,m.z);}
+          }
+        }
+        return true;
+      }
     }
     return false;
   }
@@ -536,6 +689,12 @@
     toast(ok?'Lien copié ! Envoie-le à ton ami (code : '+code+').':'Code de la partie : '+code+' — clique sur le badge en haut pour copier le lien.',6000);
   }
   function setBtn(btn,ico,lbl,title){btn.querySelector('.ico').textContent=ico;btn.querySelector('.lbl').textContent=lbl;btn.title=title;btn.setAttribute('aria-label',title);}
+  function networkAttack(x,z,r){
+    if(!role)return;
+    sendAll({t:'attack',x:r2(x),z:r2(z),r:r2(r)});
+  }
+  window.BrickNetwork={attack:networkAttack,get connected(){return !!role;}};
+
   function updateUI(){
     const inRoom=!!role;
     setBtn(joinBtn,'🚪',inRoom?' Quitter':' Rejoindre',inRoom?'Quitter la partie':'Rejoindre la partie d’un ami');

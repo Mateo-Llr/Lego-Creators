@@ -1,5 +1,10 @@
 window.BRICKWORLD_HAIRS = Object.freeze([
   {
+    "file": "103748.dat",
+    "name": "Minifig Hair Swept Left with Side Part with  Cochlear Implant",
+    "library": "unofficial"
+  },
+  {
     "file": "11255.dat",
     "name": "Minifig Hair Long with Curls",
     "library": "official"
@@ -20,9 +25,34 @@ window.BRICKWORLD_HAIRS = Object.freeze([
     "library": "official"
   },
   {
+    "file": "15427p01.dat",
+    "name": "Minifig Hair Ponytail Off-centre with Magenta and Medium Azure Stripes Pattern",
+    "library": "official"
+  },
+  {
+    "file": "15443.dat",
+    "name": "Minifig Hair with  2 Locks on Left Side",
+    "library": "official"
+  },
+  {
+    "file": "15499.dat",
+    "name": "Minifig Hair Female Mid-Length Wavy, Pulled Back with Partial Bun, Side Bangs",
+    "library": "unofficial"
+  },
+  {
     "file": "15557.dat",
     "name": "Minifig Hair Trapezoid Swept Back",
     "library": "official"
+  },
+  {
+    "file": "1580.dat",
+    "name": "Minifig Hair Na'vi, Wide with Braids and Bar at End",
+    "library": "unofficial"
+  },
+  {
+    "file": "2123.dat",
+    "name": "Minifig Hair Long Dreadlocks",
+    "library": "unofficial"
   },
   {
     "file": "24076p01.dat",
@@ -30,9 +60,19 @@ window.BRICKWORLD_HAIRS = Object.freeze([
     "library": "official"
   },
   {
+    "file": "3598.dat",
+    "name": "Minifig Hair with Top Knot Bun and Bangs",
+    "library": "unofficial"
+  },
+  {
     "file": "38800.dat",
     "name": "Minifig Hair Bowl Cut Parted in Centre",
     "library": "official"
+  },
+  {
+    "file": "44751.dat",
+    "name": "Minifig Hair Short and Messy",
+    "library": "unofficial"
   },
   {
     "file": "64798.dat",
@@ -62,6 +102,11 @@ window.BRICKWORLD_HAIRS = Object.freeze([
   {
     "file": "87999.dat",
     "name": "Minifig Hair Shaggy with Beard and Mouth Hole",
+    "library": "unofficial"
+  },
+  {
+    "file": "92758.dat",
+    "name": "Minifig Hair with Two Buns and Center Part",
     "library": "unofficial"
   }
 ]);

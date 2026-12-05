@@ -150,6 +150,16 @@ window.BRICKWORLD_CUSTOM_HEADS = Object.freeze([
     ]
   },
   {
+    "file": "15662p01.dat",
+    "name": "Minifig Head Simpsons Krusty The Clown with Eyes Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
     "file": "19729p02.dat",
     "name": "Minifig Head Cuboid with Minecraft Steve Pattern",
     "library": "official",
@@ -186,6 +196,16 @@ window.BRICKWORLD_CUSTOM_HEADS = Object.freeze([
     "connectorPosition": [
       0,
       30,
+      0
+    ]
+  },
+  {
+    "file": "21970p01.dat",
+    "name": "Minifig Head Robot Cybermen with Black Eyes and Mouth Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
       0
     ]
   },
@@ -302,6 +322,146 @@ window.BRICKWORLD_CUSTOM_HEADS = Object.freeze([
   {
     "file": "64767px1.dat",
     "name": "Minifig Head Squidward with Neutral Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "69974p01.dat",
+    "name": "Minifig Head Looney Tunes Tweety with Black Eyelashes, Bright Light Orange Beak and Dark Azure Eyes Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "70538p01.dat",
+    "name": "Minifig Head Sesame Street Ernie with Black Hair, Red Nose and Mouth Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "70558p01.dat",
+    "name": "Minifig Head Sesame Street Bert with Black Hair, Orange Nose and Red Mouth Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "70564p01.dat",
+    "name": "Minifig Head Sesame Street Cookie Monster with White Eyes and Black Mouth Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "70575p01.dat",
+    "name": "Minifig Head Sesame Street Big Bird with White Eyes, Bright Pink and Blue Eyelids Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "70600p01.dat",
+    "name": "Minifig Head Sesame Street Elmo with White Eyes, Orange Nose and Black Mouth Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "71168p01.dat",
+    "name": "Minifig Head Looney Tunes Sylvester with Red Nose, Black Whiskers and White Face and Neck Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "74513p01.dat",
+    "name": "Minifig Head Looney Tunes Wile E. Coyote with Black Nose, Tan Face and Eyes Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "75005p01.dat",
+    "name": "Minifig Head Looney Tunes Daffy Duck with Orange Beak and White Neck Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "75033p01.dat",
+    "name": "Minifig Head Looney Tunes Speedy Gonzales with Bright Light Orange Hat, Black Nose and Whiskers Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "75038p01.dat",
+    "name": "Minifig Head Looney Tunes Taz with Red Tongue, Tan Face and White Teeth Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "75692p01.dat",
+    "name": "Minifig Head Looney Tunes Petunia Pig with Black Hair, Red Bows and Tongue Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "75698p01.dat",
+    "name": "Minifig Head Looney Tunes Lola Bunny with White Face, Bright Pink Nose and Tongue Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "77397p01.dat",
+    "name": "Minifig Head Winnie The Pooh Rabbit with Bright Pink Auricles and Nose and White Muzzle Pattern",
     "library": "unofficial",
     "connectorPosition": [
       0,
