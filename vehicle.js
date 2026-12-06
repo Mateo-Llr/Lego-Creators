@@ -8,11 +8,10 @@
 (()=>{
   'use strict';
 
-  // Roues connues par leur numéro (jante, pneu, jante+pneu assemblés). Toute autre pièce qui porte un trou de roue détecté
-  // par connectors.js (type 'whole') et qui a la forme d'un disque est aussi une roue : voir isWheelPart().
-  const WHEEL_IDS=new Set(['30285c01','30285','30391','4624','6014b','6014bc01']);
-  const WHEEL_ID_PATTERN=/^(6014b|30285|30391|4624)/;
-  const STEERING_IDS=new Set(['3829c01','3829a','3828']);
+  // Quelles pièces sont des roues / des volants : fiches de données dans part-traits.js (window.PartTraits), à charger avant ce
+  // fichier. Pour déclarer une nouvelle roue, on n'édite plus ce fichier : voir l'en-tête de part-traits.js.
+  if(!window.PartTraits)console.warn('[Véhicule] part-traits.js absent : seules les roues détectées automatiquement (jante à trou de roue) et aucun volant seront reconnus. Charger part-traits.js avant vehicle.js.');
+  const traitsOf=o=>window.PartTraits?PartTraits.get(o):{};
   const UPV=new THREE.Vector3(0,1,0);
   // Réglages (unités = tenons, secondes ; la gravité du monde est 26).
   const TUNE={
@@ -36,7 +35,6 @@
     body:null,comLocal:new THREE.Vector3(),world:null,fwdLocal:[0,0,1],driverSitting:false,
     input:{forward:false,reverse:false},steer:0,steerAngle:0,wheelbase:3.2,driving:false,flipped:0,spinRate:0};
   const hint=document.getElementById('vehicleHint');
-  const idOf=o=>String(o&&o.userData&&o.userData.partId||'').toLowerCase().replace(/\.dat$/,'');
   const boxOf=o=>{o.updateWorldMatrix(true,true);return new THREE.Box3().setFromObject(o);};
   const centerOf=o=>boxOf(o).getCenter(new THREE.Vector3());
   const connectorsOf=o=>(o&&o.userData&&o.userData.partConnectors)||[];
@@ -48,12 +46,14 @@
     const d=box.getSize(new THREE.Vector3()).toArray().sort((a,b)=>a-b);
     return d[2]>.6&&d[2]-d[1]<=.25*d[2]&&d[0]<=.8*d[1];
   }
-  // Roue : numéro connu, ou pièce discoïde qui porte un trou de roue (jante à encoche), sans liste d'identifiants à tenir à jour.
+  // Roue : d'abord la fiche de la pièce (trait « wheel », true ou false : elle fait foi), sinon détection automatique d'une
+  // pièce discoïde qui porte un trou de roue (jante à encoche).
   function isWheelPart(o){
-    const id=idOf(o);
-    if(WHEEL_IDS.has(id)||WHEEL_ID_PATTERN.test(id))return true;
+    const declared=traitsOf(o).wheel;
+    if(declared!==undefined)return !!declared;
     return connectorsOf(o).some(c=>c.type==='whole'&&c.role==='input')&&isDiscShaped(o);
   }
+  const isSteeringPart=o=>!!traitsOf(o).steering;
   // Pièce capable de tenir une roue (châssis, essieu, plaque à pions) : elle porte au moins un pion de roue. Aucun châssis
   // particulier n'est exigé : n'importe quel assemblage de telles pièces, ou même des roues seules reliées, suffit.
   const isWheelHolder=o=>connectorsOf(o).some(c=>c.type==='wpin'&&c.role==='output');
@@ -84,7 +84,7 @@
       if(wheelCenters.some(w=>w.distanceTo(c)<1.2)){members.push(o);wheelCenters.push(c);}
     });
     const wheels=members.filter(isWheelPart);
-    return {steering,origin,members,wheels,virtual:!STEERING_IDS.has(idOf(steering))};
+    return {steering,origin,members,wheels,virtual:!isSteeringPart(steering)};
   }
 
   // Regroupe jante + pneu (centres quasi confondus) en une seule roue.
@@ -258,7 +258,7 @@
     const all=getPlaced();
     const here=new THREE.Vector3(pl.x,pl.y,pl.z);
     let best=null,bestDistance=Infinity;
-    all.filter(o=>STEERING_IDS.has(idOf(o))).forEach(steering=>{
+    all.filter(isSteeringPart).forEach(steering=>{
       const distance=centerOf(steering).distanceTo(here);
       if(distance<bestDistance){best=steering;bestDistance=distance;}
     });

@@ -12541,6 +12541,13 @@
       "category": "Pièces spéciales",
       "file": "74967.dat",
       "library": "official"
+    },
+    {
+      "id": "3023b",
+      "name": "Plate  1 x  2",
+      "category": "Plaques",
+      "file": "3023b.dat",
+      "library": "official"
     }
   ]
 }
