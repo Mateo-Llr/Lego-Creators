@@ -15,8 +15,15 @@
 //   discoïde que vehicle.js prendrait sinon pour une roue.
 //
 // ── Traits connus ────────────────────────────────────────────────────────────────────────────────────────────
-//   wheel     true | false   jante, pneu ou jante+pneu : tourne sur son axe quand le véhicule roule
+//   wheel     true | false | {axis:[x,y,z], radius:LDU}
+//                            jante, pneu ou jante+pneu : tourne sur son axe quand le véhicule roule.
+//                            `axis` = axe de rotation dans le repère du fichier .dat (ex. [0,0,1] = Z). À déclarer quand la roue est
+//                            aussi large que haute (nom « 8 x 8 » : largeur x diamètre) : la détection automatique prend alors le mauvais axe.
+//                            `radius` = rayon extérieur en LDU (pneu : à lire dans le .dat) ; sinon mesuré, avec un léger surplus.
 //   steering  true | false   volant : poste de conduite d'un véhicule
+//   connectors [{type,position,…}]  connecteurs ajoutés à la pièce, même format que le champ « connectors » de catalog.json
+//                            (type : stud, socket, bar, clip, wpin, whole, tyre, rim ; position en coordonnées LDraw, « mid » = milieu).
+//                            Ex. un pneu : {type:'tyre',position:['mid','mid','mid']} ; il se pose alors sur une jante qui porte un « rim ».
 //
 // API (window.PartTraits) :
 //   get(pièce)          → traits figés ({} si aucun). `pièce` = identifiant ('6014b', '6014b.dat') ou objet posé (userData.partId)
@@ -36,6 +43,10 @@
     '30285*':{wheel:true},
     '30391*':{wheel:true},
     '4624*':{wheel:true},
+    // Jante 8 x 8 : aussi large que haute, l'axe (Z dans le .dat) ne se devine pas. Son connecteur « rim » reçoit le pneu.
+    '74967*':{wheel:{axis:[0,0,1]},connectors:[{type:'rim',position:['mid','mid','mid']}]},
+    // Pneu 8/40 x 8 : axe Z, rayon extérieur 18 LDU, alésage 10 LDU (= rayon par défaut d'un connecteur « tyre »).
+    '30028b*':{wheel:{axis:[0,0,1],radius:18},connectors:[{type:'tyre',position:['mid','mid','mid']}]},
 
     // ---- Volants ----
     '3829c01':{steering:true},

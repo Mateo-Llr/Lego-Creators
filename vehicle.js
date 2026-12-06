@@ -54,6 +54,20 @@
     return connectorsOf(o).some(c=>c.type==='whole'&&c.role==='input')&&isDiscShaped(o);
   }
   const isSteeringPart=o=>!!traitsOf(o).steering;
+  // Axe de rotation d'une roue, dans le repère local de la pièce (0 = X, 1 = Y, 2 = Z ; les axes du jeu sont ceux de LDraw, aux signes près).
+  // 1) la fiche le déclare : {wheel:{axis:[0,0,1]}} (coordonnées LDraw de la pièce) ; 2) sinon la plus petite dimension, ce qui suppose une
+  // roue plus étroite que large. Une jante « 8 x 8 » (largeur = diamètre) rend cette règle ambiguë : on le signale pour qu'elle soit déclarée.
+  const warnedAxis=new Set();
+  function wheelAxisIndex(o,dims){
+    const declared=traitsOf(o).wheel,axis=declared&&declared.axis;
+    if(Array.isArray(axis)&&axis.length===3){const a=axis.map(v=>Math.abs(Number(v))||0);return a.indexOf(Math.max(...a));}
+    const sorted=dims.slice().sort((a,b)=>a-b),id=String(o.userData&&o.userData.partId||'');
+    if(sorted[1]<sorted[0]*1.25&&!warnedAxis.has(id)){
+      warnedAxis.add(id);
+      console.warn('[Véhicule] axe de roue ambigu pour '+id+' (dimensions '+dims.map(v=>v.toFixed(2)).join(' × ')+') : la roue risque de tourner autour du mauvais axe. Déclarer dans part-traits.js : \''+id+'\':{wheel:{axis:[x,y,z]}} (axe de la jante dans le fichier .dat).');
+    }
+    return dims.indexOf(sorted[0]);
+  }
   // Pièce capable de tenir une roue (châssis, essieu, plaque à pions) : elle porte au moins un pion de roue. Aucun châssis
   // particulier n'est exigé : n'importe quel assemblage de telles pièces, ou même des roues seules reliées, suffit.
   const isWheelHolder=o=>connectorsOf(o).some(c=>c.type==='wpin'&&c.role==='output');
@@ -136,7 +150,7 @@
           if(o.geometry.boundingBox)localBox.copy(o.geometry.boundingBox);
         }
         if(localBox.isEmpty())return;
-        const dims=localBox.getSize(new THREE.Vector3()),axisIndex=[dims.x,dims.y,dims.z].indexOf(Math.min(dims.x,dims.y,dims.z));
+        const dims=localBox.getSize(new THREE.Vector3()),axisIndex=wheelAxisIndex(o,[dims.x,dims.y,dims.z]);
         const localAxis=new THREE.Vector3(axisIndex===0?1:0,axisIndex===1?1:0,axisIndex===2?1:0);
         const axis=localAxis.transformDirection(objectToRoot);
         if(axis.y<0)axis.negate();
@@ -157,9 +171,12 @@
       axleVectors.forEach(v=>{if(axis.lengthSq()&&axis.dot(v)<0)v.negate();axis.add(v);});
       if(axis.lengthSq()<1e-8)axis.set(1,0,0);else axis.normalize();
       // Les dimensions radiales sont prises dans les géométries avant rotation, donc restent stables en diagonale.
-      const radial=radialSizes.length?radialSizes.reduce((sum,v)=>[sum[0]+v[0],sum[1]+v[1]],[0,0]).map(v=>v/radialSizes.length):[1,1];
-      const size=b.getSize(new THREE.Vector3());
-      const radius=Math.max(.18,(radial[0]+radial[1])*.25);
+      // Rayon extérieur = celui de la plus grande pièce du groupe (le pneu, pas la jante) : une moyenne jante/pneu enfonçait le pneu
+      // dans le sol. Les boîtes de collision sont voxelisées et débordent un peu : la fiche peut donc imposer le rayon exact,
+      // {wheel:{radius:18}} (en LDU, rayon extérieur lu dans le .dat).
+      const declaredRadii=cl.objects.map(o=>{const w=traitsOf(o).wheel,r=w&&Number(w.radius);return r>0&&typeof LDRAW_SCALE!=='undefined'?r*LDRAW_SCALE:0;}).filter(r=>r>0);
+      const measuredRadii=radialSizes.map(r=>(r[0]+r[1])*.25);
+      const radius=Math.max(.18,declaredRadii.length?Math.max(...declaredRadii):measuredRadii.length?Math.max(...measuredRadii):.5);
       const steerPivot=new THREE.Group();steerPivot.name='WheelSteerPivot';steerPivot.position.copy(localCenter);root.add(steerPivot);
       const spinPivot=new THREE.Group();spinPivot.name='WheelSpinPivot';steerPivot.add(spinPivot);
       cl.objects.forEach(o=>spinPivot.attach(o));

@@ -444,8 +444,16 @@ const RigidBody=(()=>{
   }
 
   // Connecteurs déclarés dans catalog.json (voir README) : complètent ou remplacent la détection automatique.
+  // Connecteurs déclarés : ceux de l'entrée du catalogue + ceux de la fiche de la pièce (part-traits.js, trait « connectors »).
+  function declaredConnectors(entry){
+    const own=Array.isArray(entry.connectors)?entry.connectors:[];
+    let sheet=null;
+    try{sheet=window.PartTraits?PartTraits.get(entry.id).connectors:null;}catch(_){}
+    return Array.isArray(sheet)&&sheet.length?own.concat(sheet):own;
+  }
   function applyCatalogConnectors(entry,analysis){
-    if(!entry.connectors||!entry.connectors.length)return;
+    const declared=declaredConnectors(entry);
+    if(!declared.length)return;
     const b=analysis.bounds||{min:[0,0,0],max:[0,0,0]};
     const pick=(v,i)=>typeof v==='number'?v:v==='min'?b.min[i]:v==='max'?b.max[i]:(b.min[i]+b.max[i])/2;
     const defaults={
@@ -458,7 +466,7 @@ const RigidBody=(()=>{
       tyre:{role:'input',radius:10,axis:[0,0,1]},    // alésage d'un pneu (déclaration manuelle : position au centre de la pièce)
       rim:{role:'output',radius:10,axis:[0,0,1]}     // flasque d'une jante
     };
-    const added=entry.connectors.map((c,i)=>{
+    const added=declared.map((c,i)=>{
       const d=defaults[c.type],axis=c.axis||d.axis,radius=c.radius||d.radius;
       return {
         name:'catalog-'+c.type+'-'+i,face:'catalog',type:c.type,role:c.role||d.role,
