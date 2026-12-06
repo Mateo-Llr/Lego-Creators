@@ -70,6 +70,11 @@ window.BRICKWORLD_HELMETS = Object.freeze([
     "library": "unofficial"
   },
   {
+    "file": "30177.dat",
+    "name": "Minifig Ninja Wrap",
+    "library": "official"
+  },
+  {
     "file": "30408p01.dat",
     "name": "Minifig Helmet Stormtrooper with Stormtrooper Pattern",
     "library": "official"
@@ -102,6 +107,11 @@ window.BRICKWORLD_HELMETS = Object.freeze([
   {
     "file": "48156p01.dat",
     "name": "Minifig Helmet SW Scout Trooper with Black and Light Bluish Grey Markings Pattern",
+    "library": "official"
+  },
+  {
+    "file": "50665.dat",
+    "name": "Minifig Helmet Classic with Thin Chin Guard Unbroken",
     "library": "official"
   },
   {

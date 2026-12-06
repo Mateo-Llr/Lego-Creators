@@ -3,7 +3,6 @@ const MM=1/8, H=9.6*MM, P=3.2*MM, SR=2.4*MM, SH=1.7*MM;
 // Palette LEGO et couleurs du jeu : voir palette.js (chargé avant ce fichier)
 const G=Palette.game;
 const lin=h=>new THREE.Color(h).convertSRGBToLinear();
-const TYPES=[['Brique 1×1',1,1,H],['Brique 2×2',2,2,H],['Brique 2×4',4,2,H],['Plaque 2×4',4,2,P]];
 // ---------- Réglages du rendu (un seul endroit pour ajuster l'ambiance) ----------
 // Objectif : le rendu des jeux LEGO (LEGO Worlds, LEGO Movie) : couleurs franches fidèles à la palette, plastique brillant,
 // ombres douces et bleutées, ciel bleu vif. Repères visés pour une brique de couleur C (palette.js) :
@@ -14,9 +13,9 @@ const TYPES=[['Brique 1×1',1,1,H],['Brique 2×2',2,2,H],['Brique 2×4',4,2,H],[
 // saturation : 1 = neutre, >1 = plus vif ; contrast : S léger ; split : teinte froide des ombres / chaude des lumières.
 // clearcoat / envMap : brillance et reflets du plastique (trop haut : voile blanc qui délave la couleur).
 // fogNear / fogFar : brume atmosphérique bleutée (plus elle commence près, plus le lointain paraît profond).
-const LOOK={sun:.82,hemi:.42,fill:.20,exposure:1.05,knee:.82,saturation:1.08,contrast:.12,split:.6,
-  clearcoat:.16,clearcoatRoughness:.3,envMap:.22,
-  fogNear:80,fogFar:300,
+const LOOK={sun:.94,hemi:.48,fill:.24,exposure:1.035,knee:.84,saturation:1.065,contrast:.16,split:.48,
+  clearcoat:.24,clearcoatRoughness:.24,envMap:.30,
+  fogNear:170,fogFar:720,
   skyHorizon:0xA8D9FF,skyZenith:0x1F70F2,fogDay:0xAEDDFF,
   cloudCover:.52,cloudSpeed:1,          // nuages procéduraux (ciel) : couverture (0,45 = très nuageux · 0,52 = cumulus épars · 0,62 = quelques nuages), vitesse de dérive
   dayStart:215};        // la partie démarre à ce temps (s) du cycle de 480 s : 0 = minuit, 120 = aube, 240 = midi (soleil au zénith), 360 = crépuscule
@@ -37,7 +36,7 @@ if(FREEZE_MATRICES){
   const sceneAdd=scene.add;
   scene.add=function(){sceneAdd.apply(this,arguments);for(let i=0;i<arguments.length;i++){const o=arguments[i];if(o&&o.isObject3D)o.matrixWorldNeedsUpdate=true;}return this;};   // tout objet ajouté est calculé au moins une fois
 }
-const cam=new THREE.PerspectiveCamera(55,1,.05,400);
+const cam=new THREE.PerspectiveCamera(55,1,.05,1400);
 // Ciel type LEGO Worlds : zénith bleu franc, horizon clair qui rejoint la brume, disque de soleil net + halo chaud.
 // Les couleurs viennent de LOOK (skyHorizon / skyZenith) ; la brume du terrain lointain (fogDay) doit rester proche de l'horizon.
 const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:false,
@@ -103,18 +102,18 @@ try{ // reflets doux du ciel sur le plastique
 }catch(e){}
 const hemi=new THREE.HemisphereLight(0xcfe6ff,0x9bb26a,LOOK.hemi+.1);scene.add(hemi);
 const sun=new THREE.DirectionalLight(0xffeccc,LOOK.sun); sun.position.set(24,38,16); sun.castShadow=true;
-sun.shadow.mapSize.set(3072,3072); sun.shadow.bias=-.0004; sun.shadow.normalBias=.03; sun.shadow.radius=3;
+sun.shadow.mapSize.set(3072,3072); sun.shadow.bias=-.00025; sun.shadow.normalBias=.025; sun.shadow.radius=4;
 Object.assign(sun.shadow.camera,{left:-28,right:28,top:28,bottom:-28,near:1,far:120});
 scene.add(sun,sun.target);
 const fill=new THREE.DirectionalLight(0x9cc8ff,LOOK.fill);fill.position.set(-20,14,-18);scene.add(fill); // lumière de contre-jour froide
 // Océan en tuiles LEGO instanciées (les nuages sont dans le shader du ciel, ci-dessus)
 
-const studGeo=new THREE.CylinderGeometry(SR,SR,SH,20);
-// Tenon de terrain : 12 segments, sans disque du dessous (invisible) → ~2,2× moins de triangles que le tenon des briques
-let terrainStudGeo=(()=>{const g=new THREE.CylinderGeometry(SR,SR,SH,12);g.setIndex(Array.from(g.index.array).slice(0,g.groups[2].start));g.clearGroups();return g;})();
-// Brique réelle : parois de 1,2 mm, plafond de 1 mm, dessous creux avec tubes (⌀ 6,51 mm) et tenons de 4,8 mm.
-// Les tenons de la brique du dessous entrent dans le creux : aucune pièce ne traverse l'autre.
+// Toutes les pièces du monde sont de vraies pièces LDraw (assets/tiles/*.dat), chargées par world-parts.js
+// qui remplit geoCache avant la génération du monde. Aucune forme n'est fabriquée ici.
+// Clés : «LxPxH» (plates / briques), «TILE:LxP» (tuiles), «SLOPE:fichier» (pentes).
 const geoCache={};
+// Tenon du terrain et de l'eau : extrait de la vraie plate 3024 par world-parts.js.
+let terrainStudGeo=null;
 function mergeGeos(list){
   const PA=[],NA=[];
   list.forEach(g=>{const n=g.index?g.toNonIndexed():g;PA.push(n.attributes.position.array);NA.push(n.attributes.normal.array);});
@@ -122,37 +121,25 @@ function mergeGeos(list){
   const g=new THREE.BufferGeometry();
   g.setAttribute('position',new THREE.BufferAttribute(cat(PA),3));g.setAttribute('normal',new THREE.BufferAttribute(cat(NA),3));return g;
 }
-function brickGeo(w,d,h,lite){
-  const key=w+'x'+d+'x'+h+(lite?'L':'');if(geoCache[key])return geoCache[key];
-  if(lite){   // décor lointain : pas de dessous creux ni de tubes (invisibles) → 4 à 6× moins de triangles
-    const parts=[new THREE.BoxGeometry(w,h,d).translate(0,h/2,0)];
-    for(let i=0;i<w;i++)for(let j=0;j<d;j++)parts.push(terrainStudGeo.clone().translate(-w/2+i+.5,h+SH/2,-d/2+j+.5));
-    return geoCache[key]=mergeGeos(parts);
-  }
-  const W=1.2*MM,T=1*MM,r=.05,iw=w/2-W,id=d/2-W,list=[];
-  const x=w/2,y=d/2,out=new THREE.Shape();  // contour extérieur à coins arrondis
-  out.moveTo(-x+r,-y);out.lineTo(x-r,-y);out.quadraticCurveTo(x,-y,x,-y+r);out.lineTo(x,y-r);out.quadraticCurveTo(x,y,x-r,y);
-  out.lineTo(-x+r,y);out.quadraticCurveTo(-x,y,-x,y-r);out.lineTo(-x,-y+r);out.quadraticCurveTo(-x,-y,-x+r,-y);
-  const hole=new THREE.Path();hole.moveTo(-iw,-id);hole.lineTo(-iw,id);hole.lineTo(iw,id);hole.lineTo(iw,-id);hole.closePath();out.holes.push(hole);
-  const up=(g,dy)=>{g.rotateX(-Math.PI/2);g.translate(0,dy,0);return g;};
-  list.push(up(new THREE.ExtrudeGeometry(out,{depth:h,bevelEnabled:false,curveSegments:3}),0));            // parois
-  const top=new THREE.Shape();top.moveTo(-iw-.005,-id-.005);top.lineTo(iw+.005,-id-.005);top.lineTo(iw+.005,id+.005);top.lineTo(-iw-.005,id+.005);top.closePath();
-  list.push(up(new THREE.ExtrudeGeometry(top,{depth:T,bevelEnabled:false}),h-T));                            // plafond
-  if(w>=2&&d>=2)for(let i=1;i<w;i++)for(let j=1;j<d;j++)                                                    // tubes
-    list.push(new THREE.CylinderGeometry(.407,.407,h-T,16).translate(-w/2+i,(h-T)/2,-d/2+j));
-  for(let i=0;i<w;i++)for(let j=0;j<d;j++)list.push(studGeo.clone().translate(-w/2+i+.5,h+SH/2,-d/2+j+.5)); // tenons
-  return geoCache[key]=mergeGeos(list);
+const hasBrickGeo=(w,d,h)=>!!geoCache[w+'x'+d+'x'+h];
+const missingGeoWarned=new Set();
+function brickGeo(w,d,h){   // géométrie LDraw de la pièce w×d×h, ou null si elle n'est pas chargée
+  const key=w+'x'+d+'x'+h,g=geoCache[key];
+  if(g)return g;
+  if(!missingGeoWarned.has(key)){missingGeoWarned.add(key);console.warn('[Monde] aucune pièce LDraw chargée pour '+key+' (voir world-parts.js / assets/tiles/).');}
+  return null;
 }
 const liteMats={};
 function brickMesh(w,d,h,color,ghost,lite){
-  const g=new THREE.Group();
-  if(lite){
-    const m=liteMats[color]||(liteMats[color]=Object.assign(new THREE.MeshStandardMaterial({color:lin(color),roughness:.55,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));
-    const b=new THREE.Mesh(brickGeo(w,d,h,true),m);b.castShadow=b.receiveShadow=true;b.matrixAutoUpdate=false;g.add(b);
+  const g=new THREE.Group(),geo=brickGeo(w,d,h);
+  if(!geo)return g;   // pièce LDraw absente : groupe vide (la collision reste valable)
+  if(lite){   // décor du monde : matériau partagé, plus léger
+    const m=liteMats[color]||(liteMats[color]=Object.assign(new THREE.MeshStandardMaterial({color:lin(color),roughness:.48,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));
+    const b=new THREE.Mesh(geo,m);b.castShadow=b.receiveShadow=true;b.matrixAutoUpdate=false;g.add(b);
     return g;
   }
-  const m=new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.5,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap,transparent:!!ghost,opacity:ghost?.55:1});
-  const b=new THREE.Mesh(brickGeo(w,d,h),m);b.castShadow=b.receiveShadow=true;g.add(b);
+  const m=new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.43,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap,transparent:!!ghost,opacity:ghost?.55:1});
+  const b=new THREE.Mesh(geo,m);b.castShadow=b.receiveShadow=true;g.add(b);
   return g;
 }
 const bricks=[];
@@ -182,19 +169,32 @@ function chunkKeyForWorld(x,z){return Math.floor((x+HALF)/CHUNK_SIZE)+','+Math.f
 function addBrick(w,d,h,cx,y,cz,color,persisted=null){
   const g=brickMesh(w,d,h,color,false,liteBricks||!!activeChunkBuild); g.position.set(cx,y,cz); scene.add(g);
   if(FREEZE_MATRICES){g.updateMatrix();g.children.forEach(c=>{c.updateMatrix();c.matrixAutoUpdate=false;});g.updateMatrixWorld(true);g.matrixAutoUpdate=false;}   // brique statique
-  const b={g,x:cx,y,z:cz,w,d,h,persisted}; g.userData.brick=b; b.idx=bricks.push(b)-1; gridAdd(b);
+  const b={g,x:cx,y,z:cz,w,d,h,color,persisted}; g.userData.brick=b; b.idx=bricks.push(b)-1; gridAdd(b);
   if(activeChunkBuild){b.chunkOwner=activeChunkBuild;activeChunkBuild.bricks.push(b);}
   if(persisted)persisted.object=b;
   return b;
 }
 // ================= Monde procédural (graine aléatoire à chaque partie, touche N = nouveau monde) =================
 const GN=HALF*2,Lv=new Int8Array(GN*GN),Ty=new Uint8Array(GN*GN),occ=new Uint8Array(GN*GN);
-let seed=0,rs=0,terrainMeshes=[];
-// Streaming : 5 niveaux de détail concentriques (distances en chunks, mesurées depuis la position réelle du joueur)
-const CHUNK_SIZE=32,CS=CHUNK_SIZE,RENDER_RADIUS=8.5,LOD_HYST=.35;
-const LOD_TIERS=[{name:'detail',max:1.5,step:1},{name:'mid',max:3.0,step:2},{name:'far',max:4.5,step:4},{name:'distant',max:RENDER_RADIUS,step:8}];
+let seed=0,rs=0;
+// Streaming : 6 niveaux de détail concentriques (distances en chunks, mesurées depuis la position réelle du joueur)
+const CHUNK_SIZE=32,CS=CHUNK_SIZE,RENDER_RADIUS=22,LOD_HYST=.45;
+// 6 niveaux : une large zone en vraies colonnes LEGO, puis des maillages de plus en plus légers.
+// Tous les chunks (zone de départ comprise) suivent ces niveaux, centrés sur le joueur : plus rien n'est détaillé de loin.
+// Les niveaux lointains utilisent au maximum une grille 2×2 par chunk (step 32) :
+// le coût géométrique reste presque constant même quand l'horizon s'agrandit.
+const LOD_TIERS=[
+  {name:'detail',max:2.25,step:1},
+  {name:'mid',max:4.5,step:2},
+  {name:'far',max:7,step:4},
+  {name:'distant',max:10,step:8},
+  {name:'horizon',max:14,step:16},
+  {name:'ultra',max:RENDER_RADIUS,step:32}
+];
 const DETAIL_RADIUS=LOD_TIERS[0].max;
 const extensionChunks=new Map();
+let worldReady=false;   // vrai une fois generateWorld() terminé (pièces LDraw chargées) : avant, aucun chunk ne doit être créé
+
 let chunkQueue=[],decorQueue=[],disposeQueue=[],waterQueue=[];
 const extCenter={x:NaN,z:NaN,fx:0,fz:0},waterCenter={x:NaN,z:NaN,fx:0,fz:0};
 const rnd=()=>{rs=rs+0x6D2B79F5|0;let t=Math.imul(rs^rs>>>15,1|rs);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};
@@ -202,12 +202,53 @@ const hsh=(x,z,s)=>{let h=Math.imul(x|0,374761393)+Math.imul(z|0,668265263)+Math
 const vn=(x,z,s)=>{const xi=Math.floor(x),zi=Math.floor(z),xf=x-xi,zf=z-zi,u=xf*xf*(3-2*xf),v=zf*zf*(3-2*zf),
   a=hsh(xi,zi,s),b=hsh(xi+1,zi,s),c=hsh(xi,zi+1,s),d=hsh(xi+1,zi+1,s);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v;};
 const fbm=(x,z,s)=>{let a=.5,f=1,t=0,n=0;for(let o=0;o<4;o++){t+=vn(x*f,z*f,s+o*17)*a;n+=a;a*=.5;f*=2;}return t/n;};
+const fbm2=(x,z,s)=>{const a=vn(x,z,s),b=vn(x*2,z*2,s+17);return (a+b*.5)/1.5;};
+// Champs climatiques à grande échelle : chaque chunk évalue les mêmes fonctions déterministes,
+// donc les frontières restent parfaitement continues et aucune donnée de monde n'est stockée globalement.
+const climateCache=new Map();
+const climateAt=(wx,wz)=>{
+  const ix=Math.round(wx+HALF-.5),iz=Math.round(wz+HALF-.5),key=(ix+32768)*65536+(iz+32768);
+  let c=climateCache.get(key);if(c)return c;
+  c={moisture:fbm2(wx*.0038,wz*.0038,seed+701),warmth:fbm2(wx*.0027+83,wz*.0027-41,seed+719),
+    dryRegion:fbm2(wx*.0025-37,wz*.0025+91,seed+733),mountainRegion:fbm2(wx*.0036+121,wz*.0036-67,seed+751)};
+  climateCache.set(key,c);
+  if(climateCache.size>64000){let n=16000;for(const k of climateCache.keys()){climateCache.delete(k);if(--n<=0)break;}}
+  return c;
+};
+const smooth01=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
 const rawExtensionLevel=(ix,iz)=>{
   const wx=ix-HALF+.5,wz=iz-HALF+.5;
-  const broad=fbm(wx*.022,wz*.022,seed),detail=fbm(wx*.07,wz*.07,seed+31);
-  const level=Math.max(0,Math.min(14,Math.round(4+(broad-.5)*12+(detail-.5)*2)));
-  const edge=Math.max(0,-ix,ix-(GN-1),-iz,iz-(GN-1)),fade=Math.min(1,edge/24);
-  return Math.round(level*fade);
+  const climate=climateAt(wx,wz);
+  const rolling=fbm2(wx*.010,wz*.010,seed+11);
+  const detail=fbm2(wx*.034,wz*.034,seed+31);
+  const mountain=smooth01(.50,.70,climate.mountainRegion);
+  // Bruit ridgé : longues chaînes et sommets irréguliers plutôt que des bosses rondes isolées.
+  const ridge=1-Math.abs(fbm2(wx*.008,wz*.008,seed+769)*2-1);
+  const desert=smooth01(.54,.72,climate.dryRegion)*smooth01(.34,.58,1-climate.moisture)*smooth01(.35,.58,climate.warmth);
+  const dunes=fbm2(wx*.021+detail*.018,wz*.021-detail*.018,seed+787);
+  const greenRelief=3+rolling*7+detail*3.0;
+  const desertRelief=2+dunes*6.0+rolling*2.5;
+  const alpineRelief=7+rolling*8+detail*4+mountain*(18+ridge*68);
+  let height=greenRelief*(1-desert)+desertRelief*desert;
+  height=height*(1-mountain)+alpineRelief*mountain;
+  // Quelques vallées basses et plateaux donnent des transitions naturelles entre les régions.
+  const valley=smooth01(.70,.88,fbm2(wx*.005,wz*.005,seed+797));
+  height-=valley*(1-mountain)*3.5;
+  // Réseau hydrographique déterministe : grands bassins océaniques + vallées fluviales sinueuses.
+  // Le champ est calculé en coordonnées mondiales : aucune frontière spéciale autour du spawn.
+  const continent=fbm2(wx*.0032+37,wz*.0032-53,seed+809);
+  const land=smooth01(.315,.465,continent);
+  const warpX=(fbm2(wx*.0038+19,wz*.0038-11,seed+821)-.5)*92;
+  const warpZ=(fbm2(wx*.0038-31,wz*.0038+23,seed+823)-.5)*92;
+  const rx=wx+warpX,rz=wz+warpZ;
+  const riverA=Math.abs(rx-Math.sin(rz*.0105+seed*.0017)*38);
+  const riverB=Math.abs(rz-Math.sin(rx*.0085+seed*.0023)*31);
+  const riverC=Math.abs((rx+rz*.42)-Math.sin((rz-rx*.28)*.009+seed*.0011)*47);
+  const riverDistance=Math.min(riverA,riverB,riverC);
+  const riverCut=1-smooth01(1.35,5.2,riverDistance);
+  height*=land;
+  height*=1-riverCut*.997;
+  return Math.max(0,Math.min(104,Math.round(height)));
 };
 const NEIGHBORS=[[-1,0],[1,0],[0,-1],[0,1]];
 const cellLSlow=(ix,iz)=>{
@@ -215,7 +256,7 @@ const cellLSlow=(ix,iz)=>{
   let level=rawExtensionLevel(ix,iz);
   for(const [dx,dz] of NEIGHBORS){
     const x=ix+dx,z=iz+dz,neighbor=x>=0&&z>=0&&x<GN&&z<GN?Lv[z*GN+x]:rawExtensionLevel(x,z);
-    level=Math.min(level,neighbor+1);
+    level=Math.min(level,neighbor+3);
   }
   return level;
 };
@@ -230,7 +271,7 @@ function computeExtLevels(cx,cz){
   }
   for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
     const i=(z+1)*W+x+1;
-    out[z*CS+x]=Math.min(G[i],G[i-1]+1,G[i+1]+1,G[i-W]+1,G[i+W]+1);
+    out[z*CS+x]=Math.min(G[i],G[i-1]+3,G[i+1]+3,G[i-W]+3,G[i+W]+3);
   }
   return out;
 }
@@ -247,33 +288,31 @@ function extLevels(cx,cz){
 function resetLevelCache(on){levelCache.clear();lastLvKey=-1;lastLv=null;cacheOn=on;}
 const cellL=(ix,iz)=>{
   if(ix>=0&&iz>=0&&ix<GN&&iz<GN)return Lv[iz*GN+ix];
-  if(!cacheOn)return cellLSlow(ix,iz);   // pendant la génération de l'île, Lv change : pas de cache
-  return extLevels(ix>>5,iz>>5)[((iz&31)<<5)|(ix&31)];   // niveau en plaques, sans limite hors de l'île de départ
+  if(!cacheOn)return cellLSlow(ix,iz);   // pendant l'initialisation du relief, Lv change : pas de cache
+  return extLevels(ix>>5,iz>>5)[((iz&31)<<5)|(ix&31)];   // même relief procédural, sans limite autour de la zone initiale
 };
 const moist=(wx,wz)=>fbm(wx*.03+50,wz*.03+50,seed+99);
 
-function genTerrain(){   // île : bruit fractal + masque radial, puis lissage (pente max 1 plaque = toujours franchissable)
-  const R0=HALF*.92;
-  for(let z=0;z<GN;z++)for(let x=0;x<GN;x++){
-    const wx=x-HALF+.5,wz=z-HALF+.5,m=Math.max(0,1-Math.pow(Math.hypot(wx,wz)/R0,2.6));
-    const e=(fbm(wx*.04,wz*.04,seed)-.5)*1.25+m*.62;
-    Lv[z*GN+x]=Math.max(0,Math.min(14,Math.round((e-.1)*10)));
+function genTerrain(){   // même relief procédural partout : le spawn n'a ni île, ni plateau, ni biome réservé
+  for(let z=0;z<GN;z++)for(let x=0;x<GN;x++)Lv[z*GN+x]=rawExtensionLevel(x,z);
+  // Adoucit uniquement les ruptures trop abruptes, sans créer de bordure autour de la zone de départ.
+  for(let it=0;it<3;it++){
+    const next=Lv.slice();let changed=false;
+    for(let z=0;z<GN;z++)for(let x=0;x<GN;x++){
+      const i=z*GN+x;let value=Lv[i];
+      if(x>0)value=Math.min(value,Lv[i-1]+3);else value=Math.min(value,rawExtensionLevel(-1,z)+3);
+      if(x+1<GN)value=Math.min(value,Lv[i+1]+3);else value=Math.min(value,rawExtensionLevel(GN,z)+3);
+      if(z>0)value=Math.min(value,Lv[i-GN]+3);else value=Math.min(value,rawExtensionLevel(x,-1)+3);
+      if(z+1<GN)value=Math.min(value,Lv[i+GN]+3);else value=Math.min(value,rawExtensionLevel(x,GN)+3);
+      if(value!==next[i]){next[i]=value;changed=true;}
+    }
+    Lv.set(next);if(!changed)break;
   }
-  for(let it=0;it<24;it++){let ch=false;
-    for(let z=0;z<GN;z++)for(let x=0;x<GN;x++){const i=z*GN+x;let mn=Lv[i];
-      for(const v of [cellL(x-1,z),cellL(x+1,z),cellL(x,z-1),cellL(x,z+1)])mn=Math.min(mn,v<0?0:v);
-      if(Lv[i]>mn+1){Lv[i]=mn+1;ch=true;}}
-    if(!ch)break;}
 }
-function classify(){   // biomes : 0 herbe · 1 sable · 2 roche · 3 neige
-  for(let z=0;z<GN;z++)for(let x=0;x<GN;x++){const i=z*GN+x,L=Lv[i];if(L<1){Ty[i]=0;continue;}
-    const mo=moist(x-HALF+.5,z-HALF+.5);Ty[i]=L>=10?3:L>=7?2:(L<=1||(mo<.32&&L<=4))?1:0;}
+function classify(){   // biomes de la zone initiale : exactement les mêmes règles que partout ailleurs (terrainType)
+  for(let z=0;z<GN;z++)for(let x=0;x<GN;x++){const i=z*GN+x,L=Lv[i];Ty[i]=L<1?0:terrainType(x,z,L);}
 }
-function cellHex(x,z,t){
-  if(t===3)return G.snow;if(t===2)return hsh(x,z,seed)>.5?G.rockDark:G.rockLight;if(t===1)return G.sand;
-  return fbm((x-HALF)*.15,(z-HALF)*.15,seed+5)>.55?G.grassDark:G.grass;
-}
-const studMeshes=new Set(),waterBlocks=new Set(),STUD_DIST=40;
+const studMeshes=new Set(),waterBlocks=new Set(),STUD_DIST=64;
 function updateStudVisibility(){   // appelée toutes les quelques images : un chunk garde ses tenons seulement s'il est proche
   const lim=(STUD_DIST+18)*(STUD_DIST+18);
   studMeshes.forEach(m=>{const c=m.geometry.boundingSphere.center,dx=c.x-pl.x,dz=c.z-pl.z;m.visible=dx*dx+dz*dz<lim;});
@@ -281,69 +320,153 @@ function updateStudVisibility(){   // appelée toutes les quelques images : un c
   const lim2=(STUD_DIST+18+24)*(STUD_DIST+18+24);
   waterBlocks.forEach(m=>{const c=m.geometry.boundingSphere.center,dx=c.x-pl.x,dz=c.z-pl.z;m.visible=dx*dx+dz*dz<lim2;});
 }
-const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.5,envMapIntensity:LOOK.envMap});
+const terrainMat=new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.62,clearcoat:.08,clearcoatRoughness:.38,envMapIntensity:LOOK.envMap*.8});
 const LIN_CACHE={};
 function linRGB(hex){let c=LIN_CACHE[hex];if(!c){const o=lin(hex);c=LIN_CACHE[hex]=[o.r,o.g,o.b];}return c;}
-function columnPair(count,cx,cz,mat,blockSrc,studSrc,cy,rad){   // bloc + tenon instanciés, avec sphère englobante propre au chunk
-  const bs=new THREE.Sphere(new THREE.Vector3(cx*CS-HALF+CS/2,cy,cz*CS-HALF+CS/2),rad);
-  const bg=blockSrc.clone(),sg=studSrc.clone();bg.boundingSphere=bs.clone();sg.boundingSphere=bs.clone();
-  const blocks=new THREE.InstancedMesh(bg,mat,count),studs=new THREE.InstancedMesh(sg,mat,count);
-  [blocks,studs].forEach(m=>{m.matrixAutoUpdate=false;m.instanceMatrix.setUsage(THREE.StaticDrawUsage);});studMeshes.add(studs);
-  return{blocks,studs};
+// Surface LEGO : le dessus de chaque niveau est toujours coiffé de vraies plates LDraw,
+// même en montagne ; le volume sous-jacent reste un remplissage instancié léger. Les empreintes
+// sont pavées du plus grand au plus petit (jusqu'à 6x8 et 3x3) pour limiter les joints visibles.
+// Formats de plates triés par surface décroissante : le pavage greedy couvre d'abord
+// les grands plateaux avec peu de pièces, puis utilise les petits formats pour les contours.
+const SURFACE_SHAPES_PLATE=[
+  [8,6,P],[6,8,P],[6,6,P],[8,4,P],[4,8,P],[6,4,P],[4,6,P],[4,4,P],
+  [10,2,P],[2,10,P],[8,2,P],[2,8,P],[6,2,P],[2,6,P],[3,3,P],
+  [4,2,P],[2,4,P],[3,2,P],[2,3,P],[2,2,P],[8,1,P],[1,8,P],[6,1,P],[1,6,P],
+  [4,1,P],[1,4,P],[3,1,P],[1,3,P],[2,1,P],[1,2,P],[1,1,P]
+];
+const SURFACE_SHAPES_TILE=[
+  // Une tuile LDraw fait 8 LDU de haut, comme le corps d'une plate (P).
+  // Elle n'a simplement pas de tenons : ne pas diviser son épaisseur par deux.
+  [8,1,P],[1,8,P],[6,1,P],[1,6,P],[4,1,P],[1,4,P],
+  [2,2,P],[2,1,P],[1,2,P],[1,1,P]
+];
+// Seules les empreintes dont la vraie pièce LDraw est chargée sont utilisées par le pavage.
+let surfaceShapes=null;
+function getSurfaceShapes(){
+  if(surfaceShapes)return surfaceShapes;
+  const plates=SURFACE_SHAPES_PLATE.filter(s=>hasBrickGeo(s[0],s[1],s[2]));
+  const tiles=SURFACE_SHAPES_TILE.filter(s=>geoCache['TILE:'+s[0]+'x'+s[1]]);
+  if(!plates.some(s=>s[0]===1&&s[1]===1))return null;   // la plate 1x1 (3024) est indispensable : pas de cache, on réessaie plus tard
+  return surfaceShapes={plates,tiles};
 }
-function writeColumn(ma,sa,col,k,wx,wz,top,rgb){
-  const o=k*16;ma[o]=1;ma[o+5]=top;ma[o+10]=1;ma[o+12]=wx;ma[o+14]=wz;ma[o+15]=1;
-  sa[o]=1;sa[o+5]=1;sa[o+10]=1;sa[o+12]=wx;sa[o+13]=top+SH/2;sa[o+14]=wz;sa[o+15]=1;
-  col[k*3]=rgb[0];col[k*3+1]=rgb[1];col[k*3+2]=rgb[2];
-}
-function attachColors(blocks,studs,col){
-  blocks.instanceColor=new THREE.InstancedBufferAttribute(col,3);studs.instanceColor=new THREE.InstancedBufferAttribute(col,3);
+function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt){
+  const avail=getSurfaceShapes();
+  if(!avail){if(!getSurfaceShapes.warned){getSurfaceShapes.warned=true;console.warn('[Monde] plate 3024 absente : terrain non construit.');}return;}
+  const used=new Uint8Array(CS*CS),groups=new Map();
+  const lvAt=(i,j)=>(i>=0&&j>=0&&i<CS&&j<CS)?lv[j*CS+i]:cellL(sx+i,sz+j);
+  const hasBrick=hasBrickGeo(1,1,H);
+  const addTo=(key,x,y,z,rgb)=>{let l=groups.get(key);if(!l)groups.set(key,l=[]);l.push({x,y,z,rgb});};
+  const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),quat=new THREE.Quaternion(),scale=new THREE.Vector3(1,1,1);
+  for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
+    const idx=z*CS+x,L=lv[idx];if(L<1||used[idx])continue;
+    const ix=sx+x,iz=sz+z,type=typeAt(ix,iz,L);
+    // Répartition stable par coordonnées : environ un tiers de zones lisses.
+    const mix=((ix*374761393+iz*668265263+L*1442695041)>>>0)%100;
+    const useTile=mix<34&&avail.tiles.length>0;
+    const shapes=useTile?avail.tiles:avail.plates;
+    let chosen=null;
+    for(const shape of shapes){
+      const [w,d,h]=shape;if(x+w>CS||z+d>CS)continue;
+      let ok=true;
+      for(let dz=0;dz<d&&ok;dz++)for(let dx=0;dx<w;dx++){
+        const j=(z+dz)*CS+x+dx;
+        if(used[j]||lv[j]!==L||typeAt(sx+x+dx,sz+z+dz,L)!==type){ok=false;break;}
+      }
+      if(ok){chosen=shape;break;}
+    }
+    let isTile=useTile;
+    if(!chosen){chosen=[1,1,P];isTile=false;}   // plate 1x1 (3024)
+    const [w,d,h]=chosen;
+    for(let dz=0;dz<d;dz++)for(let dx=0;dx<w;dx++)used[(z+dz)*CS+x+dx]=1;
+    const hex=colorAt(ix+Math.floor(w/2),iz+Math.floor(d/2),L),rgb=linRGB(hex);
+    // Flancs : sous une pièce, seules les cases dont un voisin est plus bas montrent un vide. On les comble avec de vraies pièces LDraw
+    // (briques 1x1 de 3 plaques, puis plaques 1x1) depuis le dessus du voisin le plus bas jusqu'au dessous de la pièce.
+    // Le relief est lissé à 3 niveaux d'écart au plus : en pratique 1 ou 2 plaques par case, uniquement sur les bords de plateau.
+    const baseY=L*P-h;
+    for(let dz=0;dz<d;dz++)for(let dx=0;dx<w;dx++){
+      if(dx>0&&dx<w-1&&dz>0&&dz<d-1)continue;
+      const i=x+dx,j=z+dz;let nl=L;
+      if(dx===0)nl=Math.min(nl,lvAt(i-1,j));
+      if(dx===w-1)nl=Math.min(nl,lvAt(i+1,j));
+      if(dz===0)nl=Math.min(nl,lvAt(i,j-1));
+      if(dz===d-1)nl=Math.min(nl,lvAt(i,j+1));
+      nl=Math.max(0,nl);
+      let rem=Math.round((baseY-nl*P)/P),y=nl*P;
+      if(rem<=0)continue;
+      const fx=sx+i-HALF+.5,fz=sz+j-HALF+.5;
+      while(hasBrick&&rem>=3){addTo('1x1x'+H,fx,y,fz,rgb);y+=H;rem-=3;}
+      while(rem>0){addTo('1x1x'+P,fx,y,fz,rgb);y+=P;rem--;}
+    }
+    addTo(isTile?'TILE:'+w+'x'+d:w+'x'+d+'x'+h,sx+x-HALF+w/2,L*P-h,sz+z-HALF+d/2,rgb);
+  }
+  groups.forEach((items,key)=>{
+    const source=geoCache[key];if(!source)return;   // ne peut pas arriver : les empreintes sont filtrées (getSurfaceShapes)
+    const geo=source.clone();geo.computeBoundingSphere();
+    const mesh=new THREE.InstancedMesh(geo,terrainMat,items.length);mesh.matrixAutoUpdate=false;
+    const cols=new Float32Array(items.length*3);
+    items.forEach((v,k)=>{position.set(v.x,v.y,v.z);matrix.compose(position,quat,scale);mesh.setMatrixAt(k,matrix);cols.set(v.rgb,k*3);});
+    mesh.instanceColor=new THREE.InstancedBufferAttribute(cols,3);mesh.instanceMatrix.needsUpdate=true;
+    mesh.castShadow=true;mesh.receiveShadow=true;mesh.frustumCulled=false;scene.add(mesh);meshes.push(mesh);
+  });
 }
 function disposeMesh(m){studMeshes.delete(m);waterBlocks.delete(m);scene.remove(m);m.geometry.dispose();if(m.dispose)m.dispose();}   // m.dispose() libère aussi les buffers d'instances (fuite GPU avant)
-function buildTerrain(){   // une brique-cellule par tenon (instanciée) + son tenon, par chunk de 32×32
-  terrainMeshes.forEach(disposeMesh);terrainMeshes=[];
-  const nc=GN/CS;
-  for(let cj=0;cj<nc;cj++)for(let ci=0;ci<nc;ci++){
-    const sx=ci*CS,sz=cj*CS;let n=0;
-    for(let z=0;z<CS;z++)for(let x=0;x<CS;x++)if(Lv[(sz+z)*GN+sx+x]>=1)n++;
-    if(!n)continue;
-    const {blocks,studs}=columnPair(n,ci,cj,terrainMat,extBlockGeo,terrainStudGeo,3,26);
-    const ma=blocks.instanceMatrix.array,sa=studs.instanceMatrix.array,col=new Float32Array(n*3);let k=0;
-    for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
-      const ix=sx+x,iz=sz+z,i=iz*GN+ix,L=Lv[i];if(L<1)continue;
-      writeColumn(ma,sa,col,k++,ix-HALF+.5,iz-HALF+.5,L*P,linRGB(cellHex(ix,iz,Ty[i])));
-    }
-    attachColors(blocks,studs,col);
-    blocks.castShadow=true;studs.castShadow=false;blocks.receiveShadow=studs.receiveShadow=true;   // les tenons ne projettent pas d'ombre : −85 % de triangles dans la passe d'ombre
-    scene.add(blocks,studs);terrainMeshes.push(blocks,studs);
-  }
-}
-const extBlockGeo=new THREE.BoxGeometry(.998,1,.998);
-extBlockGeo.translate(0,.5,0);
-extBlockGeo.setIndex(Array.from(extBlockGeo.index.array).filter((_,i)=>i<18||i>=24));extBlockGeo.clearGroups();   // face du dessous supprimée
-const extTerrainMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.5,envMapIntensity:LOOK.envMap});
-const farTerrainMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:1});
+const extTerrainMat=new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.62,clearcoat:.08,clearcoatRoughness:.38,envMapIntensity:LOOK.envMap*.8});
+// Terrain lointain : MÊME matériau que le terrain détaillé (rugosité, vernis, reflets), pour qu'aucune frontière ne se voie.
+// Un motif de tenons procédural (même grille que les vraies plates) est fondu avec la distance : on retrouve la texture
+// « LEGO » de la zone chargée au milieu de distance, puis une couleur moyenne unie quand les tenons deviennent sous-pixel.
+const FAR_STUD_AMP=.16;
+const farTerrainMat=new THREE.MeshPhysicalMaterial({vertexColors:true,roughness:.62,clearcoat:.08,clearcoatRoughness:.38,envMapIntensity:LOOK.envMap*.8});
+farTerrainMat.extensions={derivatives:true};
+farTerrainMat.onBeforeCompile=sh=>{
+  sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 vFarW;')
+    .replace('#include <begin_vertex>','#include <begin_vertex>\nvFarW=(modelMatrix*vec4(transformed,1.)).xyz;');
+  sh.fragmentShader=sh.fragmentShader.replace('#include <common>','#include <common>\nvarying vec3 vFarW;')
+    .replace('#include <color_fragment>',`#include <color_fragment>
+  {
+    vec2 sf=fract(vFarW.xz)-.5;                                   // les tenons sont centrés sur les demi-entiers
+    float gap=smoothstep(.30,.50,length(sf));                     // 0 sur le tenon, 1 entre les tenons
+    float fw=fwidth(vFarW.x)+fwidth(vFarW.z);
+    float fade=1.-smoothstep(.35,1.1,fw);                         // motif fondu quand un tenon fait moins de ~1 pixel
+    diffuseColor.rgb*=1.+${FAR_STUD_AMP.toFixed(3)}*fade*(.5-gap);
+  }`);
+};
 const waterTileMat=new THREE.MeshPhysicalMaterial({color:lin(G.water),roughness:.48,clearcoat:.18,clearcoatRoughness:.3,envMapIntensity:.25});
 const waterChunks=new Map(),WATER_RADIUS=5;   // tuiles détaillées dans la zone visible ; le plan couvre l'horizon
-const waterPlane=new THREE.Mesh(new THREE.PlaneGeometry(1200,1200),waterTileMat);
+const waterPlane=new THREE.Mesh(new THREE.PlaneGeometry(2200,2200),waterTileMat);
 waterPlane.rotation.x=-Math.PI/2;waterPlane.position.y=P/2-.012;waterPlane.frustumCulled=false;scene.add(waterPlane);
 function updateWaterPlane(){waterPlane.position.x=Math.round(pl.x/8)*8;waterPlane.position.z=Math.round(pl.z/8)*8;}
 function terrainType(ix,iz,L){
   if(L<1)return 0;
-  const mo=moist(ix-HALF+.5,iz-HALF+.5);
-  return L>=10?3:L>=7?2:(L<=1||(mo<.32&&L<=4))?1:0;
+  const wx=ix-HALF+.5,wz=iz-HALF+.5,c=climateAt(wx,wz);
+  const desert=c.dryRegion>.54&&c.moisture<.53&&c.warmth>.40;
+  const alpine=c.mountainRegion>.64;
+  // Les grands déserts restent sableux sur plusieurs niveaux ; la roche et la neige suivent les massifs.
+  if(L>=76)return 3;
+  if(alpine&&L>=17)return 2;
+  if(L>=58)return 3;
+  if(desert&&L<48)return 1;
+  if(L>=15)return 2;
+  return 0;
 }
 function terrainHex(ix,iz,L){
-  const t=terrainType(ix,iz,L);
+  const t=terrainType(ix,iz,L),wx=ix-HALF+.5,wz=iz-HALF+.5;
   if(t===3)return G.snow;
-  if(t===2)return hsh(ix,iz,seed)>.5?G.rockDark:G.rockLight;
-  if(t===1)return G.sand;
-  return fbm((ix-HALF)*.15,(iz-HALF)*.15,seed+5)>.55?G.grassDark:G.grass;
+  if(t===2)return fbm(wx*.09,wz*.09,seed+811)>.52?G.rockDark:G.rockLight;
+  if(t===1){const dune=fbm(wx*.045,wz*.045,seed+821);return dune>.68?G.sandDark:dune<.34?G.sandRed:G.sand;}
+  return fbm(wx*.055,wz*.055,seed+5)>.54?G.grassDark:G.grass;
+}
+// Rectangle w×d (w et d pairs) pavé de vraies briques LDraw à 2 tenons de large : 2x6 (3 rangées pour 6x6), 2x4, 2x2.
+// L'orientation alterne d'une couche à l'autre (alongX) : les briques se chevauchent comme en vrai.
+function brickRect(w,d,cx,cz,y,color,alongX){
+  const list=[];
+  if(alongX){for(let r=0;r<d/2;r++)list.push([w,2,H,cx,y,cz-d/2+1+r*2,color]);}
+  else{for(let c=0;c<w/2;c++)list.push([2,d,H,cx-w/2+1+c*2,y,cz,color]);}
+  return list;
 }
 function treeBricks(wx,baseY,wz,trunkHeight,leaf,trunk){
   const list=[];
-  for(let k=0;k<trunkHeight;k++)list.push([1,1,H,wx,baseY+k*H,wz,trunk]);
-  [6,4,2].forEach((size,i)=>list.push([size,size,H,wx+.5,baseY+(trunkHeight+i)*H,wz+.5,leaf]));
+  for(let k=0;k<trunkHeight;k++)list.push([1,1,H,wx,baseY+k*H,wz,trunk]);   // Brick 1 x 1 (3005)
+  [6,4,2].forEach((size,i)=>list.push(...brickRect(size,size,wx+.5,wz+.5,baseY+(trunkHeight+i)*H,leaf,i%2===0)));
   return list;
 }
 // ---------- Streaming des chunks ----------
@@ -361,23 +484,34 @@ function chunkLevels(cx,cz){
   return a;
 }
 function clearWaterChunk(chunk){chunk.meshes.forEach(disposeMesh);}
-function makeWaterChunk(cx,cz){
+function makeWaterChunk(cx,cz){   // dalles LDraw 1x1 (3070b) + vrais tenons (3024) ; à défaut, plates 3024 complètes
   const lv=chunkLevels(cx,cz);let count=0;
   for(let i=0;i<CS*CS;i++)if(lv[i]<1)count++;
   if(!count)return null;
-  const {blocks,studs}=columnPair(count,cx,cz,waterTileMat,extBlockGeo,terrainStudGeo,0,24);
-  const ma=blocks.instanceMatrix.array,sa=studs.instanceMatrix.array,sx=cx*CS,sz=cz*CS;let k=0;
+  const tile=geoCache['TILE:1x1'],plate=geoCache['1x1x'+P],withStuds=!!(tile&&terrainStudGeo),base=tile||plate;
+  if(!base)return null;   // pièces LDraw non chargées
+  const bs=new THREE.Sphere(new THREE.Vector3(cx*CS-HALF+CS/2,0,cz*CS-HALF+CS/2),24);
+  const make=(src)=>{
+    const g=src.clone();g.boundingSphere=bs.clone();
+    const m=new THREE.InstancedMesh(g,waterTileMat,count);
+    m.matrixAutoUpdate=false;m.instanceMatrix.setUsage(THREE.StaticDrawUsage);m.receiveShadow=true;return m;
+  };
+  const blocks=make(base),studs=withStuds?make(terrainStudGeo):null;
+  const ma=blocks.instanceMatrix.array,sa=studs&&studs.instanceMatrix.array,sx=cx*CS,sz=cz*CS;let k=0;
   for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
     if(lv[z*CS+x]>=1)continue;
     const wx=sx+x-HALF+.5,wz=sz+z-HALF+.5,o=k*16;
-    ma[o]=1;ma[o+5]=P;ma[o+10]=1;ma[o+12]=wx;ma[o+13]=-P/2;ma[o+14]=wz;ma[o+15]=1;
-    sa[o]=1;sa[o+5]=1;sa[o+10]=1;sa[o+12]=wx;sa[o+13]=P+SH/2;sa[o+14]=wz;sa[o+15]=1;k++;
+    ma[o]=1;ma[o+5]=1;ma[o+10]=1;ma[o+12]=wx;ma[o+13]=-P/2;ma[o+14]=wz;ma[o+15]=1;   // dessus de la dalle à P/2 (plan d'eau)
+    if(sa){sa[o]=1;sa[o+5]=1;sa[o+10]=1;sa[o+12]=wx;sa[o+13]=P/2+SH/2;sa[o+14]=wz;sa[o+15]=1;}
+    k++;
   }
-  blocks.receiveShadow=studs.receiveShadow=true;
-  scene.add(blocks,studs);waterBlocks.add(blocks);
-  return{meshes:[blocks,studs]};
+  blocks.instanceMatrix.needsUpdate=true;
+  const meshes=[blocks];scene.add(blocks);waterBlocks.add(blocks);
+  if(studs){studs.instanceMatrix.needsUpdate=true;scene.add(studs);studMeshes.add(studs);meshes.push(studs);}
+  return{meshes};
 }
 function syncWaterChunks(force){
+  if(!worldReady)return;
   updateWaterPlane();
   if(force){waterChunks.forEach(clearWaterChunk);waterChunks.clear();waterQueue=[];waterCenter.x=NaN;}
   if(!updateCenter(waterCenter,force,.5))return;
@@ -391,40 +525,47 @@ function syncWaterChunks(force){
   waterChunks.forEach((chunk,key)=>{if(!desired.has(key)){clearWaterChunk(chunk);waterChunks.delete(key);}});   // les chunks sans eau sont aussi mémorisés (avant : recalculés à chaque changement)
   waterQueue=jobs.sort((a,b)=>a.d-b.d);
 }
-function farHex(ix,iz,L,step){
-  if(L<1)return G.sand;
-  const t=terrainType(ix,iz,L);
-  if(step>=4&&t===2)return G.farRock;       // la roche tachetée devient un gris moyen (évite le scintillement au loin)
-  if(step>=8&&t===0)return G.farGrass;       // herbe : vert moyen
-  return terrainHex(ix,iz,L);
+const FAR_NORMAL_K=.4;   // les plates sont plates : la pente lointaine est atténuée pour rester proche de l'éclairage du terrain détaillé
+// Niveau d'une cellule pour le terrain lointain : au-delà de step 8, relief brut (sans lissage voisin ni cache de chunk),
+// bien moins coûteux quand des centaines de chunks lointains sont créés.
+function farLevel(ix,iz,step){
+  if(ix>=0&&iz>=0&&ix<GN&&iz<GN)return Lv[iz*GN+ix];
+  return step>=8?rawExtensionLevel(ix,iz):cellL(ix,iz);
 }
-function makeDetailedChunk(cx,cz,chunk){   // relief en colonnes instanciées (rapide) ; les arbres viennent ensuite (decorateChunk)
-  const sx=cx*CS,sz=cz*CS,lv=extLevels(cx,cz);let count=0;
-  for(let i=0;i<CS*CS;i++)if(lv[i]>=1)count++;
-  if(!count)return;
-  const {blocks,studs}=columnPair(count,cx,cz,extTerrainMat,extBlockGeo,terrainStudGeo,3,26);
-  const ma=blocks.instanceMatrix.array,sa=studs.instanceMatrix.array,col=new Float32Array(count*3);let k=0;
-  for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
-    const L=lv[z*CS+x];if(L<1)continue;
-    const ix=sx+x,iz=sz+z;
-    writeColumn(ma,sa,col,k++,ix-HALF+.5,iz-HALF+.5,L*P,linRGB(terrainHex(ix,iz,L)));
+function farColor(ix,iz,step,out){   // moyenne (en linéaire) des vraies couleurs du terrain sur la zone couverte par le sommet
+  const n=step<=2?1:step<=8?2:3,sand=linRGB(G.sand);let r=0,g=0,b=0;
+  for(let sz=0;sz<n;sz++)for(let sx=0;sx<n;sx++){
+    const jx=Math.round(ix-step/2+(sx+.5)*step/n),jz=Math.round(iz-step/2+(sz+.5)*step/n),L=farLevel(jx,jz,step);
+    const c=L<1?sand:linRGB(terrainHex(jx,jz,L));
+    r+=c[0];g+=c[1];b+=c[2];
   }
-  attachColors(blocks,studs,col);
-  blocks.receiveShadow=studs.receiveShadow=true;
-  scene.add(blocks,studs);chunk.meshes.push(blocks,studs);
+  const k=G.farTone/(n*n);out[0]=r*k;out[1]=g*k;out[2]=b*k;
+}
+function makeDetailedChunk(cx,cz,chunk){   // pièces LDraw réelles en surface, remplissage instancié en dessous
+  const sx=cx*CS,sz=cz*CS,lv=chunkLevels(cx,cz);
+  makeTerrainSurface(lv,sx,sz,cx,cz,chunk.meshes,terrainHex,terrainType);
+}
+
+// Décor généré avec le monde (maisons, rochers, arbres, fleurs de la zone de départ) : mémorisé par chunk, puis reconstruit
+// seulement quand ce chunk est au niveau de détail maximal (et retiré avec lui). Rien n'est posé en permanence.
+const startDecor=new Map();
+function buildStartDecor(cx,cz){
+  const list=startDecor.get(cx+','+cz);if(!list)return;
+  list.forEach(specs=>tryBuild(specs.map(a=>a.slice())));
 }
 function decorateChunk(cx,cz,chunk){   // arbres et cactus (tâche séparée : étale le coût sur plusieurs images)
+  if(isStartingChunk(cx,cz)){buildStartDecor(cx,cz);return;}   // zone de départ : décor mémorisé par generateWorld
   const sx=cx*CS,sz=cz*CS,lv=extLevels(cx,cz);
   for(let z=4;z<CS-4;z++)for(let x=4;x<CS-4;x++){
     const ix=sx+x,iz=sz+z,roll=hsh(ix,iz,seed+101);
     if(roll>=.04)continue;
     const L=lv[z*CS+x];if(L<1)continue;
-    const type=terrainType(ix,iz,L),top=L*P,wx=ix-HALF+.5,wz=iz-HALF+.5,mo=moist(wx,wz);let list=null;
+    const type=terrainType(ix,iz,L),top=L*P,wx=ix-HALF+.5,wz=iz-HALF+.5,mo=climateAt(wx,wz).moisture;let list=null;
     if(type===0&&L>=2&&L<=9&&roll<(mo>.5?.004:mo>.38?.002:.0005)){
       const leaf=hsh(ix,iz,seed+102)<.6?G.leafLight:G.leafDark,trunk=G.trunk;
       const height=6+Math.floor(hsh(ix,iz,seed+103)*3);
       list=treeBricks(wx,top,wz,height,leaf,trunk);
-    }else if(type===1&&mo<.32&&L<=4&&roll<.04){
+    }else if(type===1&&mo<.46&&L<=9&&roll<.04){
       const n=2+Math.floor(hsh(ix,iz,seed+104)*3);list=[];
       for(let k=0;k<n;k++)list.push([1,1,H,wx,top+k*H,wz,G.cactus]);
     }
@@ -450,13 +591,13 @@ function farIndices(n){   // topologie identique pour un même n : calculée une
 }
 function makeFarChunk(cx,cz,chunk,step){
   const sx=cx*CS,sz=cz*CS,n=CS/step,side=n+1,nv=side*side,per=4*n,total=nv+per,sk=1+step*.5;
-  const pos=new Float32Array(total*3),nor=new Float32Array(total*3),col=new Float32Array(total*3);
+  const pos=new Float32Array(total*3),nor=new Float32Array(total*3),col=new Float32Array(total*3),fc=[0,0,0];
   for(let z=0;z<=n;z++)for(let x=0;x<=n;x++){
-    const ix=sx+x*step,iz=sz+z*step,i=(z*side+x)*3,L=cellL(ix,iz);
+    const ix=sx+x*step,iz=sz+z*step,i=(z*side+x)*3,L=farLevel(ix,iz,step);
     pos[i]=ix-HALF+.5;pos[i+1]=L*P;pos[i+2]=iz-HALF+.5;   // sommet au centre de la cellule, comme les colonnes du LOD détaillé
-    const dx=(cellL(ix+step,iz)-cellL(ix-step,iz))*P/(2*step),dz=(cellL(ix,iz+step)-cellL(ix,iz-step))*P/(2*step),inv=1/Math.hypot(dx,1,dz);
+    const dx=(farLevel(ix+step,iz,step)-farLevel(ix-step,iz,step))*P/(2*step)*FAR_NORMAL_K,dz=(farLevel(ix,iz+step,step)-farLevel(ix,iz-step,step))*P/(2*step)*FAR_NORMAL_K,inv=1/Math.hypot(dx,1,dz);
     nor[i]=-dx*inv;nor[i+1]=inv;nor[i+2]=-dz*inv;   // normales calculées sur le relief : aucune couture entre chunks
-    const c=linRGB(farHex(ix,iz,L,step));col[i]=c[0];col[i+1]=c[1];col[i+2]=c[2];
+    farColor(ix,iz,step,fc);col[i]=fc[0];col[i+1]=fc[1];col[i+2]=fc[2];
   }
   const idx=farIndices(n);
   // sommets de jupe = copie des sommets du pourtour, abaissés
@@ -481,8 +622,7 @@ function createExtensionChunk(cx,cz,tier){
   const T=LOD_TIERS[tier],chunk={cx,cz,tier,lod:T.name,meshes:[],bricks:[],dead:false};
   if(tier===0)makeDetailedChunk(cx,cz,chunk);
   else{
-    const transition=cx===-1||cx===GN/CS||cz===-1||cz===GN/CS;   // chunks collés à l'île : maillage plus fin
-    makeFarChunk(cx,cz,chunk,transition?Math.min(T.step,2):T.step);
+    makeFarChunk(cx,cz,chunk,T.step);
   }
   return chunk;
 }
@@ -496,10 +636,11 @@ function lodTier(d,cur){
   return t;
 }
 function syncExtensionChunks(force){
+  if(!worldReady)return;
   if(!updateCenter(extCenter,force,.5))return;
   const fx=extCenter.fx,fz=extCenter.fz,span=Math.ceil(RENDER_RADIUS+LOD_HYST)+1,desired=new Map();
   for(let dz=-span;dz<=span;dz++)for(let dx=-span;dx<=span;dx++){
-    const cx=extCenter.x+dx,cz=extCenter.z+dz;if(isStartingChunk(cx,cz))continue;
+    const cx=extCenter.x+dx,cz=extCenter.z+dz;
     const key=cx+','+cz,cur=extensionChunks.get(key),d=Math.hypot(cx+.5-fx,cz+.5-fz);
     if(d>RENDER_RADIUS+(cur?LOD_HYST:0))continue;
     const tier=lodTier(d,cur?cur.tier:-1);
@@ -514,6 +655,7 @@ function syncExtensionChunks(force){
 }
 // Exécute les tâches de streaming dans un budget de temps (ms) par image — au moins une tâche par appel.
 function processChunkQueue(ms){
+  if(!worldReady)return;
   const t0=performance.now(),limit=ms==null?3.5:ms;
   for(let i=0;i<24&&disposeQueue.length;i++)clearExtensionChunk(disposeQueue.shift());
   do{
@@ -558,7 +700,7 @@ function forgetPlacedBrick(b){
 function syncPlacedBricks(desired){
   placedBricks.forEach((items,key)=>{
     const parts=key.split(',').map(Number),wanted=desired.get(key);
-    const keep=isStartingChunk(parts[0],parts[1])||!!wanted&&wanted.lod==='detail';
+    const keep=!!wanted&&wanted.lod==='detail';
     items.forEach(spec=>{
       if(keep&&!spec.object)addBrick(spec.w,spec.d,spec.h,spec.x,spec.y,spec.z,spec.color,spec);
       else if(!keep&&spec.object)removeBrick(spec.object);
@@ -566,7 +708,7 @@ function syncPlacedBricks(desired){
   });
 }
 function tryBuild(list){const added=[];
-  for(const a of list){if(!fits(a[0],a[1],a[2],a[3],a[4],a[5])){added.forEach(removeBrick);return false;}added.push(addBrick(...a));}
+  for(const a of list){if(!hasBrickGeo(a[0],a[1],a[2])||!fits(a[0],a[1],a[2],a[3],a[4],a[5])){added.forEach(removeBrick);return false;}added.push(addBrick(...a));}
   return true;}
 const markOcc=(ix,iz,r)=>{for(let z=iz-r;z<=iz+r;z++)for(let x=ix-r;x<=ix+r;x++)if(x>=0&&z>=0&&x<GN&&z<GN)occ[z*GN+x]=1;};
 
@@ -602,34 +744,49 @@ function flatSpot(w,d,m){   // zone presque plate (±2 plaques) sur terre ferme,
   return null;
 }
 function pickSpawn(){
-  const c=[];for(let z=0;z<GN;z++)for(let x=0;x<GN;x++){const L=Lv[z*GN+x];if(L>=2&&L<=5&&!occ[z*GN+x])c.push([Math.hypot(x-HALF,z-HALF),x,z]);}
-  c.sort((a,b)=>a[0]-b[0]);let pick=c[0];
-  for(const q of c){let ok=true;const L=Lv[q[2]*GN+q[1]];
-    for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){const v=cellL(q[1]+dx,q[2]+dz);if(v<1||Math.abs(v-L)>1)ok=false;}
-    if(ok){pick=q;break;}}
-  if(!pick){let b=0;for(let i=0;i<GN*GN;i++)if(Lv[i]>=1){b=i;break;}pick=[0,b%GN,Math.floor(b/GN)];}
-  pl.x=pick[1]-HALF+.5;pl.z=pick[2]-HALF+.5;pl.y=Lv[pick[2]*GN+pick[1]]*P;pl.vy=0;markOcc(pick[1],pick[2],3);
+  // Le point d'apparition est choisi dans le relief naturel, loin d'une préférence centrale.
+  // On exige une petite zone sèche et praticable, mais on ne modifie aucune hauteur autour du joueur.
+  let pick=null;
+  for(let attempt=0;attempt<2400;attempt++){
+    const x=2+Math.floor(rnd()*(GN-4)),z=2+Math.floor(rnd()*(GN-4)),L=Lv[z*GN+x];
+    if(L<2||L>12||occ[z*GN+x])continue;
+    let ok=true;
+    for(let dz=-1;dz<=1&&ok;dz++)for(let dx=-1;dx<=1;dx++){
+      const v=Lv[(z+dz)*GN+x+dx];if(v<1||Math.abs(v-L)>2){ok=false;break;}
+    }
+    if(ok){pick=[x,z];break;}
+  }
+  if(!pick){
+    for(let i=0;i<GN*GN;i++){const x=i%GN,z=Math.floor(i/GN),L=Lv[i];if(L>=1&&!occ[i]){pick=[x,z];break;}}
+  }
+  if(!pick)pick=[GN>>1,GN>>1];
+  pl.x=pick[0]-HALF+.5;pl.z=pick[1]-HALF+.5;pl.y=Lv[pick[1]*GN+pick[0]]*P;pl.vy=0;
+  markOcc(pick[0],pick[1],3);
 }
 function generateWorld(newSeed){
+  worldReady=false;
   extensionChunks.forEach(clearExtensionChunk);extensionChunks.clear();disposeQueue.forEach(clearExtensionChunk);
   chunkQueue=[];decorQueue=[];disposeQueue=[];waterQueue=[];extCenter.x=NaN;waterCenter.x=NaN;resetLevelCache(false);
-  seed=newSeed;rs=seed;bricks.slice().forEach(removeBrick);placedBricks.clear();placedVersion++;occ.fill(0);genTerrain();
+  startDecor.clear();seed=newSeed;rs=seed;climateCache.clear();bricks.slice().forEach(removeBrick);placedBricks.clear();placedVersion++;occ.fill(0);genTerrain();
   const lock=new Uint8Array(GN*GN),wallC=Palette.lists.walls,roofC=Palette.lists.roofs,hs=[];
   const nh=1+Math.floor(rnd()*3);
   for(let h=0;h<nh;h++){const sp=flatSpot(12,8,3);if(!sp)break;
     for(let z=sp.iz-3;z<sp.iz+8+3;z++)for(let x=sp.ix-3;x<sp.ix+12+3;x++){Lv[z*GN+x]=sp.L;occ[z*GN+x]=1;lock[z*GN+x]=1;}
     relax(lock);   // terrassement + rampes
     hs.push([sp.ix-HALF,sp.iz-HALF,sp.L*P,wallC[Math.floor(rnd()*wallC.length)],roofC[Math.floor(rnd()*roofC.length)]]);}
-  resetLevelCache(true);   // le relief de l'île est figé : on peut mettre les niveaux en cache
-  pickSpawn();classify();buildTerrain();
-  hs.forEach(a=>buildHouse(a[0],a[1],a[2],a[3],a[4]));
-  liteBricks=true;   // rochers, arbres, fleurs : briques allégées
+  resetLevelCache(true);   // relief mondial déterministe : les chunks utilisent exactement les mêmes champs
+  pickSpawn();classify();
+  // Chaque structure est construite pour valider les chevauchements, mémorisée par chunk, puis tout est retiré en fin de génération.
+  const record=mark=>{const bs=bricks.slice(mark);if(!bs.length)return;const key=chunkKeyForWorld(bs[0].x,bs[0].z);let l=startDecor.get(key);if(!l)startDecor.set(key,l=[]);l.push(bs.map(b=>[b.w,b.d,b.h,b.x,b.y,b.z,b.color]));};
+  const plan=list=>{const m=bricks.length;if(!tryBuild(list))return false;record(m);return true;};
+  hs.forEach(a=>{const m=bricks.length;if(buildHouse(a[0],a[1],a[2],a[3],a[4]))record(m);});
+  liteBricks=true;   // rochers, arbres, fleurs : matériau allégé (pièces LDraw)
   let rocks=0;
   for(let t=0;t<400&&rocks<14;t++){const x=2+Math.floor(rnd()*(GN-4)),z=2+Math.floor(rnd()*(GN-4)),i=z*GN+x;
     if(Lv[i]<3||Ty[i]===1||occ[i])continue;
     const cx=x-HALF,cz=z-HALF,y0=terrMax(cx-2,cz-2,4,4);if(!isFinite(y0))continue;
     const dx=rnd()<.5?-1:1,sz=rnd()<.5?-1:1,g=rnd()<.5?G.rockLight:G.rockDark,g2=rnd()<.5?G.rockLight:G.rockDark;
-    if(tryBuild([[4,4,H,cx,y0,cz,g],[2,4,H,cx+dx,y0+H,cz,g2],[2,2,H,cx+dx,y0+2*H,cz+sz,g]])){rocks++;markOcc(x,z,2);}}
+    if(plan([...brickRect(4,4,cx,cz,y0,g,true),[2,4,H,cx+dx,y0+H,cz,g2],[2,2,H,cx+dx,y0+2*H,cz+sz,g]])){rocks++;markOcc(x,z,2);}}
   let trees=0;
   for(let t=0;t<1400&&trees<55;t++){const x=Math.floor(rnd()*GN),z=Math.floor(rnd()*GN),i=z*GN+x,L=Lv[i];
     if(L<2||occ[i])continue;
@@ -641,12 +798,14 @@ function generateWorld(newSeed){
     }else if(Ty[i]===1&&mo<.32&&L<=4&&rnd()<.04){   // cactus du désert
       const n=2+Math.floor(rnd()*3);list=[];for(let k=0;k<n;k++)list.push([1,1,H,wx,y0+k*H,wz,G.cactus]);
     }
-    if(list&&tryBuild(list)){trees++;markOcc(x,z,Ty[i]===0?6:2);}}
+    if(list&&plan(list)){trees++;markOcc(x,z,Ty[i]===0?6:2);}}
   let fl=0;const fc=Palette.lists.flowers;
   for(let t=0;t<600&&fl<80;t++){const x=Math.floor(rnd()*GN),z=Math.floor(rnd()*GN),i=z*GN+x,L=Lv[i];
     if(Ty[i]!==0||L<2||L>7||occ[i])continue;
-    if(tryBuild([[1,1,P,x-HALF+.5,L*P,z-HALF+.5,fc[Math.floor(rnd()*fc.length)]]]))fl++;}
+    if(plan([[1,1,P,x-HALF+.5,L*P,z-HALF+.5,fc[Math.floor(rnd()*fc.length)]]]))fl++;}
   liteBricks=false;
+  bricks.slice().forEach(removeBrick);   // le décor sera recréé chunk par chunk (startDecor)
+  worldReady=true;
   syncWaterChunks(true);
   const el=document.getElementById('seed');if(el)el.textContent='Graine du monde : '+seed;
 }

@@ -196,6 +196,7 @@ const RigidBody=(()=>{
 
   const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
   const EPS=.025;
+  const tyreClearance=()=>2*LDRAW_SCALE;   // marge de collision d'un pneu (voir collides), en unités du jeu (2 LDU)
   const COLLISION_CELL_SIZE=2;
   const GHOST_UPDATE_INTERVAL=30;
   const GHOST_MAX_INTERVAL=160;
@@ -300,6 +301,8 @@ const RigidBody=(()=>{
       clips:connectors.filter(c=>c.type==='clip'&&c.role==='input').length,
       wheelPins:connectors.filter(c=>c.type==='wpin'&&c.role==='output').length,
       wheelHoles:connectors.filter(c=>c.type==='whole'&&c.role==='input').length,
+      tyres:connectors.filter(c=>c.type==='tyre').length,
+      rims:connectors.filter(c=>c.type==='rim').length,
       total:connectors.length
     };
 
@@ -347,6 +350,7 @@ const RigidBody=(()=>{
     object.userData.partId=template.userData.partId;
     object.userData.partName=template.userData.partName;
     object.userData.partConnectorSummary=template.userData.partConnectorSummary;
+    object.userData.partNoConnectors=template.userData.partNoConnectors;
     object.userData.partPlacement=true;
 
     return object;
@@ -370,19 +374,22 @@ const RigidBody=(()=>{
       // Sous-fichiers LDraw manquants (assets/ldraw/…) : le maillage est alors presque vide et aucun tenon / creux n'est
       // détecté. Les connecteurs du catalogue masquaient ce problème (ex. 4 « barres » sur le Car Base) : on le signale.
       const sourceText=String(raw.userData&&raw.userData.ldrawSourceText||'');
+      let incomplete='';
       if(/stu[dg]/i.test(sourceText)&&!analysis.connectors.some(c=>c.type==='stud'||c.type==='socket')){
         const absent=await missingDependencies(entry,sourceText);
-        throw new Error('modèle LDraw incomplet ('+entry.url+')'+(absent.length
-          ?' ; le navigateur ne trouve pas : '+absent.slice(0,8).join(', ')+(absent.length>8?'…':'')
-          :' ; toutes les sous-pièces directes répondent, le problème vient d\u2019un sous-fichier plus profond ou du cache : Ctrl+F5, puis node tools/analyze-parts.mjs --only '+entry.id));
+        // Seules les sous-pièces réellement absentes bloquent : si tout répond, la pièce est complète et c'est la détection qui n'a
+        // rien trouvé (accessoire sans tenon ni creux de grille) : la pièce reste affichable (miniature) au lieu de lever une erreur.
+        if(absent.length)throw new Error('modèle LDraw incomplet ('+entry.url+') ; le navigateur ne trouve pas : '+absent.slice(0,8).join(', ')+(absent.length>8?'…':'')+' → lance « node tools/ldraw-tool.mjs mirror » (réparer)');
       }
       applyCatalogConnectors(entry,analysis);
 
       if(!analysis.connectors.length){
-        throw new Error('Aucun connecteur détecté sur '+entry.name+'.');
+        incomplete='Aucun connecteur détecté sur '+entry.name+' : déclare-les dans assets/tiles/catalog.json (champ « connectors »).';
+        console.warn('[Construction] '+incomplete);
       }
 
       const template=bakeModel(raw,analysis,entry);
+      if(incomplete)template.userData.partNoConnectors=incomplete;
 
       template.userData.partConnectors.forEach(c=>{
         if(!Number.isFinite(c.radius)||c.radius<=0){
@@ -447,7 +454,9 @@ const RigidBody=(()=>{
       bar:{role:'output',radius:4,axis:[0,-1,0]},
       clip:{role:'input',radius:4,axis:[0,1,0]},
       wpin:{role:'output',radius:4,axis:[1,0,0]},     // pion de roue (châssis) : à déclarer avec position + axis dans catalog.json
-      whole:{role:'input',radius:4,axis:[0,0,1]}     // trou à encoche de jante
+      whole:{role:'input',radius:4,axis:[0,0,1]},    // trou à encoche de jante
+      tyre:{role:'input',radius:10,axis:[0,0,1]},    // alésage d'un pneu (déclaration manuelle : position au centre de la pièce)
+      rim:{role:'output',radius:10,axis:[0,0,1]}     // flasque d'une jante
     };
     const added=entry.connectors.map((c,i)=>{
       const d=defaults[c.type],axis=c.axis||d.axis,radius=c.radius||d.radius;
@@ -909,6 +918,12 @@ const RigidBody=(()=>{
       jointAxis=new THREE.Vector3(...parentConnector.axis).transformDirection(parentObject.matrixWorld).normalize();
     }
 
+    // Pneu : les boîtes de collision sont voxelisées par pas de 4 LDU et débordent donc de la vraie surface (jusqu'à 1 voxel de chaque côté).
+    // Un pneu qui tourne dans un passage de roue, quelques LDU sous le garde-boue, était pris pour une collision : on rogne donc
+    // ses boîtes (et celles des obstacles) d'une marge qui compense ce débordement. Le garde-boue ne peut être traversé que de ~3 LDU.
+    const tyre=!!childConnector&&childConnector.type==='tyre';
+    const marginSelf=tyre?tyreClearance():EPS,marginOther=tyre?tyreClearance()*.75:.015;
+
     // Autres pièces posées.
     let childRecords=null;
     const shrunkCandidates=[];
@@ -925,7 +940,7 @@ const RigidBody=(()=>{
         for(const entry of nearbyObstacleBoxes(shrunkBox,obstacle.cells,obstacle.oversized)){
           if(!shrunkBox.intersectsBox(entry.shrunk))continue;
           // OBB contre OBB : exact quel que soit l'angle du modèle porteur (voir orientedBoxesIntersect).
-          const exact=orientedBoxesIntersect(box,entry.box,EPS,.015);
+          const exact=orientedBoxesIntersect(box,entry.box,marginSelf,marginOther);
           if(exact===null?!orientedBoxIntersectsAABB(entry.box,shrunkBox,.015):!exact)continue;
           if(jointAxis&&obstacle.object===parentObject){
             let penetration;
@@ -935,7 +950,7 @@ const RigidBody=(()=>{
             }else penetration=orientedOverlapAlong(box,entry.box,jointAxis,EPS,.015);
             if(penetration<=jointDepth)continue;
           }
-          rejectReason='pièce posée';
+          rejectReason='pièce posée'+(obstacle.object.userData.partName?' ('+obstacle.object.userData.partName+')':'');
           return true;
         }
       }
@@ -1442,6 +1457,7 @@ const RigidBody=(()=>{
     let template;
     try{
       template=await loadPart(id);
+      if(template.userData.partNoConnectors)throw new Error(template.userData.partNoConnectors);   // affichable en miniature, mais impossible à poser sans connecteur
       markPartError(id,null);
     }catch(error){
       console.error('[Construction] chargement impossible de '+entry.name+' :',error);
@@ -2143,6 +2159,7 @@ const RigidBody=(()=>{
     );
 
     if(collides(object,target.object,candidate.parent,candidate.child,collisionContext)){
+      console.warn('[Construction] pose refusée : '+(rejectReason||'collision')+' ('+object.userData.partName+')');   // visible sans activer le mode debug
       disposeObject(object);
       return false;
     }

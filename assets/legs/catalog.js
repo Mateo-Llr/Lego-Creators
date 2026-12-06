@@ -25,6 +25,21 @@ window.BRICKWORLD_LEGS = Object.freeze([
     "library": "official"
   },
   {
+    "file": "73200bp05.dat",
+    "name": "Minifig Hips and Legs with Dark Red Sash and Medium Nougat Knee Pads Pattern",
+    "library": "official"
+  },
+  {
+    "file": "73200bp06.dat",
+    "name": "Minifig Hips and Legs with Light Bluish Grey Sash and Medium Nougat Knee Pads Pattern",
+    "library": "unofficial"
+  },
+  {
+    "file": "73200bp07.dat",
+    "name": "Minifig Hips and Legs with Medium Azure Sash and Medium Nougat Knee Pads Pattern",
+    "library": "unofficial"
+  },
+  {
     "file": "73200bp0j.dat",
     "name": "Minifig Hips and Legs with Gold Belt, Dark Red Scales, Lion Knee Pads and Clawed Toes Pattern",
     "library": "official"
@@ -48,6 +63,11 @@ window.BRICKWORLD_LEGS = Object.freeze([
     "file": "73200bpn2.dat",
     "name": "Minifig Hips and Legs with Green Belt and Knee Straps Pattern",
     "library": "official"
+  },
+  {
+    "file": "73200bpn5.dat",
+    "name": "Minifig Hips and Legs with Silver Sash and White Knee Pads Pattern",
+    "library": "unofficial"
   },
   {
     "file": "73200bpx3.dat",

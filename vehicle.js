@@ -17,13 +17,13 @@
   // Réglages (unités = tenons, secondes ; la gravité du monde est 26).
   const TUNE={
     sag:.2,              // affaissement au repos : le véhicule retrouve sa pose de construction
-    up:.3,               // course de compression au-delà de la pose de construction
+    up:.45,              // course de compression au-delà de la pose de construction (une marche de terrain = 0,4 : la suspension l'absorbe)
     down:.35,            // course de détente (roue qui pend en l'air)
     damping:.75,         // taux d'amortissement de la suspension (1 = critique)
-    engine:15,           // accélération maxi (u/s²)
-    engineReverse:10,
-    topSpeed:13,topReverse:6,
-    brake:26,            // freinage (u/s²), borné par l'adhérence
+    engine:24,           // accélération maxi (u/s²)
+    engineReverse:12,
+    topSpeed:28,topReverse:10,   // le joueur court à 11 : une voiture est désormais bien plus rapide (avant : 13)
+    brake:34,            // freinage (u/s²), borné par l'adhérence
     coast:1.5,           // résistance au roulement quand on lâche l'accélérateur
     hold:22,             // frein de parking à l'arrêt
     grip:1.25,           // adhérence des pneus (coefficient de frottement)
@@ -243,7 +243,12 @@
 
     state.root=root;state.objects=members;state.wheels=wheelData;state.steer=0;state.steerAngle=0;state.flipped=0;state.spinRate=0;
     if(window.BrickBuilder&&BrickBuilder.setDynamic)BrickBuilder.setDynamic(members,true);
-    state.world=BrickBuilder.getWorld();
+    // Volume englobant du châssis (repère local) : sert aux PNJ pour savoir s'ils sont touchés (voir getHazards).
+    const hitInv=root.matrixWorld.clone().invert(),hitBox=new THREE.Box3().makeEmpty();
+    members.forEach(o=>{const wb=boxOf(o);for(let ix=0;ix<2;ix++)for(let iy=0;iy<2;iy++)for(let iz=0;iz<2;iz++)
+      hitBox.expandByPoint(new THREE.Vector3(ix?wb.max.x:wb.min.x,iy?wb.max.y:wb.min.y,iz?wb.max.z:wb.min.z).applyMatrix4(hitInv));});
+    state.hitBox=hitBox;
+    state.world=smoothWorld(BrickBuilder.getWorld());
     return true;
   }
 
@@ -330,6 +335,42 @@
   }
   function toggle(){if(state.driving)return exit();return enter();}
 
+  // ---------- relief lissé ----------
+  // Le terrain est fait de plaques : chaque cellule est une marche de 0,4 (P) par rapport à sa voisine. Pour une roue, la
+  // moindre ondulation devenait donc un petit mur (poussée arrière + butée de suspension) et le véhicule s'arrêtait net.
+  // Là où le sol porteur est le terrain lui-même, on remplace la marche par une rampe d'une à deux cellules : la surface
+  // reste TOUJOURS au-dessus ou à égalité du vrai terrain (on ne s'enfonce jamais), seuls les angles vifs sont comblés. Les
+  // vraies falaises (plus de 2 marches), les briques et les pièces posées gardent leur hitbox d'origine.
+  const RAMP_SLOPE=.4,RAMP_REACH=2,heightCache=new Map();
+  const cellH=(ix,iz)=>{
+    const key=ix*65599+iz;let v=heightCache.get(key);
+    if(v===undefined){const L=typeof cellL==='function'?cellL(ix,iz):0;v=L>=1?L*P:0;heightCache.set(key,v);}
+    return v;
+  };
+  function smoothTerrain(x,z){
+    const ix=Math.floor(x+HALF),iz=Math.floor(z+HALF),h0=cellH(ix,iz);let best=h0;
+    for(let dx=-RAMP_REACH;dx<=RAMP_REACH;dx++)for(let dz=-RAMP_REACH;dz<=RAMP_REACH;dz++){
+      if(!dx&&!dz)continue;
+      const h=cellH(ix+dx,iz+dz);if(h<=best)continue;
+      const cx=ix+dx-HALF,cz=iz+dz-HALF,ex=Math.max(0,cx-x,x-(cx+1)),ez=Math.max(0,cz-z,z-(cz+1)),v=h-RAMP_SLOPE*Math.hypot(ex,ez);
+      if(v>best)best=v;
+    }
+    return best;
+  }
+  const smoothWorlds=new WeakMap();
+  function smoothWorld(world){
+    if(!world||typeof world.floor!=='function'||typeof cellL!=='function'||typeof HALF==='undefined'||typeof P==='undefined')return world;
+    let w=smoothWorlds.get(world);if(w)return w;
+    w=Object.create(world);
+    w.floor=function(x,y,z){
+      const f=world.floor(x,y,z),ix=Math.floor(x+HALF),iz=Math.floor(z+HALF);
+      if(Math.abs(f-cellH(ix,iz))>.002)return f;       // brique, pièce posée ou autre : hitbox inchangée
+      const s=smoothTerrain(x,z);
+      return s<=y+.001?s:f;                              // la rampe ne remonte jamais au-dessus du point interrogé (pas de plafond fantôme)
+    };
+    smoothWorlds.set(world,w);return w;
+  }
+
   // ---------- forces des roues (appelé à chaque sous-pas par le corps rigide) ----------
   const SAMPLES=[-.9,-.45,0,.45,.9],LATERAL=[-.5,0,.5];
   function wheelForces(b,h){
@@ -370,7 +411,7 @@
       const compression=Math.max(o,-TUNE.up);
       const vh=dot(RB.pointVelocity(b,hardRel),up);
       let Fs=k*(TUNE.sag-compression)-c*vh;
-      if(o<-TUNE.up)Fs+=k*8*(-TUNE.up-o);                        // butée de fin de course
+      if(o<-TUNE.up)Fs+=k*4*(-TUNE.up-o);                        // butée de fin de course
       Fs=clamp(Fs,0,maxForce);
       w.offset=compression;w.load=Fs;
       // normale du contact : celle du cercle de la roue en appui sur le point le plus haut
@@ -420,10 +461,11 @@
     state.input.forward=!!(k.z||k.w||k.arrowup);state.input.reverse=!!(k.s||k.arrowdown);
     const steerInput=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0);
     state.steer+=(steerInput-state.steer)*Math.min(1,dt*7);
-    state.world=BrickBuilder.getWorld();
+    heightCache.clear();                                   // les cellules peuvent changer d'une image à l'autre (chunks, pose de pièces)
+    state.world=smoothWorld(BrickBuilder.getWorld());
     // braquage réduit avec la vitesse (le véhicule reste contrôlable et ne se renverse pas en virage)
     const speed=Math.hypot(b.v[0],b.v[1],b.v[2]);
-    state.steerAngle=state.steer*TUNE.maxSteer/(1+(speed/16)*(speed/16));
+    state.steerAngle=state.steer*TUNE.maxSteer/(1+(speed/24)*(speed/24));
 
     const total=Math.min(.05,Math.max(0,dt)),steps=Math.min(8,Math.max(1,Math.ceil(total*120),Math.ceil(speed*total/.12))),h=total/steps;
     for(let i=0;i<steps;i++)BrickBuilder.RigidBody.step(b,h,state.world,wheelForces);
@@ -467,5 +509,21 @@
     if(typeof legs!=='undefined'&&legs.length>=2){legs[0].rotation.x=state.driverSitting?-1.05:-.12;legs[1].rotation.x=state.driverSitting?-1.05:-.12;}
   }
 
-  window.VehicleSystem=Object.freeze({toggle,enter,exit,update,applyDriverPose,isDriving:()=>state.driving});
+  // Danger pour les PNJ : le véhicule conduit, avec son volume (boîte orientée), sa vitesse et la vitesse en tout point (rotation comprise).
+  const hz={center:new THREE.Vector3(),radius:1,halfWidth:1,speed:0,box:null,inv:new THREE.Matrix4(),
+    toLocal(x,y,z,out){return out.set(x,y,z).applyMatrix4(this.inv);},
+    velocityAt(x,y,z){const b=state.body;return b?BrickBuilder.RigidBody.pointVelocity(b,[x-b.pos[0],y-b.pos[1],z-b.pos[2]]):[0,0,0];}};
+  function getHazards(){
+    const b=state.body,root=state.root;
+    if(!state.driving||!b||!root||!state.hitBox)return [];
+    root.updateMatrixWorld(true);
+    hz.inv.copy(root.matrixWorld).invert();
+    hz.box=state.hitBox;
+    state.hitBox.getCenter(hz.center).applyMatrix4(root.matrixWorld);
+    const size=state.hitBox.getSize(new THREE.Vector3());
+    hz.radius=Math.hypot(size.x,size.z)*.5;hz.halfWidth=Math.min(size.x,size.z)*.5;
+    hz.speed=Math.hypot(b.v[0],b.v[2]);
+    return [hz];
+  }
+  window.VehicleSystem=Object.freeze({toggle,enter,exit,update,applyDriverPose,getHazards,isDriving:()=>state.driving});
 })();

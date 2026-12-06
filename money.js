@@ -88,21 +88,43 @@
   const items=[];let t=0,spawnT=0;
   const pickTier=()=>{const sum=TIERS.reduce((a,x)=>a+x.w,0);let r=Math.random()*sum;for(let i=0;i<TIERS.length;i++){r-=TIERS[i].w;if(r<=0)return i;}return 0;};
 
-  function spawnAt(x,z,tier){
-    const g=ground(x,pl.y+STEP+.01,z);if(typeof g!=='number'||!isFinite(g))return;
-    const m=new THREE.Group(),tile=tileState==='ok',coin=new THREE.Mesh(tile?BrickTile.geometry:coinGeo,tierMat(tier)),y=g+(tile?BrickTile.size.x/2:4*MM)+.1;
-    coin.castShadow=true;coin.receiveShadow=true;coin.rotation.x=Math.PI/2;m.add(coin);m.position.set(x,y,z);m.rotation.y=Math.random()*6.283;scene.add(m);items.push({m,coin,tier,y,ph:Math.random()*6.283});
+  // Butin : chaque tenon jaillit de l'entité (avec un léger décalage entre deux pièces), rebondit sur le sol puis se pose
+  // et se met à flotter comme les autres. Un délai de ramassage évite de les rattraper aussitôt (et plus longtemps pour
+  // celui qui vient de mourir : opts.owner==='player').
+  const GRAV=36,BOUNCE=.5,PLAYER_LOCK=2.8,DROP_LOCK=.55;
+  function launchCoin(x,y,z,tier,opts,index){
+    const tile=tileState==='ok',coin=new THREE.Mesh(tile?BrickTile.geometry:coinGeo,tierMat(tier)),m=new THREE.Group(),
+      h=(tile?BrickTile.size.x/2:4*MM)+.1,ang=Math.random()*6.283,sp=2.4+Math.random()*4.4,py=y+1.5;
+    coin.castShadow=true;coin.receiveShadow=true;coin.rotation.x=Math.PI/2;m.add(coin);
+    m.position.set(x,py,z);m.rotation.y=Math.random()*6.283;m.visible=false;scene.add(m);
+    items.push({m,coin,tier,y:py,h,ph:Math.random()*6.283,drop:true,px:x,py,pz:z,
+      vx:Math.cos(ang)*sp,vy:6+Math.random()*5.5,vz:Math.sin(ang)*sp,spin:12+Math.random()*8,wob:Math.random()*6.283,
+      wait:Math.min(.7,index*.045+Math.random()*.07),lock:opts.lock!==undefined?opts.lock:(opts.owner==='player'?PLAYER_LOCK:DROP_LOCK),
+      blinkOwner:opts.owner==='player'});
   }
-  window.spawnStudDrop=(x,y,z,amount)=>{
-    let left=Math.max(0,Math.min(2000,Math.floor(amount/10)*10));const tiers=[1000,100,10];
-    tiers.forEach((v,i)=>{while(left>=v){
-      // Dispersion radiale : les tenons forment un vrai petit champ de butin
-      // autour de la figurine, au lieu de se superposer au même endroit.
-      const angle=Math.random()*Math.PI*2,radius=.75+Math.random()*3.1;
-      const dropX=x+Math.cos(angle)*radius,dropZ=z+Math.sin(angle)*radius;
-      spawnAt(dropX,dropZ,2-i);left-=v;
-    }});
+  window.spawnStudDrop=(x,y,z,amount,opts)=>{
+    opts=opts||{};let left=Math.max(0,Math.min(2000,Math.floor(amount/10)*10)),n=0;
+    [1000,100,10].forEach((v,i)=>{while(left>=v){launchCoin(x,y,z,2-i,opts,n++);left-=v;}});
   };
+  function stepDrop(it,dt){
+    it.vy-=GRAV*dt;
+    const nx=it.px+it.vx*dt,nz=it.pz+it.vz*dt,inside=blocked(it.px,it.py,it.pz);
+    if(inside||!blocked(nx,it.py,it.pz))it.px=nx;else it.vx*=-.35;      // rebondit contre les murs
+    if(inside||!blocked(it.px,it.py,nz))it.pz=nz;else it.vz*=-.35;
+    const prev=it.py;it.py+=it.vy*dt;
+    const g=ground(it.px,Math.max(prev,it.py),it.pz);
+    if(typeof g!=='number'||!isFinite(g)||it.py<pl.y-45)return false;   // tombé dans le vide
+    if(it.vy<=0&&it.py<=g+it.h){
+      const impact=-it.vy;it.py=g+it.h;
+      if(impact>2.6){it.vy=impact*BOUNCE;it.vx*=.72;it.vz*=.72;it.spin=14;}   // rebond de plus en plus bas
+      else{it.drop=false;it.y=it.py;it.ph=-t*3;it.vx=it.vy=it.vz=0;}           // posé : il flotte désormais normalement
+    }
+    it.m.position.set(it.px,it.py,it.pz);
+    it.spin+=(3.2-it.spin)*Math.min(1,dt*1.6);
+    it.m.rotation.y+=dt*it.spin;
+    it.m.rotation.x=Math.sin(t*17+it.wob)*.4*Math.min(1,Math.abs(it.vy)/6+.25);   // petit tournoiement en l'air
+    return true;
+  }
   function trySpawn(){
     const a=Math.random()*6.283,r=RMIN+Math.random()*(RMAX-RMIN),x=pl.x+Math.cos(a)*r,z=pl.z+Math.sin(a)*r;
     const g=ground(x,pl.y+STEP+.01,z);
@@ -142,10 +164,14 @@
         }
         continue;
       }
+      if(it.wait>0){it.wait-=dt;if(it.wait<=0){m.visible=true;m.position.set(it.px,it.py,it.pz);}continue;}   // décalage entre deux pièces du butin
+      if(it.lock>0)it.lock-=dt;
+      if(it.drop){if(!stepDrop(it,dt)){remove(i);continue;}}
+      else{m.rotation.y+=dt*3.2;m.position.y=it.y+Math.sin(t*3+it.ph)*.08;m.rotation.x*=Math.exp(-10*dt);}
+      if(it.blinkOwner&&it.lock>0)m.visible=it.lock>.9||Math.floor(t*16)%2===0;else m.visible=true;   // clignote juste avant de redevenir ramassable
       const dx=m.position.x-pl.x,dz=m.position.z-pl.z,d2=dx*dx+dz*dz;
       if(d2>DESPAWN*DESPAWN){remove(i);continue;}
-      m.rotation.y+=dt*3.2;m.position.y=it.y+Math.sin(t*3+it.ph)*.08;
-      if(d2<PICK*PICK&&Math.abs(it.y-(pl.y+1))<2.8){
+      if(!(it.lock>0)&&d2<PICK*PICK&&Math.abs((it.drop?it.py:it.y)-(pl.y+1))<2.8){
         it.flight=0;it.start=m.position.clone();it.startScale=m.scale.clone();
         playPickupSound(it.tier);
         it.flightMaterial=it.coin.material.clone();

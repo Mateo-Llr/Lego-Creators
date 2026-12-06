@@ -59,9 +59,9 @@ function setupFX(){
     // Ambient occlusion d'origine, avec la passe de normales synchronisée sur
     // l'animation des jambes pour éviter l'ancienne silhouette fantôme.
     const ssao=new THREE.SSAOPass(scene,cam,innerWidth,innerHeight);
-    ssao.kernelRadius=1.3;
-    ssao.minDistance=.0002;
-    ssao.maxDistance=.006;
+    ssao.kernelRadius=2.0;
+    ssao.minDistance=.00015;
+    ssao.maxDistance=.010;
     if(window.__brickMakeSSAOMaterial){
       // Selon la version de three.js, SSAOPass dessine aussi une passe de profondeur séparée (depthMaterial) :
       // elle doit suivre la pose animée des jambes au même titre que la passe de normales.
@@ -89,11 +89,11 @@ float l=dot(c,vec3(.299,.587,.114));c=clamp(mix(vec3(l),c,${LOOK.saturation.toFi
 c+=(c*c*(3.-2.*c)-c)*${LOOK.contrast.toFixed(3)};
 l=dot(c,vec3(.299,.587,.114));float hi=smoothstep(.45,1.,l),lo=1.-smoothstep(0.,.45,l);
 c+=(vec3(.025,.012,-.012)*hi+vec3(-.02,-.004,.05)*lo)*${LOOK.split.toFixed(3)};
-vec2 q=vUv-.5;c*=1.-dot(q,q)*.3;gl_FragColor=vec4(clamp(c,0.,1.),1.);}`}));
+vec2 q=vUv-.5;c*=1.-dot(q,q)*.14;gl_FragColor=vec4(clamp(c,0.,1.),1.);}`}));
 
     // Bloom conservé avec ses réglages d'origine : il n'était pas nécessaire
     // de le supprimer pour corriger le décalage de la passe SSAO.
-    composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.08,.55,.9));
+    composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.12,.42,1.12));
     fxaa=new THREE.ShaderPass(THREE.FXAAShader);
     composer.addPass(fxaa);
   }catch(e){
@@ -111,6 +111,10 @@ function resize(ratioChanged){   // ratioChanged : composer.setPixelRatio redime
 }
 addEventListener('resize',()=>resize());resize();setupFX();resize();ui();
 const WORLD_SAVE_KEY='brickworld.world.v1';
+// Une sauvegarde valide existe-t-elle ? Alors on ne génère PAS de monde aléatoire au démarrage : restoreWorldSave() générera
+// directement le bon monde (avant : monde aléatoire + chunks + spawn, puis régénération et téléportation = lag de quelques secondes).
+const initialSeed=(()=>{try{const d=JSON.parse(localStorage.getItem(WORLD_SAVE_KEY)||'null');return d&&d.version===1&&Number.isFinite(d.seed)&&window.BrickBuilder?d.seed:null;}catch(e){return null;}})();
+window.__worldLoading=initialSeed!==null;
 let worldSaveReady=false,worldSaveClock=0,lastWorldSave='';
 const orphanSpecs=[];
 // Sauvegarde incrémentale. Avant : toutes les 2 s, sérialisation de TOUTES les pièces (+ parcours de la scène entière) puis
@@ -144,6 +148,13 @@ async function restoreWorldSave(){
   }catch(e){}
   try{
     if(Number.isFinite(data.seed))generateWorld(data.seed);
+    // Le joueur est placé (et figé, voir la boucle) dès que le bon monde existe : plus de passage par un spawn aléatoire.
+    if(data.player&&[data.player.x,data.player.y,data.player.z].every(Number.isFinite)){
+      pl.x=data.player.x;pl.y=data.player.y;pl.z=data.player.z;pl.vy=0;if(Number.isFinite(data.player.heading))pl.heading=data.player.heading;
+      window.__loadPos={x:pl.x,y:pl.y,z:pl.z};
+      ST.camX=pl.x;ST.camY=pl.y+2.8+characterDimensions().offset;ST.camZ=pl.z;
+      syncExtensionChunks(true);
+    }
     if(Array.isArray(data.parts)){
       // Chaque pièce est chargée isolément : un fichier .dat manquant n'interrompt plus la restauration. Les pièces non
       // chargées sont gardées (orphanSpecs) et réécrites à chaque sauvegarde, au lieu d'être effacées.
@@ -166,8 +177,9 @@ async function restoreWorldSave(){
   }catch(error){console.warn('[Sauvegarde] Restauration partielle :',error);}
 }
 if(window.BrickBuilder){
-  BrickBuilder.initialize().then(async()=>{await restoreWorldSave();worldSaveReady=true;ui();saveWorldNow();})
-    .catch(error=>{console.error('Catalogue de construction indisponible :',error);typeOptions.textContent='Impossible de charger les pièces : '+error.message;});
+  BrickBuilder.initialize().then(async()=>{await partsReady;await restoreWorldSave();worldSaveReady=true;window.__worldLoading=false;ui();saveWorldNow();})
+    .catch(error=>{console.error('Catalogue de construction indisponible :',error);typeOptions.textContent='Impossible de charger les pièces : '+error.message;
+      window.__worldLoading=false;if(!worldReady&&typeof startRandomWorld==='function')partsReady.then(()=>startRandomWorld()).catch(()=>{});});   // secours : jamais de page sans monde
 }
 window.addEventListener('beforeunload',saveWorldNow);
 renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;   // ombres redessinées à la demande (1 image sur 2 si la machine peine)
@@ -206,20 +218,16 @@ function adaptResolution(dt){   // paliers de qualité : descend sous ~30 i/s, r
 }
 
 // ---------- Mouvement : inertie, course, saut variable, animations procédurales ----------
-generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(60);   // premier remplissage : on charge d'abord les chunks proches
-// Pièces LDraw du monde prêtes (world-parts.js) : on reconstruit le MÊME monde (même graine) avec les vraies formes,
-// sauf si le joueur a déjà posé des pièces ; sa position est conservée.
-if(window.WorldParts)WorldParts.ready().then(()=>{
-  if(placedBricks.size||(window.BrickBuilder&&BrickBuilder.serialize().length))return;
-  const s=seed,x=pl.x,y=pl.y,z=pl.z,vy=pl.vy;
-  generateWorld(s);syncExtensionChunks(true);processChunkQueue(60);
-  pl.x=x;pl.y=y;pl.z=z;pl.vy=vy;
-}).catch(()=>{});
+// Le monde n'est plus généré qu'avec de vraies pièces LDraw (world-parts.js) : on attend leur chargement avant la première génération.
+const partsReady=window.WorldParts?WorldParts.ready():Promise.reject(new Error('world-parts.js non chargé'));
+function startRandomWorld(){generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(60);}
+partsReady.then(()=>{if(initialSeed===null)startRandomWorld();})
+  .catch(error=>{window.__worldLoading=false;console.error('[Monde] Pièces LDraw indisponibles, monde non généré :',error);const el=document.getElementById('seed');if(el)el.textContent='Pièces LDraw introuvables : lancer node tools/fetch-parts.mjs';});
 const vel={x:0,z:0},lerpK=(r,dt)=>1-Math.exp(-r*dt);
 const characterDimensions=()=>window.getCharacterDimensions?window.getCharacterDimensions():{height:4.9,offset:0};
 const ST={coyote:0,buf:0,held:false,cut:false,sq:0,st:0,lean:0,roll:0,step:0,shake:0,phase:0,airK:0,wasG:true,dust:0,t:0,
   camX:pl.x,camY:pl.y+2.8+characterDimensions().offset,camZ:pl.z,fov:55,dead:false,deadTimer:0,invuln:0,deathDebris:[]};
-const flashMaterials=[],seenMaterials=new Set(),hitRedMaterial=new THREE.Color(Palette.game.hitFlash);
+var flashMaterials=[],seenMaterials=new Set(),hitRedMaterial=new THREE.Color(Palette.game.hitFlash);
 fig.traverse(mesh=>{
   if(!mesh.isMesh)return;
   const materials=Array.isArray(mesh.material)?mesh.material:[mesh.material];
@@ -243,7 +251,7 @@ function puff(n,spread,up){
 function die(){
   if(ST.dead)return;
   const wallet=typeof window.getStuds==='function'?window.getStuds():0;const dropped=Math.min(2000,Math.floor(wallet/2/10)*10);
-  if(dropped>0){if(window.spendStuds)window.spendStuds(dropped);if(window.spawnStudDrop)window.spawnStudDrop(pl.x,pl.y,pl.z,dropped);}
+  if(dropped>0){if(window.spendStuds)window.spendStuds(dropped);if(window.spawnStudDrop)window.spawnStudDrop(pl.x,pl.y,pl.z,dropped,{owner:'player'});}
   fig.updateMatrixWorld(true);
   const isVisibleInFigure=object=>{
     for(let current=object;current;current=current.parent){
@@ -330,6 +338,7 @@ renderer.domElement.addEventListener('pointerdown',e=>{
   doAttack();
 },{passive:true});
 function newWorld(){
+  if(!window.WorldParts)return;
   let count=window.BrickBuilder?BrickBuilder.serialize().length:0;placedBricks.forEach(list=>{count+=list.length;});
   if(count>0&&!confirm('Créer un nouveau monde ?\nLes '+count+' pièces posées seront effacées (une copie de secours reste dans ce navigateur).'))return;
   try{const saved=localStorage.getItem(WORLD_SAVE_KEY);if(saved)localStorage.setItem(WORLD_SAVE_KEY+'.backup',saved);}catch(error){console.warn('[Sauvegarde] Copie de secours impossible :',error);}
@@ -338,7 +347,8 @@ function newWorld(){
 }
 let slow=0;const clock=new THREE.Clock();
 (function loop(){
-  requestAnimationFrame(loop);const dt=Math.min(.05,clock.getDelta());ST.t+=dt;worldSaveClock+=dt;if(worldSaveClock>=2){worldSaveClock=0;saveWorldNow();}attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt);
+  requestAnimationFrame(loop);const dt=Math.min(.05,clock.getDelta());
+  if(window.__worldLoading&&window.__loadPos){pl.x=__loadPos.x;pl.y=__loadPos.y;pl.z=__loadPos.z;pl.vy=0;vel.x=vel.z=0;}   // pièces posées pas encore reconstruites : on ne bouge ni ne tombeST.t+=dt;worldSaveClock+=dt;if(worldSaveClock>=2){worldSaveClock=0;saveWorldNow();}attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt);
   if(window.BrickBuilder&&typeof BrickBuilder.updatePhysics==='function')BrickBuilder.updatePhysics(dt);
   if(window.VehicleSystem)VehicleSystem.update(dt);
   if(k.a)yaw+=1.8*dt;if(k.e&&!(window.VehicleSystem&&VehicleSystem.isDriving()))yaw-=1.8*dt;
@@ -383,6 +393,17 @@ let slow=0;const clock=new THREE.Clock();
   arms[0].rotation.x=-sw*.85*(1-A)+mix(-1.5,-1.0)*A+idle;arms[1].rotation.x=sw*.85*(1-A)+mix(-1.5,-1.0)*A-idle;
   arms[0].rotation.z=-.4*A;arms[1].rotation.z=.4*A;
    if(attackTime>0){const punch=Math.sin((1-attackTime/.28)*Math.PI);arms[1].rotation.x=-2.65*punch;arms[1].rotation.z=-.22*punch;}
+  // ---- animation du haut du corps : torsion opposée aux jambes, respiration, coup de poing, réception de saut ----
+  ST.land=Math.max(0,(ST.land||0)-dt*2.6);if(hit>6)ST.land=Math.min(1,hit/16);
+  if(attackTime>0){const punchK=Math.sin((1-attackTime/.28)*Math.PI);arms[0].rotation.x+=.7*punchK;}
+  arms[0].rotation.z+=-.55*ST.land;arms[1].rotation.z+=.55*ST.land;                  // bras écartés à la réception
+  if(typeof upperBody!=='undefined'&&!(window.VehicleSystem&&VehicleSystem.isDriving())){
+    const punchTw=attackTime>0?Math.sin((1-attackTime/.28)*Math.PI)*.55:0;
+    ST.twist=(ST.twist||0)+((-sw*.16*(1-A)*Math.min(1,sf)+punchTw)-(ST.twist||0))*lerpK(16,dt);
+    upperBody.rotation.y=ST.twist;
+    upperBody.rotation.x=ST.land*.28+Math.sin(ST.t*1.9)*.012*(1-Math.min(1,sf))+(run&&!air?.05:0)*Math.min(1,sf);
+    upperBody.position.y=.25+Math.sin(ST.t*1.9)*.012*(1-Math.min(1,sf))-ST.land*.05;
+  }
   hipsU.uAL.value=legs[0].rotation.x*.62;hipsU.uAR.value=legs[1].rotation.x*.62;
   let dh=0;
   if(hv>.4){let d=Math.atan2(vel.x,vel.z)-fig.rotation.y;dh=Math.atan2(Math.sin(d),Math.cos(d));fig.rotation.y+=dh*lerpK(air?8:16,dt);}
@@ -443,10 +464,10 @@ let slow=0;const clock=new THREE.Clock();
   skyMat.uniforms.time.value=ST.t;   // dérive des nuages procéduraux (shader du ciel)
   sun.target.position.set(tx,0,tz);
   syncWaterChunks();syncExtensionChunks();
-  processChunkQueue(dt>.034?1.5:(chunkQueue.length+waterQueue.length>30?5:3));   // budget en ms : réduit si l'image est déjà lente, augmenté si beaucoup de chunks attendent
+  processChunkQueue(dt>.040?1.5:(chunkQueue.length+waterQueue.length>180?7:chunkQueue.length+waterQueue.length>60?5:3.5));   // budget adaptatif : priorité à la construction du monde sans bloquer les images
   updateGhost();
   moneyUpdate(dt);
-  if(window.NPCs)NPCs.update(dt);   // PNJ qui se promènent (npc.js)
+  if(window.NPCs&&!window.__worldLoading)NPCs.update(dt);   // PNJ qui se promènent (npc.js)
   frameN++;if((frameN&3)===0)updateStudVisibility();
   adaptResolution(dt);
   if(++shN>=(dt>.040?3:dt>.022?2:1)){shN=0;renderer.shadowMap.needsUpdate=true;}

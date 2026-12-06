@@ -12149,6 +12149,398 @@
         }
       ],
       "connectorMode": "replace"
+    },
+    {
+      "id": "11212",
+      "name": "Plate  3 x  3",
+      "category": "Plaques",
+      "file": "11212.dat",
+      "library": "official"
+    },
+    {
+      "id": "13548",
+      "name": "Slope Brick 45  2 x  2 Double Convex with 45 Corner",
+      "category": "Briques",
+      "file": "13548.dat",
+      "library": "official"
+    },
+    {
+      "id": "19119c01",
+      "name": "Plant Flower Stem with Bar and  6 Stems Green with  6 Flowers",
+      "category": "Pièces spéciales",
+      "file": "19119c01.dat",
+      "library": "official"
+    },
+    {
+      "id": "2431",
+      "name": "Tile  1 x  4 with Groove",
+      "category": "Tuiles",
+      "file": "2431.dat",
+      "library": "official"
+    },
+    {
+      "id": "2435",
+      "name": "Plant Tree Pyramidal  3 x  3 x  4",
+      "category": "Pièces spéciales",
+      "file": "2435.dat",
+      "library": "official"
+    },
+    {
+      "id": "3004",
+      "name": "Brick  1 x  2",
+      "category": "Briques",
+      "file": "3004.dat",
+      "library": "official"
+    },
+    {
+      "id": "3006",
+      "name": "Brick  2 x 10",
+      "category": "Briques",
+      "file": "3006.dat",
+      "library": "official"
+    },
+    {
+      "id": "3007",
+      "name": "Brick  2 x  8",
+      "category": "Briques",
+      "file": "3007.dat",
+      "library": "official"
+    },
+    {
+      "id": "3008",
+      "name": "Brick  1 x  8",
+      "category": "Briques",
+      "file": "3008.dat",
+      "library": "official"
+    },
+    {
+      "id": "3009",
+      "name": "Brick  1 x  6",
+      "category": "Briques",
+      "file": "3009.dat",
+      "library": "official"
+    },
+    {
+      "id": "3010",
+      "name": "Brick  1 x  4",
+      "category": "Briques",
+      "file": "3010.dat",
+      "library": "official"
+    },
+    {
+      "id": "3021",
+      "name": "Plate  2 x  3",
+      "category": "Plaques",
+      "file": "3021.dat",
+      "library": "official"
+    },
+    {
+      "id": "3022",
+      "name": "Plate  2 x  2",
+      "category": "Plaques",
+      "file": "3022.dat",
+      "library": "official"
+    },
+    {
+      "id": "3023",
+      "name": "~Moved to 3023b",
+      "category": "Pièces spéciales",
+      "file": "3023.dat",
+      "library": "official"
+    },
+    {
+      "id": "30294c01",
+      "name": "Rock  4 x  4 x  3",
+      "category": "Pièces spéciales",
+      "file": "30294c01.dat",
+      "library": "official"
+    },
+    {
+      "id": "3031",
+      "name": "Plate  4 x  4",
+      "category": "Plaques",
+      "file": "3031.dat",
+      "library": "official"
+    },
+    {
+      "id": "3032",
+      "name": "Plate  4 x  6",
+      "category": "Plaques",
+      "file": "3032.dat",
+      "library": "official"
+    },
+    {
+      "id": "3034",
+      "name": "Plate  2 x  8",
+      "category": "Plaques",
+      "file": "3034.dat",
+      "library": "official"
+    },
+    {
+      "id": "3035",
+      "name": "Plate  4 x  8",
+      "category": "Plaques",
+      "file": "3035.dat",
+      "library": "official"
+    },
+    {
+      "id": "3036",
+      "name": "Plate  6 x  8",
+      "category": "Plaques",
+      "file": "3036.dat",
+      "library": "official"
+    },
+    {
+      "id": "3039",
+      "name": "Slope Brick 45  2 x  2",
+      "category": "Briques",
+      "file": "3039.dat",
+      "library": "official"
+    },
+    {
+      "id": "3040b",
+      "name": "Slope Brick 45  2 x  1",
+      "category": "Briques",
+      "file": "3040b.dat",
+      "library": "official"
+    },
+    {
+      "id": "3069b",
+      "name": "Tile  1 x  2 with Groove",
+      "category": "Tuiles",
+      "file": "3069b.dat",
+      "library": "official"
+    },
+    {
+      "id": "32607",
+      "name": "Plate  1 x  1 Round with  3 Leaves",
+      "category": "Plaques",
+      "file": "32607.dat",
+      "library": "official"
+    },
+    {
+      "id": "3460",
+      "name": "Plate  1 x  8",
+      "category": "Plaques",
+      "file": "3460.dat",
+      "library": "official"
+    },
+    {
+      "id": "3471",
+      "name": "Plant Tree Pyramidal  4 x  4 x  6.667 Type 1",
+      "category": "Pièces spéciales",
+      "file": "3471.dat",
+      "library": "official"
+    },
+    {
+      "id": "3622",
+      "name": "Brick  1 x  3",
+      "category": "Briques",
+      "file": "3622.dat",
+      "library": "official"
+    },
+    {
+      "id": "3623",
+      "name": "Plate  1 x  3",
+      "category": "Plaques",
+      "file": "3623.dat",
+      "library": "official"
+    },
+    {
+      "id": "3666",
+      "name": "Plate  1 x  6",
+      "category": "Plaques",
+      "file": "3666.dat",
+      "library": "official"
+    },
+    {
+      "id": "3710",
+      "name": "Plate  1 x  4",
+      "category": "Plaques",
+      "file": "3710.dat",
+      "library": "official"
+    },
+    {
+      "id": "3795",
+      "name": "Plate  2 x  6",
+      "category": "Plaques",
+      "file": "3795.dat",
+      "library": "official"
+    },
+    {
+      "id": "3832",
+      "name": "Plate  2 x 10",
+      "category": "Plaques",
+      "file": "3832.dat",
+      "library": "official"
+    },
+    {
+      "id": "3958",
+      "name": "Plate  6 x  6",
+      "category": "Plaques",
+      "file": "3958.dat",
+      "library": "official"
+    },
+    {
+      "id": "4162",
+      "name": "Tile  1 x  8",
+      "category": "Tuiles",
+      "file": "4162.dat",
+      "library": "official"
+    },
+    {
+      "id": "52211",
+      "name": "Plant Tree Pyramidal  4 x  4 x  6.667 Type 2",
+      "category": "Pièces spéciales",
+      "file": "52211.dat",
+      "library": "official"
+    },
+    {
+      "id": "6082",
+      "name": "Panel  4 x 10 x  6 Rock Rectangular",
+      "category": "Pièces spéciales",
+      "file": "6082.dat",
+      "library": "official"
+    },
+    {
+      "id": "6083",
+      "name": "Panel  3 x  8 x  7 Rock Triangular",
+      "category": "Pièces spéciales",
+      "file": "6083.dat",
+      "library": "official"
+    },
+    {
+      "id": "6148",
+      "name": "Plant Palm Leaf Small",
+      "category": "Pièces spéciales",
+      "file": "6148.dat",
+      "library": "official"
+    },
+    {
+      "id": "6157",
+      "name": "Plate  2 x  2 with 2 Wheel Pins Extended without Wishbones",
+      "category": "Plaques",
+      "file": "6157.dat",
+      "library": "official"
+    },
+    {
+      "id": "6636",
+      "name": "Tile  1 x  6",
+      "category": "Tuiles",
+      "file": "6636.dat",
+      "library": "official"
+    },
+    {
+      "id": "10201",
+      "name": "Bracket  1 x  2 -  1 x  4 with Rounded Corners",
+      "category": "Supports et équerres",
+      "file": "10201.dat",
+      "library": "official"
+    },
+    {
+      "id": "21731",
+      "name": "Bracket  1 x  2 -  2 x  4",
+      "category": "Supports et équerres",
+      "file": "21731.dat",
+      "library": "official"
+    },
+    {
+      "id": "2412b",
+      "name": "Tile  1 x  2 Grille with Groove",
+      "category": "Tuiles",
+      "file": "2412b.dat",
+      "library": "official"
+    },
+    {
+      "id": "2441",
+      "name": "Car Base  7 x  4 x  0.667",
+      "category": "Pièces spéciales",
+      "file": "2441.dat",
+      "library": "official"
+    },
+    {
+      "id": "28964",
+      "name": "Bracket  5 x  2 x  2.333 with Inside Fillets with Reinforced Bottom",
+      "category": "Supports et équerres",
+      "file": "28964.dat",
+      "library": "official"
+    },
+    {
+      "id": "30028b",
+      "name": "Tyre  8/ 40 x  8 Slick Smooth",
+      "category": "Pièces spéciales",
+      "file": "30028b.dat",
+      "library": "official"
+    },
+    {
+      "id": "3788",
+      "name": "Car Mudguard  2 x  4",
+      "category": "Pièces spéciales",
+      "file": "3788.dat",
+      "library": "official"
+    },
+    {
+      "id": "3821",
+      "name": "Door  1 x  3 x  1 Right",
+      "category": "Pièces spéciales",
+      "file": "3821.dat",
+      "library": "official"
+    },
+    {
+      "id": "3822",
+      "name": "Door  1 x  3 x  1 Left",
+      "category": "Pièces spéciales",
+      "file": "3822.dat",
+      "library": "official"
+    },
+    {
+      "id": "44728",
+      "name": "Bracket  1 x  2 -  2 x  2 Down",
+      "category": "Supports et équerres",
+      "file": "44728.dat",
+      "library": "official"
+    },
+    {
+      "id": "45677",
+      "name": "Wedge  4 x  4 x  0.667 Curved",
+      "category": "Pièces spéciales",
+      "file": "45677.dat",
+      "library": "official"
+    },
+    {
+      "id": "4865a",
+      "name": "Panel  1 x  2 x  1 with Square Corners",
+      "category": "Pièces spéciales",
+      "file": "4865a.dat",
+      "library": "official"
+    },
+    {
+      "id": "54200",
+      "name": "Slope Brick 31  1 x  1 x  0.667",
+      "category": "Briques",
+      "file": "54200.dat",
+      "library": "official"
+    },
+    {
+      "id": "57783",
+      "name": "Windscreen  3 x  4 x  1.333",
+      "category": "Pièces spéciales",
+      "file": "57783.dat",
+      "library": "official"
+    },
+    {
+      "id": "60481a",
+      "name": "Slope Brick 65  2 x  1 x  2 with Symmetric Stud Holder",
+      "category": "Briques",
+      "file": "60481a.dat",
+      "library": "official"
+    },
+    {
+      "id": "74967",
+      "name": "Wheel Rim  8 x  8 Notched Hole, Reinforced Back",
+      "category": "Pièces spéciales",
+      "file": "74967.dat",
+      "library": "official"
     }
   ]
 }

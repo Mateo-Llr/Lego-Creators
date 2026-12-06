@@ -1,4 +1,4 @@
-// === AUTO-DISPONIBILITÉ:DÉBUT (généré par tools/check-presets.mjs — ne pas modifier à la main) ===
+// === AUTO-DISPONIBILITÉ:DÉBUT (généré par tools/ldraw-tool.mjs — ne pas modifier à la main) ===
 window.BRICKWORLD_UNAVAILABLE_PARTS=["13195pb01.dat","3626cpb0892.dat","3626cpb1029.dat","3626cpb1892.dat","3626cpr1960.dat","3626pb0532.dat","3626pb0888.dat","3626pb1888.dat","3626pb1889.dat","3626pb2447.dat","3678bpb056.dat","970c00pb0104.dat","970c00pb0283.dat","970c00pb0787.dat","970c00pb0794.dat","970c00pb0915.dat","970c00pb1895.dat","970c02pb12.dat","970c155pb07.dat","970c85pb32.dat","973c03h12pr2713.dat","973c26h20pr2367.dat","973pb2113c01.dat","973pb3398c01.dat","973ptn.dat"];
 // === AUTO-DISPONIBILITÉ:FIN ===
 
@@ -9,7 +9,6 @@ window.BRICKWORLD_PRESET_PARTS={
     {file:'19729p02.dat',name:'Steve (Minecraft)',directory:'heads',customHead:false,library:'official'},
     {file:'12607p01.dat',name:'Leonardo',directory:'heads',customHead:false,library:'official'},
     {file:'12607p03.dat',name:'Michelangelo',directory:'heads',customHead:false,library:'official'},
-    {file:'12607.dat',name:'Tête tortue standard',directory:'heads',customHead:false,library:'official'},
     // Nouveaux personnages ajoutés
     {file:'3626bp01.dat',name:'Emmet (LEGO Movie)',directory:'heads',customHead:false,library:'official'},
     {file:'3626cpb1029.dat',name:'Wyldstyle (LEGO Movie)',directory:'heads',customHead:false,library:'unofficial'},
@@ -96,33 +95,25 @@ window.BRICKWORLD_PRESETS=[
   {name:'Donatello',subtitle:'Tortue ninja',neck:'12609.dat',head:'12607p04.dat',torso:'76382ptd.dat',legs:'73200bpx7.dat',
     skin:0x58AB41,colors:{torso:0x58AB41,sleeves:0x58AB41,legs:0x58AB41}},
   {name:'Emmet',subtitle:'LEGO Movie',head:'3626bp01.dat',torso:'76382p8i.dat',legs:'73200bp8h.dat',helmet:'16175p01.dat',
-    skin:0xF5CD2F,colors:{torso:0xD67923,sleeves:0x1E5AA8,legs:0xD67923,hair:0xD67923}},
+    skin:0xF5CD2F,colors:{torso:0xD67923,sleeves:0x0E3E9A,legs:0xD67923,hair:0xD67923}},
   {name:'Wyldstyle',subtitle:'LEGO Movie',head:'3626cp81.dat',torso:'76382pu1.dat',legs:'73200bp6g.dat',hair:'15427p01.dat',
     skin:0xFAC80A,colors:{torso:0x000000,sleeves:0x000000,legs:0x000000,hair:0x1B2A34}},
-  {name:'Batman',subtitle:'LEGO Movie',head:'3626cpr1960.dat',torso:'76382pc7.dat',legs:'970c85pb32.dat',
+  {name:'Batman',subtitle:'LEGO Movie',head:'28621p04.dat',torso:'76382pc7.dat',legs:'73200b.dat',helmet:'3320.dat',
     skin:0xF5CD2F,colors:{torso:0x05131D,sleeves:0x05131D,legs:0x05131D}},
-  {name:'Maître Splinter',subtitle:'Tortues Ninja',head:'12611.dat',torso:'973c03h12pr2713.dat',legs:'3678bpb056.dat',
+  {name:'Maître Splinter',subtitle:'Tortues Ninja',head:'12611.dat',torso:'76382.dat',legs:'73200b.dat',
     skin:0x958A73,colors:{torso:0x958A73,sleeves:0x958A73,legs:0x582A12}},
   {name:'Laval',subtitle:'Chima',head:'3626cp10.dat',torso:'76382paz.dat',legs:'73200b.dat',helmet:'11129p01.dat',
     skin:0xD7BA8C,colors:{torso:0xF5CD2F,sleeves:0xF5CD2F,legs:0xE4CD9E,hair:0x720012}},
-  {name:'Cragger',subtitle:'Chima',head:'3626pb0888.dat',torso:'973pb2113c01.dat',legs:'970c155pb07.dat',
-    skin:0x237841,colors:{torso:0x237841,sleeves:0x237841,legs:0x237841}},
-  {name:'Kai',subtitle:'Ninjago',head:'3626pb1889.dat',torso:'76382p0y.dat',legs:'970c00pb0794.dat',
-    skin:0xF5CD2F,colors:{torso:0xCE0E2D,sleeves:0xCE0E2D,legs:0xCE0E2D}},
-  {name:'Jay',subtitle:'Ninjago',head:'3626cpb1892.dat',torso:'76382pn4.dat',legs:'970c00pb0915.dat',
-    skin:0xF5CD2F,colors:{torso:0x0055BF,sleeves:0x0055BF,legs:0x0055BF}},
-  {name:'Cole',subtitle:'Ninjago',head:'3626pb0532.dat',torso:'76382p0z.dat',legs:'970c00pb0104.dat',
-    skin:0xF5CD2F,colors:{torso:0x000000,sleeves:0x000000,legs:0x000000}},
-  {name:'Zane',subtitle:'Ninjago',head:'3626pb2447.dat',torso:'76382pnd.dat',legs:'970c00pb0787.dat',
-    skin:0xF5CD2F,colors:{torso:0xFFFFFF,sleeves:0xFFFFFF,legs:0xFFFFFF}},
-  {name:'Nya',subtitle:'Ninjago',disabled:true,disabledReason:'head: même fichier que Jay ; il faut la vraie référence de la tête de Nya',head:'3626cpb1892.dat',torso:'973pb3398c01.dat',legs:'970c00pb1895.dat',
-    skin:0xF5CD2F,colors:{torso:0xCE0E2D,sleeves:0xCE0E2D,legs:0xCE0E2D}},
-  {name:'Lloyd',subtitle:'Ninjago',head:'3626pb1888.dat',torso:'76382pn3.dat',legs:'73200bpn2.dat',
-    skin:0xF5CD2F,colors:{torso:0x4B9F4A,sleeves:0x4B9F4A,legs:0x4B9F4A}},
   {name:'Maître Yoda',subtitle:'Star Wars',head:'41880.dat',torso:'76382prg.dat',legs:'41879a.dat',
     skin:0x708E7C,colors:{torso:0xD7BA8C,sleeves:0xD7BA8C,legs:0xD7BA8C}},
   {name:'Extraterrestre',subtitle:'Toy Story',head:'87769p04.dat',torso:'76382.dat',legs:'41879a.dat',
-    skin:0x4B9F4A,colors:{torso:0x0055BF,sleeves:0x0055BF,legs:0x0055BF}}
+    skin:0x4B9F4A,colors:{torso:0x0055BF,sleeves:0x0055BF,legs:0x0055BF}},
+  {name:'Benny',subtitle:'LEGO Movie',head:'3626bp01.dat',torso:'76382p90.dat',legs:'73200b.dat',helmet:'50665.dat',
+    skin:0xFAC80A,colors:{torso:0x1E5AA8,sleeves:0x1E5AA8,legs:0x1E5AA8,hair:0x1E5AA8}},
+  {name:'Kai',subtitle:'Ninjago',head:'3626cp0k.dat',torso:'76382p0y.dat',legs:'73200bp05.dat',helmet:'30177.dat',
+    skin:0xFAC80A,colors:{torso:0xB40000,sleeves:0xB40000,legs:0xB40000,hair:0xB40000}},
+  {name:'Cole',subtitle:'',head:'3626cp0l.dat',torso:'76382p0z.dat',legs:'73200bp06.dat',helmet:'19857.dat',
+    skin:0xFAC80A,colors:{torso:0xF4F4F4,sleeves:0xF4F4F4,legs:0xF4F4F4,hair:0xF4F4F4}}
 ];
 // === PRESETS:FIN ===
 

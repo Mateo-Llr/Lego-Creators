@@ -16,12 +16,27 @@
 
 // ---------- 1. Palette LEGO : [ID LEGO, nom officiel, nom BrickLink, hex] ----------
 const PAL=[
-  [1,'White','White',0xFFFFFF],[26,'Black','Black',0x1B2A34],[21,'Bright Red','Red',0xB40000],[23,'Bright Blue','Blue',0x1E5AA8],[24,'Bright Yellow','Yellow',0xFAC80A],[28,'Dark Green','Green',0x00852B],[106,'Bright Orange','Orange',0xD67923],[192,'Reddish Brown','Reddish Brown',0x5F3109],
-  [194,'Medium Stone Grey','Light Bluish Gray',0x969696],[199,'Dark Stone Grey','Dark Bluish Gray',0x646464],[2,'Grey','Light Gray',0x8A928D],[27,'Dark Grey','Dark Gray',0x545955],[5,'Brick Yellow','Tan',0xD7BA8C],[138,'Sand Yellow','Dark Tan',0x897D62],[308,'Dark Brown','Dark Brown',0x352100],[312,'Medium Nougat','Medium Nougat',0xAA7D55],[18,'Nougat','Flesh / Nougat',0xBB805A],[283,'Light Nougat','Light Nougat',0xF6D7B3],
-  [140,'Earth Blue','Dark Blue',0x19325A],[102,'Medium Blue','Medium Blue',0x7396C8],[322,'Medium Azur','Medium Azure',0x68C3E2],[321,'Dark Azur','Dark Azure',0x469BC3],[212,'Light Royal Blue','Bright Light Blue',0x9DC3F7],[135,'Sand Blue','Sand Blue',0x70819A],[107,'Bright Bluish Green','Dark Turquoise',0x008F9B],
+  [1,'White','White',0xF4F4F4],[26,'Black','Black',0x1B2A34],[21,'Bright Red','Red',0xB40000],[23,'Bright Blue','Blue',0x1E5AA8],[24,'Bright Yellow','Yellow',0xFAC80A],[28,'Dark Green','Green',0x00852B],[106,'Bright Orange','Orange',0xD67923],[192,'Reddish Brown','Reddish Brown',0x5F3109],
+  [194,'Medium Stone Grey','Light Bluish Gray',0x969696],[199,'Dark Stone Grey','Dark Bluish Gray',0x646464],[2,'Grey','Light Gray',0x8A928D],[27,'Dark Grey','Dark Gray',0x545955],[5,'Brick Yellow','Tan',0xD7BA8C],[138,'Sand Yellow','Dark Tan',0x897D62],[308,'Dark Brown','Dark Brown',0x352100],[312,'Medium Nougat','Medium Nougat',0xAA7D55],[18,'Nougat','Flesh / Nougat',0xBB805A],[283,'Light Nougat','Light Nougat',0xFFC995],
+  [140,'Earth Blue','Dark Blue',0x19325A],[102,'Medium Blue','Medium Blue',0x7396C8],[322,'Medium Azur','Medium Azure',0x68C3E2],[321,'Dark Azur','Dark Azure',0x469BC3],[212,'Light Royal Blue','Bright Light Blue',0x9DC3F7],[135,'Sand Blue','Sand Blue',0x70819A],[107,'Bright Bluish Green','Dark Turquoise',0x069D9F],
   [141,'Earth Green','Dark Green',0x00451A],[37,'Bright Green','Bright Green',0x58AB41],[119,'Bright Yellowish Green','Lime',0xA5CA18],[326,'Spring Yellowish Green','Yellowish Green',0xE2F99A],[151,'Sand Green','Sand Green',0x708E7C],[330,'Olive Green','Olive Green',0x77774E],
-  [154,'New Dark Red','Dark Red',0x720012],[353,'Vibrant Coral','Coral',0xFF6D77],[222,'Light Purple','Bright Pink',0xFF9ECD],[221,'Bright Purple','Dark Pink',0xC8509B],[124,'Bright Reddish Violet','Magenta',0x901F76],[268,'Medium Lilac','Dark Purple',0x441A91],[324,'Medium Lavender','Medium Lavender',0x9675B4],[325,'Lavender','Lavender',0xCDA4DE],
-  [191,'Flame Yellowish Orange','Bright Light Orange',0xFCAC00],[226,'Cool Yellow','Bright Light Yellow',0xFFEC6C],[368,'Vibrant Yellow','Vibrant Yellow',0xEBD800],[38,'Dark Orange','Dark Orange',0xA83D15]
+  [154,'New Dark Red','Dark Red',0x720012],[353,'Vibrant Coral','Coral',0xFF6D77],[222,'Light Purple','Bright Pink',0xFF9ECD],[221,'Bright Purple','Dark Pink',0xD3359D],[124,'Bright Reddish Violet','Magenta',0x901F76],[268,'Medium Lilac','Dark Purple',0x441A91],[324,'Medium Lavender','Medium Lavender',0xA06EB9],[325,'Lavender','Lavender',0xCDA4DE],
+  [191,'Flame Yellowish Orange','Bright Light Orange',0xFCAC00],[226,'Cool Yellow','Bright Light Yellow',0xFFEC6C],[368,'Vibrant Yellow','Vibrant Yellow',0xEDFF21],[38,'Dark Orange','Dark Orange',0x91501C],
+  // Couleurs solides supplémentaires issues de LDConfig.ldr (LDraw Official Library, mise à jour 2024-04-05).
+  [45,'Light Blue','Light Blue',0x97CBD9],[6,'Light Green','Light Green',0xADD9A8],[3,'Light Yellow','Light Yellow',0xFFD67F],
+  [39,'Light Bluish Violet','Light Violet',0xAFBED6],[104,'Bright Violet','Purple',0x671F81],[196,'Dark Royal Blue','Dark Blue Violet',0x0E3E9A],
+  [29,'Medium Green','Medium Green',0x7FC475],[223,'Light Pink','Light Pink',0xFECCCF],[217,'Brown','Light Brown',0x7B5D41],
+  [100,'Light Red','Light Salmon',0xF9B7A5],[110,'Bright Bluish Violet','Violet',0x26469A],[112,'Medium Bluish Violet','Medium Violet',0x4861AC],
+  [115,'Medium Yellowish Green','Medium Lime',0xB7D425],[118,'Light Bluish Green','Aqua',0x9CD6CC],[120,'Light Yellowish Green','Light Lime',0xDEEA92],
+  [125,'Light Orange','Light Orange',0xF9A777],[128,'Dark Nougat','Dark Nougat',0xAD6140],[208,'Light Stone Grey','Very Light Bluish Gray',0xC8C8C8],
+  [216,'Rust','Rust',0x872B17],[218,'Reddish Lilac','Reddish Lilac',0x8E5597],[219,'Lilac','Lilac',0x564E9D],
+  [232,'Dove Blue','Sky Blue',0x77C9D8],[295,'Flamingo Pink','Flamingo Pink',0xFF94C2],[11,'Maersk Blue','Maersk Blue',0xABD9FF],
+  [153,'Sand Red','Sand Red',0x88605E],[16,'Medium Dark Pink','Medium Dark Pink',0xF785B1],[12,'Earth Orange','Earth Orange',0xD86D2C],
+  [370,'Medium Brown','Medium Brown',0x755945],[371,'Warm Tan','Medium Tan',0xCCA373],[136,'Sand Violet','Sand Purple',0x75657D],
+  [402,'Reddish Orange','Reddish Orange',0xCA4C0B],
+  [422,'Sienna Brown','Sienna Brown',0x915C3C],[432,'Umber Brown','Umber Brown',0x543F33],[4,'Fabuland Brown','Fabuland Brown',0xD27744],
+  [105,'Bright Yellowish Orange','Medium Orange',0xF58624],[103,'Light Grey','Very Light Gray',0xBCB4A5],
+  [13,'Red Orange','Fabuland Red',0xFF8014],[19,'Light Brown','Fabuland Orange',0xCF8A47],[14,'Pastel Green','Fabuland Lime',0x78FC78]
 ];
 const COLORS=PAL.map(c=>c[3]), NAMES=PAL.map(c=>c[1]+' / '+c[2]+' ('+c[0]+')');
 
@@ -53,9 +68,9 @@ const Palette=(()=>{
   const game=Object.freeze({
     // terrain
     grass:hex('Bright Green'), grassDark:0x4AA23B,                // 2e vert du terrain : même famille franche que le vert clair (pas d'olive terne)
-    sand:hex('Tan'), rockLight:hex('Light Bluish Gray'), rockDark:hex('Dark Bluish Gray'), snow:hex('White'),
+    sand:hex('Tan'), sandRed:hex('Sand Red'), sandDark:hex('Dark Tan'), rockLight:hex('Light Bluish Gray'), rockDark:hex('Dark Bluish Gray'), snow:hex('White'),
     // terrain lointain (simplifié, évite le scintillement)
-    farRock:0x8A8A8A, farGrass:0x4FA53C,                       // lointain : moyenne des deux verts (évite le scintillement, sans assombrir l'horizon)
+    farTone:.94,                                                // terrain lointain : coloré par la MOYENNE des vraies couleurs du terrain ci-dessus, × ce facteur (≈ ombrage des tenons et de l'occlusion ambiante du terrain détaillé ; 1 = plus clair)
     water:0x3AA6D8, groundBounce:0x4A6A30,                        // eau ; rebond vert de l'herbe dans les reflets
     // nature
     leafLight:hex('Lime'), leafDark:hex('Bright Green'), trunk:hex('Dark Brown'), cactus:hex('Bright Green'),

@@ -468,5 +468,15 @@ window.BRICKWORLD_CUSTOM_HEADS = Object.freeze([
       0,
       0
     ]
+  },
+  {
+    "file": "87769p04.dat",
+    "name": "Minifig Head Toy Story Alien with White Eyes and Black Pupils with Glare Pattern",
+    "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
   }
 ]);

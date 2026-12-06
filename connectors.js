@@ -7,7 +7,8 @@
   const PITCH=20,LATTICE_MAX=32,CAVITY_MIN_DEPTH=3.5,CAVITY_RING=3,STUD_RADIUS=6,RIM_DISTANCE=15;
   // 'wpin' / 'whole' : pion de roue (axe à tête, ex. 6157 / châssis 12622) et trou à encoche de jante (ex. 6014b).
   // Famille à part : un axe ordinaire (bar) ne doit pas se glisser dans un trou de roue, ni l'inverse.
-  const compatibleTypes={stud:'socket',socket:'stud',bar:'clip',clip:'bar',wpin:'whole',whole:'wpin'};
+  // 'tyre' (alésage d'un pneu) / 'rim' (flasque d'une jante) : famille à part, centrée sur l'axe de la roue (voir wheelSeats()).
+  const compatibleTypes={stud:'socket',socket:'stud',bar:'clip',clip:'bar',wpin:'whole',whole:'wpin',tyre:'rim',rim:'tyre'};
   const WHEEL_RADIUS=4,WHEEL_TOLERANCE=.35;   // fût 4 LDU, tête 4.2–4.3 : la tolérance habituelle (0.2) coupait la tête du pion
   const axisNames=['x','y','z'];
 
@@ -287,6 +288,15 @@
           clusters.forEach(c=>{if(c.count>=2&&(!best||c.count>best.count||(c.count===best.count&&c.gap<best.gap)))best=c;});
           return best?best.coord:null;
         };
+        const POCKET_REACH=100;
+        const pocketEnclosed=(u,v,open,ceiling)=>{
+          const point=[0,0,0];point[axis]=(open+ceiling)/2;point[a1]=u;point[a2]=v;
+          for(const lateral of [a1,a2])for(const direction of [-1,1]){
+            const hit=firstHit(vertices,triangles,lateral,point[(lateral+1)%3],point[(lateral+2)%3],point[lateral],direction);
+            if(!hit||!hit.front||hit.t>POCKET_REACH)return false;
+          }
+          return true;
+        };
         const rimCache=new Map();
         const rimAt=plane=>{
           const key=Math.round(plane*10);let list=rimCache.get(key);
@@ -294,9 +304,19 @@
           return list;
         };
         const valid=(u,v)=>{
-          const middle=firstHit(vertices,triangles,axis,u,v,start,dir);
-          if(!middle||!middle.front||middle.t<CAVITY_MIN_DEPTH)return null;
-          if(firstHit(vertices,triangles,axis,u,v,start,-dir))return null;
+          let middle=firstHit(vertices,triangles,axis,u,v,start,dir),ringDepth=0;
+          // Plafond percé au centre (trou de pion, tube creux : pièce à tenon étoilé 11609…) : le rayon central traverse.
+          // On se fie alors à l'anneau de rayon 3 pour mesurer le plafond.
+          if(!middle||!middle.front||middle.t<CAVITY_MIN_DEPTH){
+            let n=0,sum=0;
+            for(let k=0;k<8;k++){
+              const a=k*Math.PI/4,h=firstHit(vertices,triangles,axis,u+Math.cos(a)*3,v+Math.sin(a)*3,start,dir);
+              if(h&&h.front&&h.t>=CAVITY_MIN_DEPTH){n++;sum+=h.t;}
+            }
+            if(n<8||(middle&&middle.front===false&&middle.t<CAVITY_MIN_DEPTH))return null;
+            middle={t:sum/n,front:true};ringDepth=middle.t;
+          }
+          if(!ringDepth&&firstHit(vertices,triangles,axis,u,v,start,-dir))return null;
           const ceiling=start+middle.t*dir,plane=openingPlane(u,v,ceiling);
           // La pièce doit border l'ouverture : on cherche le bord sur le plan d'ouverture (et non sur le bord de la boîte englobante).
           if(!(plane===null?rim:rimAt(plane)).some(([x,y])=>Math.hypot(x-u,y-v)<=RIM))return null;
@@ -310,7 +330,11 @@
           }
           // Tolérance légère : les bords chanfreinés et les parois fines de certaines pièces ne forment pas
           // un anneau parfaitement continu à 3/5 LDU (cas de la 99207).
-          return r3>=7&&r5>=3?{middle,plane,ceiling}:null;
+          if(r3>=7&&r5>=3)return {middle,plane,ceiling};
+          // Plafond ajouré (tuile « grille » 2412b, plaques à fentes) : les rayons de l'anneau traversent les fentes.
+          // Le creux est accepté s'il est fermé latéralement : à mi-profondeur, un rayon dans chacune des 4 directions
+          // du plan de la grille rencontre une paroi tournée vers le creux.
+          return pocketEnclosed(u,v,plane===null?endpoint:plane,ceiling)?{middle,plane,ceiling}:null;
         };
         phases.forEach(([pu,pv])=>{
           const u0=minimum[a1]+mod(pu-minimum[a1]),v0=minimum[a2]+mod(pv-minimum[a2]);
@@ -412,8 +436,72 @@
     connectors.push(...buildSockets(data,uniqueStuds));
     // Tenons longs (axes, pions de spoiler…) et trous traversants / latéraux (trous de pion Technic) : voir cylinderFeatures().
     // (placés en tête : à position égale, le pion complet — profondeur réelle — l'emporte sur le « tenon » de 4 LDU de detect())
-    const final=collapseLines(deduplicate([...cylinderFeatures(data),...connectors]));
+    const cylinders=cylinderFeatures(data);
+    let final=collapseLines(deduplicate([...cylinders,...wheelSeats(data,cylinders),...connectors]));
+    if(!final.length)final=fallbackSockets(data);   // dernier recours : rien détecté du tout
     return {connectors:final,boxes:bodyBoxes(data,final),bounds:{min:data.minimum,max:data.maximum}};
+  }
+
+  // ---------- Pneu ↔ jante ----------
+  // Un pneu se glisse sur une jante : aucun tenon ni creux de grille, seulement des cylindres coaxiaux. On les reconnaît à leur profil radial.
+  //  - JANTE : paroi tournée vers l'extérieur, de rayon R1 = rayon maximal de la pièce (les flasques), avec une gorge un peu plus étroite
+  //    (R2 entre R1-4 et R1-1) et un moyeu plein près de l'axe. Connecteur « rim » (sortant), un par sens de l'axe, au centre de la pièce.
+  //  - PNEU : anneau creux (aucun sommet près de l'axe) dont l'alésage a deux niveaux : talons de rayon R1 sur les bords, rayon R2 plus
+  //    étroit au milieu. Connecteur « tyre » (entrant) de rayon R1, au centre de la pièce.
+  // Les deux se posent centre sur centre, axes opposés : même mécanique que les autres connecteurs (connect()).
+  function wheelSeats(data,cylinders){
+    const {vertices,minimum,maximum}=data,center=minimum.map((v,i)=>(v+maximum[i])/2),out=[];
+    for(let axis=0;axis<3;axis++){
+      const ra=[(axis+1)%3,(axis+2)%3],levels=new Map();
+      let reach=0,nearest=Infinity;
+      vertices.forEach(({point,normal})=>{
+        const u=point.getComponent(ra[0])-center[ra[0]],v=point.getComponent(ra[1])-center[ra[1]],d=Math.hypot(u,v);
+        reach=Math.max(reach,d);nearest=Math.min(nearest,d);
+        if(Math.abs(normal.getComponent(axis))>.35||d<3)return;
+        const key=Math.round(d*5)/5;let e=levels.get(key);
+        if(!e){e={radius:d,count:0,score:0,bins:new Set(),lo:Infinity,hi:-Infinity};levels.set(key,e);}
+        e.count++;e.score+=(normal.getComponent(ra[0])*u+normal.getComponent(ra[1])*v)/d;
+        e.bins.add(Math.floor((Math.atan2(v,u)+Math.PI)*16/(2*Math.PI)));
+        const along=point.getComponent(axis);e.lo=Math.min(e.lo,along);e.hi=Math.max(e.hi,along);
+      });
+      const walls=[...levels.values()].filter(e=>e.count>=16&&e.bins.size>=12&&Math.abs(e.score/e.count)>.6&&e.hi-e.lo>=2);
+      const outward=walls.filter(e=>e.score>0).sort((a,b)=>b.radius-a.radius),inward=walls.filter(e=>e.score<0).sort((a,b)=>b.radius-a.radius);
+      // Alésage en deux niveaux (talons / milieu) : un niveau de rayon R1-4…R1-1 doit exister (parois mêlées comprises : sur une jante, la gorge
+      // porte des parois dans les deux sens, son score radial moyen est donc faible).
+      const stepped=R1=>[...levels.values()].some(e=>e.radius>=R1-4&&e.radius<=R1-1&&e.count>=16&&e.bins.size>=8);
+      // Une jante porte toujours le trou à encoche du châssis (« whole ») ou le pion de roue sur son axe : cela la distingue d'une brique ronde.
+      const notched=cylinders.some(c=>(c.type==='whole'||c.type==='wpin')&&c.axis[axis]!==0);
+      let type=null,R=0;
+      if(notched&&outward.length&&Math.abs(outward[0].radius-reach)<=.3&&outward[0].radius>=5&&nearest<outward[0].radius*.5){type='rim';R=outward[0].radius;}
+      else if(inward.length&&inward[0].radius>=5&&nearest>=inward[0].radius*.5&&reach>=inward[0].radius*1.4&&stepped(inward[0].radius)){type='tyre';R=inward[0].radius;}
+      if(!type)continue;
+      [-1,1].forEach(sign=>{
+        const direction=[0,0,0];direction[axis]=sign;
+        out.push({name:type+'-'+axisNames[axis]+'-'+(sign<0?'min':'max'),type,role:type==='rim'?'output':'input',position:center.slice(),axis:direction,
+          up:axis===1?[0,0,1]:[0,1,0],radius:R,diameter:R*2,depth:0,confidence:1.1});
+      });
+    }
+    return out;
+  }
+
+  // Dernier recours (aucun connecteur détecté) : pièce lisse dont l'empreinte est un multiple de 20 LDU → creux de grille sous la pièce
+  // (face max Y en LDraw). Confiance faible ; pièces sans empreinte de grille (accessoires, étoiles…) : liste vide, la pièce reste affichable.
+  function fallbackSockets(data){
+    const {minimum,maximum}=data,size=[0,1,2].map(a=>maximum[a]-minimum[a]);
+    const n1=Math.round(size[0]/PITCH),n2=Math.round(size[2]/PITCH);
+    if(n1<1||n2<1||n1>LATTICE_MAX||n2>LATTICE_MAX||Math.abs(size[0]-n1*PITCH)>4||Math.abs(size[2]-n2*PITCH)>4||size[1]<CAVITY_MIN_DEPTH)return [];
+    // La face du dessous doit être réellement plane et couvrir l'empreinte (un pneu ou un cylindre ne touche son plan que par une ligne).
+    const flat=data.vertices.filter(({point})=>Math.abs(point.y-maximum[1])<=PLANE_TOLERANCE);
+    if(flat.length<4)return [];
+    const spanOf=axis=>Math.max(...flat.map(v=>v.point.getComponent(axis)))-Math.min(...flat.map(v=>v.point.getComponent(axis)));
+    if(spanOf(0)<size[0]*.8||spanOf(2)<size[2]*.8)return [];
+    const center=minimum.map((v,i)=>(v+maximum[i])/2),out=[];
+    for(let i=0;i<n1;i++)for(let j=0;j<n2;j++)out.push({
+      name:'socket-fallback-'+i+'-'+j,face:'1:1',type:'socket',role:'input',
+      position:[center[0]+(i-(n1-1)/2)*PITCH,maximum[1],center[2]+(j-(n2-1)/2)*PITCH],axis:[0,1,0],up:[0,0,1],
+      radius:STUD_RADIUS,diameter:STUD_RADIUS*2,depth:Math.min(4,size[1]),confidence:.2
+    });
+    return out;
   }
 
   // ---------- Cylindres : pions longs et trous de pion ----------

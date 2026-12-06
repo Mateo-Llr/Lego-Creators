@@ -10,7 +10,7 @@
 // relaie les messages aux autres joueurs.
 //
 // Ce qui est synchronisé :
-//   · le monde (même graine => même île, maisons, arbres, relief)
+//   · le monde (même graine => mêmes continents, rivières, océans, maisons, arbres et relief)
 //   · la position / l'animation de chaque joueur (avatars + pseudo au-dessus)
 //   · l'apparence de chaque joueur : tête, peau, coiffure ou casque, torse, jambes et objet tenu
 //     (le visage importé depuis un PNG n'est pas transmis : les autres voient la tête par défaut)
@@ -341,7 +341,7 @@
     }
     A.forEach(o=>o.rotation.set(0,0,0));
     let top=4.6;try{const bx=new THREE.Box3().setFromObject(root);if(isFinite(bx.max.y)&&bx.max.y>1&&bx.max.y<20)top=bx.max.y;}catch(e){}
-    return {root,upper:node.get(upperBody),arms:A,uAL,uAR,top,mats:[...mats.values(),...extra]};
+    return {root,upper:node.get(upperBody),head:node.get(assets.head)||null,hair:node.get(assets.hair)||null,helmet:node.get(assets.helmet)||null,arms:A,uAL,uAR,top,mats:[...mats.values(),...extra]};
   }
   function makeAvatar(p){
     const col='hsl('+hue(p.id)+' 85% 64%)',g=new THREE.Group();g.rotation.order='YXZ';scene.add(g);

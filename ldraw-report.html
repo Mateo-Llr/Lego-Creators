@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rapport des assets LDraw</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#1d2330;--muted:#667085;--line:#e3e6ec;--ok:#12805c;--okbg:#dff5ec;--bad:#b42318;--badbg:#fde4e1;--accent:#2563eb}
+@media (prefers-color-scheme:dark){:root{--bg:#10141b;--card:#181e28;--text:#e6eaf2;--muted:#98a2b3;--line:#2a3342;--ok:#47d1a0;--okbg:#12362b;--bad:#ff8a80;--badbg:#3d1c19;--accent:#7aa2ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,Segoe UI,sans-serif;padding:24px}
+main{max-width:1100px;margin:auto}h1{margin:0 0 4px}.sub{color:var(--muted);margin:0 0 20px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:24px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}.card b{font-size:28px;display:block}.card span{color:var(--muted)}
+.meter{height:8px;border-radius:99px;background:var(--badbg);overflow:hidden;margin-top:8px}.meter i{display:block;height:100%;background:var(--ok)}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:20px;overflow-x:auto}
+h2{margin:0 0 10px;font-size:18px}.tools{display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+button,input{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 10px}button.on{border-color:var(--accent);color:var(--accent)}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:600;font-size:13px}
+.pill{padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;white-space:nowrap}.pill.ok{background:var(--okbg);color:var(--ok)}.pill.bad{background:var(--badbg);color:var(--bad)}
+code{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:12px;margin-right:4px;display:inline-block}
+.hint{color:var(--muted);font-size:13px;margin-top:10px}tr[hidden]{display:none}
+</style></head><body><main>
+<h1>Assets LDraw</h1><p class="sub">Généré le 06/12/2026 17:49:52 par ldraw-tool.mjs</p>
+<div class="cards">
+ <div class="card"><b>91/92</b><span>pièces de construction complètes</span><div class="meter"><i style="width:99%"></i></div></div>
+ <div class="card"><b>15/15</b><span>préréglages de personnages utilisables</span><div class="meter"><i style="width:100%"></i></div></div>
+ <div class="card"><b>1136</b><span>fichiers dans assets/ldraw/</span></div>
+</div>
+<section><h2>Pièces de construction</h2>
+<div class="tools"><input id="q" placeholder="Filtrer (id, nom…)"><button class="on" data-f="all">Toutes</button><button data-f="bad">À réparer</button><button data-f="ok">Complètes</button></div>
+<table id="build"><thead><tr><th>Id</th><th>Nom</th><th>Catégorie</th><th>État</th><th>Fichiers manquants</th></tr></thead><tbody>
+<tr data-state="ok"><td>14769</td><td>Tile 2 x 2 Round with Round Underside Stud</td><td>Tuiles</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>15570</td><td>Plate 1 x 1 Round</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>2456</td><td>Brick 2 x 6</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3001</td><td>Brick 2 x 4</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3002</td><td>Brick 2 x 3</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3003</td><td>Brick 2 x 2</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3005</td><td>Brick 1 x 1</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3020</td><td>Plate 2 x 4</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3024</td><td>Plate 1 x 1</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3068b</td><td>Tile 2 x 2 with Groove</td><td>Tuiles</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3070b</td><td>Tile 1 x 1 with Groove</td><td>Tuiles</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>60474</td><td>Plate 4 x 4 Round with Hole and Snapstud</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>99207</td><td>Bracket 1 x 2 - 2 x 2 Up</td><td>Supports et équerres</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="bad"><td>30285c01</td><td>Wheel assembly 30285c01</td><td>Véhicules</td><td><span class="pill bad">à réparer</span></td><td><code>empty.dat (ni référence ni géométrie)</code></td></tr>
+<tr data-state="ok"><td>66897</td><td>Wheel mounting plate 66897</td><td>Véhicules</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3829c01</td><td>Steering wheel stand 3829c01</td><td>Véhicules</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>30643</td><td>Car Base 4 x 10</td><td>Véhicules</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>2780</td><td>Technic Pin with Friction and Slots</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>11650</td><td>~Car Base  4 x 10 with Mudguards</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>18974</td><td>Car Mudguard  4 x  2.5 x  2.333</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>30147</td><td>Car Grille  1 x  2 x  2 Round Top with Lights</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>30626</td><td>Car Spoiler  3 x  4 x  6</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>12622</td><td>Car Base  4 x 10 with Mudguards and Integral Plates with Wheel Pins</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>6014bc01</td><td>Wheel Rim 12 x 11 with Notched Hole with Tyre 12/ 40 x 11 Wide</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>11127</td><td>Rock  1 x  1 Crystal  4 Point</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>11609</td><td>Plate  1 x  1 Round with Five-Pointed Star Top and Pin Hole</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>11610</td><td>Cone  1 x  1 Inverted with Shaft</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>12825</td><td>Tile  1 x  1 with Clip with Rounded Tips</td><td>Tuiles</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>14716</td><td>Brick  1 x  1 x  3</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>15070</td><td>Plate  1 x  1 with Tooth Perpendicular</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>15470</td><td>Plate  1 x  1 Round with Swirled Top</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>15551</td><td>Cone  1 x  1 with Stop</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>2339</td><td>Arch  1 x  5 x  4</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>2417</td><td>Plant Leaves  6 x  5</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>30099</td><td>Arch  1 x  5 x  4 Inverted</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>6143</td><td>Brick  2 x  2 Round Reinforced</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>11212</td><td>Plate  3 x  3</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>13548</td><td>Slope Brick 45  2 x  2 Double Convex with 45 Corner</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>19119c01</td><td>Plant Flower Stem with Bar and  6 Stems Green with  6 Flowers</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>2431</td><td>Tile  1 x  4 with Groove</td><td>Tuiles</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>2435</td><td>Plant Tree Pyramidal  3 x  3 x  4</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3004</td><td>Brick  1 x  2</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3006</td><td>Brick  2 x 10</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3007</td><td>Brick  2 x  8</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3008</td><td>Brick  1 x  8</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3009</td><td>Brick  1 x  6</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3010</td><td>Brick  1 x  4</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3021</td><td>Plate  2 x  3</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3022</td><td>Plate  2 x  2</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3023</td><td>~Moved to 3023b</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>30294c01</td><td>Rock  4 x  4 x  3</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3031</td><td>Plate  4 x  4</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3032</td><td>Plate  4 x  6</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3034</td><td>Plate  2 x  8</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3035</td><td>Plate  4 x  8</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3036</td><td>Plate  6 x  8</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3039</td><td>Slope Brick 45  2 x  2</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3040b</td><td>Slope Brick 45  2 x  1</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3069b</td><td>Tile  1 x  2 with Groove</td><td>Tuiles</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>32607</td><td>Plate  1 x  1 Round with  3 Leaves</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3460</td><td>Plate  1 x  8</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3471</td><td>Plant Tree Pyramidal  4 x  4 x  6.667 Type 1</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3622</td><td>Brick  1 x  3</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3623</td><td>Plate  1 x  3</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3666</td><td>Plate  1 x  6</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3710</td><td>Plate  1 x  4</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3795</td><td>Plate  2 x  6</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3832</td><td>Plate  2 x 10</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3958</td><td>Plate  6 x  6</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>4162</td><td>Tile  1 x  8</td><td>Tuiles</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>52211</td><td>Plant Tree Pyramidal  4 x  4 x  6.667 Type 2</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>6082</td><td>Panel  4 x 10 x  6 Rock Rectangular</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>6083</td><td>Panel  3 x  8 x  7 Rock Triangular</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>6148</td><td>Plant Palm Leaf Small</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>6157</td><td>Plate  2 x  2 with 2 Wheel Pins Extended without Wishbones</td><td>Plaques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>6636</td><td>Tile  1 x  6</td><td>Tuiles</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>10201</td><td>Bracket  1 x  2 -  1 x  4 with Rounded Corners</td><td>Supports et équerres</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>21731</td><td>Bracket  1 x  2 -  2 x  4</td><td>Supports et équerres</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>2412b</td><td>Tile  1 x  2 Grille with Groove</td><td>Tuiles</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>2441</td><td>Car Base  7 x  4 x  0.667</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>28964</td><td>Bracket  5 x  2 x  2.333 with Inside Fillets with Reinforced Bottom</td><td>Supports et équerres</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>30028b</td><td>Tyre  8/ 40 x  8 Slick Smooth</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3788</td><td>Car Mudguard  2 x  4</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3821</td><td>Door  1 x  3 x  1 Right</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>3822</td><td>Door  1 x  3 x  1 Left</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>44728</td><td>Bracket  1 x  2 -  2 x  2 Down</td><td>Supports et équerres</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>45677</td><td>Wedge  4 x  4 x  0.667 Curved</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>4865a</td><td>Panel  1 x  2 x  1 with Square Corners</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>54200</td><td>Slope Brick 31  1 x  1 x  0.667</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>57783</td><td>Windscreen  3 x  4 x  1.333</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>60481a</td><td>Slope Brick 65  2 x  1 x  2 with Symmetric Stud Holder</td><td>Briques</td><td><span class="pill ok">complète</span></td><td></td></tr>
+<tr data-state="ok"><td>74967</td><td>Wheel Rim  8 x  8 Notched Hole, Reinforced Back</td><td>Pièces spéciales</td><td><span class="pill ok">complète</span></td><td></td></tr>
+</tbody></table>
+<p class="hint">Réparer : <code>node tools/ldraw-tool.mjs mirror</code> · détail d'une pièce : <code>node tools/ldraw-tool.mjs doctor &lt;id&gt;</code></p></section>
+<section><h2>Personnages</h2><table><thead><tr><th>Préréglage</th><th>Description</th><th>État</th><th>Problèmes</th></tr></thead><tbody>
+<tr data-state="ok"><td>Steve</td><td>Minecraft</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Leonardo</td><td>Tortue ninja</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Michelangelo</td><td>Tortue ninja</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Raphael</td><td>Tortue ninja</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Donatello</td><td>Tortue ninja</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Emmet</td><td>LEGO Movie</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Wyldstyle</td><td>LEGO Movie</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Batman</td><td>LEGO Movie</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Maître Splinter</td><td>Tortues Ninja</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Laval</td><td>Chima</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Maître Yoda</td><td>Star Wars</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Extraterrestre</td><td>Toy Story</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Benny</td><td>LEGO Movie</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Kai</td><td>Ninjago</td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+<tr data-state="ok"><td>Cole</td><td></td><td><span class="pill ok">utilisable</span></td><td></td></tr>
+</tbody></table></section>
+</main>
+<script>
+(function(){var rows=[].slice.call(document.querySelectorAll('#build tbody tr')),state='all',q=document.getElementById('q');
+function apply(){var t=q.value.toLowerCase();rows.forEach(function(r){r.hidden=(state!=='all'&&r.dataset.state!==state)||(t&&r.textContent.toLowerCase().indexOf(t)<0);});}
+q.addEventListener('input',apply);
+[].forEach.call(document.querySelectorAll('button[data-f]'),function(b){b.addEventListener('click',function(){state=b.dataset.f;[].forEach.call(document.querySelectorAll('button[data-f]'),function(x){x.classList.toggle('on',x===b);});apply();});});})();
+</script></body></html>

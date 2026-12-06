@@ -245,7 +245,6 @@ La liste des pièces employées par la génération du monde reste définie dans
 
 ### Têtes
 - `assets/heads/19729p02.dat` — tête cubique Steve
-- `assets/heads/12607.dat` — tête de tortue de base
 - `assets/heads/12607p01.dat` — Leonardo
 - `assets/heads/12607p03.dat` — Michelangelo
 
@@ -268,3 +267,27 @@ La liste des pièces employées par la génération du monde reste définie dans
 - `assets/tiles/30285c01.dat`, `66897.dat`, `3829c01.dat` — roues/volant (nécessitent leurs dépendances)
 
 Les IDs `19729p02`, `12607`, `12607p01`, `12607p03`, `76382pta`, `76382ptb`, `76382ptc`, `76382ptd` et `73200bpx7` sont des noms de pièces LDraw ; `character-presets.js` permet de changer les associations. Les catalogues 3D sont générés par `scripts/generate-head-catalog.js`, notamment `assets/neck/catalog.js` (`BRICKWORLD_NECKWEAR`). Le modèle Donatello reste une approximation tant que `76382ptd` n'est pas confirmé comme la bonne variante.
+
+## Palette LEGO et génération du monde (mise à jour)
+
+- La palette solide reprend les noms, identifiants LEGO lorsqu'ils sont documentés et valeurs RGB de `LDConfig.ldr` (LDraw Official Library, version 2024-04-05). LDraw indique utiliser les numéros LEGO lorsqu'ils sont disponibles et les noms BrickLink ; ce n'est pas une prétention à reproduire une base interne LEGO propriétaire.
+- Les couleurs transparentes, chrome et finitions spéciales ne sont pas ajoutées à la palette de briques opaques : elles demandent des matériaux de rendu distincts.
+- Le monde extérieur est généré par champs climatiques déterministes à grande échelle : humidité, chaleur, sécheresse, chaînes montagneuses, bruit ridgé, dunes, vallées et transitions. Le résultat est identique quel que soit l'ordre de chargement des chunks.
+- Le relief extérieur monte jusqu'à 36 plaques environ ; les zones désertiques couvrent de grandes régions et les massifs possèdent des piémonts, des roches et des sommets enneigés.
+
+
+## Palette de terrain LDraw étendue
+
+Le terrain détaillé utilise désormais une palette de plaques (1x1 à 6x8, dont la 11212 en 3x3) et de briques (1x1 à 2x10). Le pavage choisit d'abord les grandes empreintes sur les plateaux, puis les formats plus petits pour les bandes et contours. La référence 30008 est un alias de la 3024 (plate 1x1 transparente) : elle ne représente pas une forme supplémentaire. Les fichiers `.dat` doivent être présents dans `assets/tiles/` ; les sous-pièces LDraw sont résolues par le chargeur existant.
+
+### Surfaces de terrain enrichies
+
+La génération du terrain mélange désormais de façon déterministe les plates avec des tuiles lisses (notamment 3070b, 3069b, 3068b, 2431, 6636 et 4162). Environ un tiers des zones de surface sont candidates aux tuiles, ce qui réduit les tenons visibles sans introduire de scintillement aléatoire entre reconstructions du même monde. Si un modèle de tuile est absent, le pavage n'utilise que les plates chargées : il n'existe plus aucune forme générée de secours.
+
+Les modèles de pentes 3039, 3040b et 13548 sont également ajoutés au catalogue téléchargé et chargés dans un cache spécialisé. Leur placement automatique sur les ruptures de niveau n'est pas encore activé : ils ne sont donc pas substitués arbitrairement à des plates horizontales.
+
+### Nettoyage : plus de briques générées (core.js)
+- `core.js` ne fabrique plus ni brique, ni plaque, ni tenon : `brickGeo()` lit uniquement `geoCache`, rempli par `world-parts.js` avec les `.dat` de `assets/tiles/`. La génération du monde attend `WorldParts.ready()` ; la plate 3024 est indispensable (sinon le monde n'est pas généré et le message l'indique).
+- Le pavage du terrain filtre ses empreintes sur les pièces réellement chargées. L'eau utilise la dalle 3070b + le tenon extrait de la 3024.
+- Arbres : tronc en briques 1x1 (3005), feuillage en briques 2x6 / 2x4 / 2x2 (2456, 3001, 3003) en couches croisées. Rochers : briques 2x4 + 2x4 / 2x2. Cactus : 3005. Fleurs : plate 3024.
+- Reste non LDraw (volontairement) : remplissage invisible sous la surface du terrain, terrain lointain (LOD), plan d'eau, ciel, éclats de poussière.

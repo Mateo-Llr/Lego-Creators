@@ -1,10 +1,5 @@
 window.BRICKWORLD_HEADS = Object.freeze([
   {
-    "file": "12607.dat",
-    "name": "Minifig Head Ninja Turtle",
-    "library": "official"
-  },
-  {
     "file": "12607p01.dat",
     "name": "Minifig Head Ninja Turtle with Leonardo Looking Up Pattern",
     "library": "official"
@@ -200,6 +195,11 @@ window.BRICKWORLD_HEADS = Object.freeze([
     "library": "unofficial"
   },
   {
+    "file": "3626bpa1.dat",
+    "name": "Minifig Head with Glasses and White Muttonchops Pattern",
+    "library": "official"
+  },
+  {
     "file": "3626bpaq.dat",
     "name": "Minifig Head with Black Skull Type 1 (Smiling) (Blocked Hollow Stud) Pattern",
     "library": "official"
@@ -283,6 +283,21 @@ window.BRICKWORLD_HEADS = Object.freeze([
     "file": "3626cp0h.dat",
     "name": "Minifig Head with Chin Stubbles, Black Eyebrows and Goofy Smile/Scared 2-Sided Pattern",
     "library": "unofficial"
+  },
+  {
+    "file": "3626cp0k.dat",
+    "name": "Minifig Head with Stern Black Eyebrows, Frown and Dark Orange Scars Pattern",
+    "library": "unofficial"
+  },
+  {
+    "file": "3626cp0l.dat",
+    "name": "Minifig Head with Black Bushy Eyebrows, Chin Dimple and Frown Pattern",
+    "library": "official"
+  },
+  {
+    "file": "3626cp0n.dat",
+    "name": "Minifig Head with Stern Eyebrows (one Scarred), White Pupils and Chin Dimple Pattern",
+    "library": "official"
   },
   {
     "file": "3626cp0u.dat",
@@ -387,11 +402,6 @@ window.BRICKWORLD_HEADS = Object.freeze([
   {
     "file": "87769.dat",
     "name": "Minifig Head Toy Story Alien",
-    "library": "unofficial"
-  },
-  {
-    "file": "87769p04.dat",
-    "name": "Minifig Head Toy Story Alien with White Eyes and Black Pupils with Glare Pattern",
     "library": "unofficial"
   }
 ]);

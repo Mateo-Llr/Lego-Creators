@@ -6,6 +6,9 @@
 if(typeof THREE==='undefined'||typeof scene==='undefined'||typeof ground!=='function'||typeof blocked!=='function')return;
 
 const MAX_NPC=8,SPAWN_MIN=14,SPAWN_MAX=44,LEASH=70,MIN_GAP=3;
+// Vitesses calquées sur le joueur (marche 6,8 · course 11) : flâner ≈ marcher, fuir ≈ courir.
+const WALK_MIN=4.6,WALK_MAX=6.6,RUN_MIN=9.4,RUN_MAX=10.8,JUMP_V=10.5;
+const mix=(a,b,k)=>a+(b-a)*k,clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const NPC_SKINS=[0xFAC80A,0xF6D7B3,0xBB805A,0xAA7D55,0x8B5A3C,0x7A4A2B];
 const NPC_HAIRS=[0x1B2A34,0x352100,0x5F3109,0xD7BA8C,0xFAC80A,0xD67923,0xB40000,0x969696,0xFFFFFF,0x720012,0x441A91,0xFF9ECD,0x1E5AA8];
 const rand=(a,b)=>a+Math.random()*(b-a),pick=a=>a[Math.floor(Math.random()*a.length)],chance=p=>Math.random()<p;
@@ -41,10 +44,23 @@ function findSpot(self,minD,force){
   }
   return null;
 }
+// Tête articulée : on pose un pivot au niveau du cou et on y rattache tête + coiffure/casque (la transformation monde est conservée).
+function rigHead(n){
+  try{
+    if(!n.head||!n.upper)return;
+    n.root.updateMatrixWorld(true);
+    const box=new THREE.Box3().setFromObject(n.head);if(box.isEmpty())return;
+    const c=new THREE.Vector3((box.min.x+box.max.x)/2,box.min.y+(box.max.y-box.min.y)*.12,(box.min.z+box.max.z)/2);
+    n.upper.worldToLocal(c);
+    const pivot=new THREE.Group();pivot.rotation.order='YXZ';pivot.position.copy(c);n.upper.add(pivot);pivot.updateMatrixWorld(true);
+    [n.head,n.hair,n.helmet].forEach(o=>{if(o)pivot.attach(o);});
+    n.headPivot=pivot;
+  }catch(e){console.warn('[PNJ] Tête articulée indisponible :',e);}
+}
 function placeAt(n,s){
   n.x=s.x;n.y=n.vis=s.y;n.z=s.z;n.vy=0;n.h=n.th=Math.random()*6.2832;
-  n.state='idle';n.timer=rand(.5,2.5);n.sp=0;n.stuck=0;n.turnLock=0;n.wave=0;n.waved=false;n.interest=chance(.6);
-  n.root.position.set(n.x,n.y,n.z);n.root.rotation.y=n.h;
+  n.state='idle';n.timer=rand(.5,2.5);n.sp=0;n.stuck=0;n.turnLock=0;n.wave=0;n.waved=false;n.interest=chance(.6);n.vy=0;n.air=false;n.airK=0;n.jumpTries=0;n.detourT=0;n.stretch=0;
+  n.root.position.set(n.x,n.y+(n.offY||0),n.z);n.root.rotation.y=n.h;
 }
 const pending=[];
 let spawnGeneration=0;
@@ -58,10 +74,13 @@ function spawn(force){
   const randomLook=typeof window.getRandomNpcAppearance==='function'?window.getRandomNpcAppearance():{skinColor:pick(NPC_SKINS),hairColor:pick(NPC_HAIRS)};
   window.createNpcFigure(randomLook).then(fig=>{
     if(!enabled||reservation.generation!==spawnGeneration){fig.mats.forEach(m=>m.dispose());return;}
-    const n=Object.assign(fig,{x:0,y:0,z:0,vy:0,vis:0,h:0,th:0,sp:0,pace:rand(2.2,3.4),state:'idle',timer:0,phase:Math.random()*6.28,
-      lean:0,stuck:0,turnLock:0,wave:0,waveK:0,waved:false,interest:true,t:Math.random()*10,hp:3,maxHp:3,hitFlash:0});
-    n.upperBaseY=n.upper.position.y;n.greetCooldown=rand(0,12);n.baseColors=n.mats.map(m=>m.color&&m.color.clone());
-    placeAt(n,s);scene.add(n.root);list.push(n);
+    const n=Object.assign(fig,{x:0,y:0,z:0,vy:0,vis:0,h:0,th:0,sp:0,pace:rand(WALK_MIN,WALK_MAX),state:'idle',timer:0,phase:Math.random()*6.28,
+      lean:0,roll:0,stuck:0,turnLock:0,wave:0,waveK:0,waved:false,interest:true,t:Math.random()*10,hp:3,maxHp:3,hitFlash:0,
+      lookYaw:0,lookPitch:0,glanceT:rand(.3,2),glanceYaw:0,glancePitch:0,watch:0,airK:0,air:false,jumpCd:0,jumpTries:0,sq:0,st:0,
+      twist:0,dodgeT:0,dodgeDir:0,hazardCd:0,dead:false,flinch:0,panicK:0,stretchK:0,stretch:0,fleeSide:1,detour:0,detourT:0,regen:0,wasG:true,dir:0});
+    n.upperBaseY=n.upper?n.upper.position.y:0;n.greetCooldown=rand(0,12);n.baseColors=n.mats.map(m=>m.color&&m.color.clone());
+    n.offY=n.root.position.y;n.root.rotation.order='YXZ';   // décalage pieds/sol calculé par la figurine : on le conserve
+    rigHead(n);placeAt(n,s);scene.add(n.root);list.push(n);
   }).catch(error=>console.warn('[PNJ] Chargement de la figurine LEGO impossible :',error)).finally(()=>{
     const index=pending.indexOf(reservation);if(index>=0)pending.splice(index,1);
   });
@@ -72,89 +91,174 @@ function clearAll(){
   list.forEach(n=>{scene.remove(n.root);n.mats.forEach(m=>m.dispose());});list.length=0;
 }
 
-function walkable(x,y,z){   // hauteur du sol si le PNJ peut s'y tenir (pas d'eau, pas d'obstacle, pas de chute), sinon null
+function walkable(x,y,z,air){   // hauteur du sol si le PNJ peut s'y tenir (pas d'eau, pas d'obstacle, pas de chute), sinon null
   const x0=Math.floor(x-R+HALF),x1=Math.floor(x+R+HALF),z0=Math.floor(z-R+HALF),z1=Math.floor(z+R+HALF);
   for(let ix=x0;ix<=x1;ix++)for(let iz=z0;iz<=z1;iz++)if(cellL(ix,iz)<1)return null;
   if(blocked(x,y,z))return null;
   const g=ground(x,y,z);
-  return y-g>1.05?null:g;
+  return !air&&y-g>1.05?null:g;
 }
-function startIdle(n){n.state='idle';n.timer=rand(1.5,4.5);n.interest=chance(.6);n.waved=false;}
+function canStand(n,x,z){
+  if(walkable(x,n.y,z,n.air)===null)return false;
+  for(const o of list)if(o!==n){const d=Math.hypot(o.x-x,o.z-z);if(d<1.7&&d<Math.hypot(o.x-n.x,o.z-n.z))return false;}   // se croisent sans se traverser
+  return true;
+}
+function tryStep(n,nx,nz){   // glisse le long des obstacles comme le joueur
+  if(canStand(n,nx,nz)){n.x=nx;n.z=nz;return true;}
+  if(canStand(n,nx,n.z)){n.x=nx;return true;}
+  if(canStand(n,n.x,nz)){n.z=nz;return true;}
+  return false;
+}
+function startIdle(n){n.state='idle';n.timer=rand(1.5,4.5);n.interest=chance(.6);n.waved=false;n.stretch=chance(.14)?rand(1.4,2.4):0;}
 function startWalk(n,away){
-  n.state='walk';n.timer=rand(4,10);n.pace=rand(2.2,3.4);
+  n.state='walk';n.timer=rand(4,10);n.pace=rand(WALK_MIN,WALK_MAX);
   n.th=away!==undefined?away:n.h+rand(-1.6,1.6);
+}
+// Fuite : cap opposé à la menace, à la vitesse d'un joueur qui court, avec un petit zigzag et des sauts par-dessus les obstacles.
+function startFlee(n,awayAngle,duration){
+  if(n.state!=='flee'){n.fleeSide=chance(.5)?1:-1;n.timer=0;}
+  n.state='flee';n.timer=Math.max(n.timer,duration||rand(5,8));n.pace=rand(RUN_MIN,RUN_MAX);
+  n.th=awayAngle;n.wave=0;n.stretch=0;n.detourT=0;n.jumpTries=0;
+}
+const playerEyeH=()=>{const d=window.getCharacterDimensions?window.getCharacterDimensions():null;return((d&&d.height)||4.9)*.92;};   // hauteur des yeux du joueur (la tête, pas les pieds)
+function updateLook(n,dt,dxp,dzp,dp){   // la tête se tourne seule : curiosité, coups d'œil, regard par-dessus l'épaule en fuyant
+  n.glanceT-=dt;n.watch=Math.max(0,n.watch-dt);
+  const toPl=wrap(Math.atan2(dxp,dzp)-n.h),eyeDy=(pl.y+playerEyeH())-(n.y+(n.top||4.6)*.9),plPitch=clamp(-Math.atan2(eyeDy,Math.max(dp,1)),-.45,.45);
+  let ty,tp,rate=7;
+  if(n.state==='flee'&&dp<32){ty=n.fleeSide*1.0;tp=-.05;rate=12;}               // jette un œil derrière lui
+  else if(n.hitFlash>0||(n.state==='idle'&&n.interest&&dp<8&&n.greetCooldown<=0)||(n.watch>0&&dp<14)){ty=clamp(toPl,-1.15,1.15);tp=plPitch;}
+  else{
+    if(n.glanceT<=0){
+      n.glanceT=rand(1.2,3.8);
+      if(dp<14&&chance(.35))n.watch=rand(1.2,2.8);                              // regarde le joueur qui passe
+      else{const range=n.state==='walk'?.55:1;n.glanceYaw=rand(-range,range);n.glancePitch=rand(-.18,.22);}
+    }
+    ty=n.glanceYaw;tp=n.glancePitch;
+  }
+  n.lookYaw+=(ty-n.lookYaw)*K(rate,dt);n.lookPitch+=(tp-n.lookPitch)*K(rate*.8,dt);
+  return toPl;
 }
 
 function updateNpc(n,dt){
   n.t+=dt;n.hitFlash=Math.max(0,(n.hitFlash||0)-dt);n.greetCooldown=Math.max(0,(n.greetCooldown||0)-dt);
-  if(n.knockTime>0){n.knockTime=Math.max(0,n.knockTime-dt);n.x+=n.knockX*dt;n.z+=n.knockZ*dt;n.knockX*=Math.exp(-7*dt);n.knockZ*=Math.exp(-7*dt);}
-  const dxp=pl.x-n.x,dzp=pl.z-n.z,dp=Math.hypot(dxp,dzp);
+  n.jumpCd=Math.max(0,n.jumpCd-dt);n.flinch=Math.max(0,n.flinch-dt*2.2);n.hazardCd=Math.max(0,n.hazardCd-dt);n.dodgeT=Math.max(0,n.dodgeT-dt);
+  if(n.knockTime>0){
+    n.knockTime=Math.max(0,n.knockTime-dt);
+    const kx=n.x+n.knockX*dt,kz=n.z+n.knockZ*dt;if(walkable(kx,n.y,kz,true)!==null){n.x=kx;n.z=kz;}
+    n.knockX*=Math.exp(-7*dt);n.knockZ*=Math.exp(-7*dt);
+  }
+  const dxp=pl.x-n.x,dzp=pl.z-n.z,dp=Math.hypot(dxp,dzp),playerDead=typeof ST!=='undefined'&&ST.dead;
   n.timer-=dt;n.turnLock-=dt;
+  const wounded=n.hp<n.maxHp;
+  if(wounded&&n.state!=='flee'){n.regen+=dt;if(n.regen>30){n.hp++;n.regen=0;}}
   let target=0;
+  const toPl=updateLook(n,dt,dxp,dzp,dp);
+
+  // Blessé : il se méfie et file dès que le joueur s'approche.
+  if(wounded&&n.state!=='flee'&&dp<9&&!playerDead)startFlee(n,Math.atan2(-dxp,-dzp),rand(3.5,6));
 
   if(n.state==='idle'){
-    if(dp<8&&n.interest&&n.greetCooldown<=0){   // curieux : se tourne vers le joueur et lui fait coucou
-      n.th=Math.atan2(dxp,dzp);
+    if(n.stretch>0)n.stretch-=dt;
+    if(dp<8&&n.interest&&n.greetCooldown<=0){   // curieux : tourne la tête, puis le corps si besoin, et fait coucou
+      if(Math.abs(toPl)>.8)n.th=Math.atan2(dxp,dzp);
       if(!n.waved&&dp<7&&n.timer<2.6){n.wave=1.0;n.waved=true;n.greetCooldown=24;}
-    }
+    }else if(Math.abs(n.lookYaw)>.85)n.th=n.h+n.lookYaw*.5;   // regard très de côté : le corps suit
     if(n.timer<=0&&n.wave<=0)startWalk(n);
-  }else{
+  }else if(n.state==='walk'){
     target=n.pace;
     n.th+=rand(-1,1)*dt*.9;   // flânerie : le cap dérive doucement
     if(dp<1.8){n.th=Math.atan2(-dxp,-dzp);n.timer=Math.max(n.timer,.8);n.interest=false;}   // s'éloigne sans se figer au contact
     else if(n.timer<=0)startIdle(n);
+  }else{   // 'flee'
+    target=n.pace;
+    if(n.detourT>0)n.detourT-=dt;
+    const away=Math.atan2(-dxp,-dzp);
+    n.th=n.dodgeT>0?n.dodgeDir:away+Math.sin(n.t*2.3+n.phase)*.32+(n.detourT>0?n.detour:0);   // esquive d'un objet qui fonce : cap imposé
+    if(n.timer<=0){if(dp>12||playerDead)startIdle(n);else n.timer=1;}
   }
   n.wave=Math.max(0,n.wave-dt);
 
   // cap : rotation douce vers le cap voulu
-  n.h+=wrap(n.th-n.h)*K(n.state==='walk'?4:6,dt);
+  const prevH=n.h;
+  n.h+=wrap(n.th-n.h)*K(n.state==='flee'?10:n.state==='walk'?4.5:6,dt);
+  const turnRate=wrap(n.h-prevH)/Math.max(dt,.001);
 
   // vitesse et pas
-  n.sp+=(target-n.sp)*K(6,dt);
+  n.sp+=(target-n.sp)*K(n.state==='flee'?12:9,dt);
+  let blockedMove=false;
   if(n.sp>.05){
     const nx=n.x+Math.sin(n.h)*n.sp*dt,nz=n.z+Math.cos(n.h)*n.sp*dt;
-    let ok=walkable(nx,n.y,nz)!==null;
-    if(ok)for(const o of list)if(o!==n&&Math.hypot(o.x-nx,o.z-nz)<1.7&&Math.hypot(o.x-nx,o.z-nz)<Math.hypot(o.x-n.x,o.z-n.z)){ok=false;break;}   // se croisent sans se traverser
-    if(ok){n.x=nx;n.z=nz;}
-    else if(n.turnLock<=0){   // obstacle : demi-tour (ou pause) dans une direction un peu aléatoire
-      n.turnLock=.5;n.sp*=.3;
-      if(chance(.35))startIdle(n);else startWalk(n,n.h+Math.PI+rand(-1,1));
+    if(tryStep(n,nx,nz))n.jumpTries=0;else blockedMove=true;
+    if(blockedMove&&n.turnLock<=0){
+      const grounded=!n.air&&n.vy<=0;
+      if(grounded&&n.jumpCd<=0&&n.jumpTries<2&&(n.state==='flee'||chance(.4))){   // petit obstacle : il saute dessus
+        n.vy=JUMP_V;n.jumpCd=.55;n.jumpTries++;
+      }else{   // sinon : demi-tour (ou pause) dans une direction un peu aléatoire
+        n.turnLock=.5;n.sp*=.3;n.jumpTries=0;
+        if(n.state==='flee'){n.detour=(chance(.5)?1:-1)*rand(1,1.9);n.detourT=rand(.7,1.3);}
+        else if(chance(.35))startIdle(n);else startWalk(n,n.h+Math.PI+rand(-1,1));
+      }
     }
   }
 
-  // sol : marche, chute
-  const g=ground(n.x,n.y,n.z);
-  if(g>=n.y){n.y=g;n.vy=0;}
-  else{n.vy=Math.max(n.vy-40*dt,-30);n.y=Math.max(g,n.y+n.vy*dt);if(n.y<=g)n.vy=0;}
+  // sol : marche, saut, chute, réception
+  const g=ground(n.x,n.y,n.z);let hit=0;
+  if(n.vy>0){
+    n.vy-=26*dt;n.y+=n.vy*dt;
+    if(g>n.y){n.y=g;n.vy=0;}
+  }else if(g>=n.y-.001){n.y=g;n.vy=0;}
+  else if(n.wasG&&n.y-g<=STEP+.01){n.y=g;n.vy=0;}   // descente de marche : reste collé au sol
+  else{
+    n.vy=Math.max(n.vy-40*dt,-34);n.y=Math.max(g,n.y+n.vy*dt);
+    if(n.y<=g){hit=-n.vy;n.y=g;n.vy=0;}
+  }
+  const onG=n.y<=g+.02&&n.vy<=0;n.air=!onG;n.wasG=onG;
+  if(hit>6)n.sq=-Math.min(.2,hit*.012);
   n.vis+=(n.y-n.vis)*K(14,dt);
 
   // coincé (brique posée dessus, arbre apparu…) : on le replace discrètement
   if(blocked(n.x,n.y,n.z)){n.stuck+=dt;}else n.stuck=0;
 
-  // animation procédurale
-  n.phase+=n.sp*dt*1.8;
-  const amp=.55*Math.min(1,n.sp/1.8),sw=Math.sin(n.phase)*amp;
-  if(n.uAL)n.uAL.value=sw*.62;
-  if(n.uAR)n.uAR.value=-sw*.62;
+  // ---------- animation procédurale (mêmes formules que le joueur, app.js) ----------
+  const sf=Math.min(1.45,n.sp/6.8),sw=Math.sin(n.phase)*sf;
+  if(!n.air)n.phase+=n.sp*dt*1.25;
+  n.airK+=((n.air?1:0)-n.airK)*K(12,dt);const A=n.airK;
+  const u0=clamp((n.vy+4)/12,0,1),u=u0*u0*(3-2*u0),mixAir=(r,f)=>f+(r-f)*u;
+  const calm=1-Math.min(1,sf),breath=Math.sin(n.t*1.9)*.05*calm;
+  if(n.uAL)n.uAL.value=(sw*(1-A)+mixAir(-.9,-.35)*A)*.62;
+  if(n.uAR)n.uAR.value=(-sw*(1-A)+mixAir(.5,.35)*A)*.62;
   n.waveK+=((n.wave>0?1:0)-n.waveK)*K(9,dt);
-  if(n.arms[0]){
-    n.arms[0].rotation.x=-sw*.85*(1-n.waveK)-1.2*n.waveK;
-    n.arms[0].rotation.z=-.4*n.waveK;
-  }
-  if(n.arms[1]){
-    n.arms[1].rotation.x=sw*.85*(1-n.waveK)-2.7*n.waveK;
-    n.arms[1].rotation.z=Math.sin(n.t*11)*.35*n.waveK;
-  }
-  const idleBreath=Math.sin(n.t*1.9)*.03*(1-Math.min(1,n.sp));
-  if(n.arms[0])n.arms[0].rotation.z-=idleBreath;
-  n.lean+=((n.sp*.012)-n.lean)*K(8,dt);
+  n.panicK+=((n.state==='flee'?1:0)-n.panicK)*K(8,dt);
+  n.stretchK+=((n.state==='idle'&&n.stretch>0&&n.wave<=0?1:0)-n.stretchK)*K(5,dt);
+  let a0x=-sw*.85*(1-A)+mixAir(-1.5,-1.0)*A+breath,a1x=sw*.85*(1-A)+mixAir(-1.5,-1.0)*A-breath,a0z=-.4*A,a1z=.4*A;
+  const sk=n.stretchK;                       // s'étire : bras levés qui oscillent doucement
+  a0x=mix(a0x,-2.9+Math.sin(n.t*2.2)*.12,sk);a1x=mix(a1x,-2.9-Math.sin(n.t*2.2)*.12,sk);a0z=mix(a0z,-.35,sk);a1z=mix(a1z,.35,sk);
+  const wk=n.waveK;                          // coucou
+  a0x=mix(a0x,-1.2,wk);a0z=mix(a0z,-.4,wk);a1x=mix(a1x,-2.7,wk);a1z=mix(a1z,Math.sin(n.t*11)*.35,wk);
+  const pk=n.panicK*(1-A*.4);                // panique : bras en l'air qui s'agitent
+  a0x=mix(a0x,-2.2+Math.sin(n.t*15)*.55,pk);a1x=mix(a1x,-2.2-Math.sin(n.t*15)*.55,pk);a0z=mix(a0z,-.55,pk);a1z=mix(a1z,.55,pk);
+  const fl=n.flinch;a0z-=fl*.6;a1z+=fl*.6;   // sursaut quand on le frappe : bras écartés
+  if(n.arms[0]){n.arms[0].rotation.x=a0x;n.arms[0].rotation.z=a0z;}
+  if(n.arms[1]){n.arms[1].rotation.x=a1x;n.arms[1].rotation.z=a1z;}
+
+  const run=n.sp>8.5?1:0;
+  n.lean+=((n.sp*.016+run*.04)-n.lean)*K(9,dt);
+  n.roll+=(clamp(-turnRate*.03*sf,-.12,.12)-n.roll)*K(8,dt);   // se couche dans les virages
+  n.sq+=(0-n.sq)*K(11,dt);n.st+=(clamp(n.vy*.008,-.07,.09)-n.st)*K(14,dt);
+  const sc=n.sq+n.st+Math.sin(n.t*2)*.006*calm;
   if(n.upper){
-    n.upper.rotation.x=n.lean;
-    n.upper.position.y=n.upperBaseY+Math.abs(Math.sin(n.phase))*.06*Math.min(1,n.sp/1.8)+idleBreath*.3;
+    n.twist=(n.twist||0)+((-sw*.16*(1-A)*Math.min(1,sf))-(n.twist||0))*K(16,dt);
+    n.upper.rotation.y=n.twist;
+    n.upper.rotation.x=-fl*.35+sk*-.12+Math.sin(n.t*1.9)*.012*calm;
+    n.upper.position.y=n.upperBaseY+Math.sin(n.t*1.9)*.012*calm;
+  }
+  if(n.headPivot){
+    n.headPivot.rotation.set(n.lookPitch-fl*.25-sk*.3,n.lookYaw-n.twist*.8,Math.sin(n.t*.9+n.phase)*.03*calm+(n.wave>0?.1:0));   // contre-rotation : la tête reste stable pendant la torsion
   }
 
-  n.root.position.set(n.x,n.vis,n.z);
-  n.root.rotation.y=n.h;
+  n.root.rotation.set(n.lean,n.h,n.roll+Math.sin(n.phase)*.035*sf*(1-A));
+  n.root.scale.set(1-sc*.5,1+sc,1-sc*.5);
+  n.root.position.set(n.x,n.vis+(n.offY||0)+Math.abs(Math.sin(n.phase))*.07*sf*(1-A),n.z);
 }
 
 function update(dt){
@@ -165,6 +269,8 @@ function update(dt){
     if(!spawn(firstBatch))spawnCd=.4;else spawnCd=firstBatch ? .15 : 1.2;
     if(list.length+pending.length>=MAX_NPC)firstBatch=false;
   }
+  const hazards=collectHazards();
+  if(hazards.length)for(const n of list.slice())hazardInteract(n,hazards,dt);   // véhicules & co : esquive, choc, dégâts
   for(let i=0;i<list.length;i++){
     const n=list[i];
     updateNpc(n,dt);
@@ -183,21 +289,82 @@ function breakNpc(n){
   n.root.traverse(mesh=>{if(!mesh.isMesh||!mesh.visible)return;const center=new THREE.Vector3();mesh.geometry.computeBoundingBox();mesh.geometry.boundingBox.getCenter(center);const part=mesh.clone();part.geometry=mesh.geometry.clone();if(part.geometry.attributes.aLegMask)part.geometry.deleteAttribute('aLegMask');part.geometry.translate(-center.x,-center.y,-center.z);part.material=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();(Array.isArray(part.material)?part.material:[part.material]).forEach(m=>{m.transparent=true;m.depthWrite=false;});part.position.copy(center.applyMatrix4(mesh.matrixWorld));mesh.matrixWorld.decompose(new THREE.Vector3(),part.quaternion,part.scale);scene.add(part);debris.push({mesh:part,vx:(Math.random()-.5)*5,vy:3+Math.random()*4,vz:(Math.random()-.5)*5,rx:(Math.random()-.5)*9,ry:(Math.random()-.5)*9,rz:(Math.random()-.5)*9,life:2.4});});
 }
 function updateDebris(dt){for(let i=debris.length-1;i>=0;i--){const o=debris[i],m=o.mesh;o.life-=dt;o.vy-=22*dt;m.position.x+=o.vx*dt;m.position.y+=o.vy*dt;m.position.z+=o.vz*dt;m.rotation.x+=o.rx*dt;m.rotation.y+=o.ry*dt;m.rotation.z+=o.rz*dt;const floor=ground(m.position.x,m.position.y,m.position.z)+.12;if(m.position.y<floor){m.position.y=floor;o.vy=Math.max(0,-o.vy*.2);o.vx*=.7;o.vz*=.7;}if(o.life<.45){const ms=Array.isArray(m.material)?m.material:[m.material];ms.forEach(a=>a.opacity=Math.max(0,o.life/.45));}if(o.life<=0){scene.remove(m);m.geometry.dispose();(Array.isArray(m.material)?m.material:[m.material]).forEach(a=>a.dispose());debris.splice(i,1);}}}
+// Inflige des dégâts : (x,z) = origine du coup (sert à la fuite) ; opt = {kx,kz,kt,launch} pour un choc plus violent (véhicule…).
+function hurt(target,damage,x,z,opt){
+  opt=opt||{};
+  target.hp=Math.max(0,(target.hp==null?3:target.hp)-damage);
+  target.hitFlash=.34;
+  const dx=target.x-x,dz=target.z-z,len=Math.hypot(dx,dz)||1;
+  target.knockX=opt.kx!==undefined?opt.kx:dx/len*7;target.knockZ=opt.kz!==undefined?opt.kz:dz/len*7;target.knockTime=opt.kt||.22;
+  if(opt.launch>0){target.vy=Math.max(target.vy,opt.launch);target.air=true;}
+  target.flinch=1;target.wave=0;
+  const away=Math.atan2(target.x-x,target.z-z);
+  if(target.hp>0){
+    startFlee(target,away,rand(6,9));   // blessé : il prend la fuite à toute vitesse
+    for(const o of list)if(o!==target&&Math.hypot(o.x-target.x,o.z-target.z)<12&&o.state!=='flee')startFlee(o,Math.atan2(o.x-x,o.z-z),rand(2.5,4.5));   // les témoins s'enfuient aussi
+  }
+  if(target.hp<=0){
+    target.dead=true;
+    playNpcDeathSound();
+    if(window.spawnStudDrop)window.spawnStudDrop(target.x,target.y,target.z,100+Math.floor(Math.random()*10)*100,{owner:'npc'});
+    breakNpc(target);const idx=list.indexOf(target);if(idx>=0)list.splice(idx,1);
+    scene.remove(target.root);target.mats.forEach(m=>{try{m.dispose();}catch(e){}});
+  }
+}
 function damageAt(x,z,damage=1,range=2.35){
   let target=null,best=range;
   for(const n of list){const d=Math.hypot(n.x-x,n.z-z);if(d<best){best=d;target=n;}}
   if(!target)return false;
-  target.hp=Math.max(0,(target.hp==null?3:target.hp)-damage);
-  target.hitFlash=.34;const dx=target.x-x,dz=target.z-z,len=Math.hypot(dx,dz)||1;target.knockX=dx/len*7;target.knockZ=dz/len*7;target.knockTime=.22;
-  target.th=Math.atan2(target.x-x,target.z-z);
-  target.state='walk';target.timer=.55;target.pace=2.8;
-  if(target.hp<=0){
-    playNpcDeathSound();
-    if(window.spawnStudDrop)window.spawnStudDrop(target.x,target.y,target.z,100+Math.floor(Math.random()*10)*100);
-    breakNpc(target);const idx=list.indexOf(target);if(idx>=0)list.splice(idx,1);
-    scene.remove(target.root);target.mats.forEach(m=>{try{m.dispose();}catch(e){}});
-  }
+  hurt(target,damage,x,z);
   return true;
+}
+
+// ---------- Objets physiques dangereux (véhicules…) ----------
+// Une source renvoie des « dangers » : { center:Vector3, radius, speed, halfWidth, box:Box3 (repère local), toLocal(x,y,z,out), velocityAt(x,y,z)->[vx,vy,vz] }.
+// vehicle.js fournit VehicleSystem.getHazards() ; d'autres systèmes peuvent s'enregistrer avec NPCs.addHazardSource(fn).
+const hazardSources=[],_lp=new THREE.Vector3();
+function collectHazards(){
+  const out=[];
+  try{if(window.VehicleSystem&&typeof VehicleSystem.getHazards==='function')out.push(...VehicleSystem.getHazards());}catch(e){}
+  for(const f of hazardSources){try{out.push(...f());}catch(e){}}
+  return out;
+}
+function hazardInteract(n,hazards,dt){
+  for(const h of hazards){
+    const rx=n.x-h.center.x,rz=n.z-h.center.z,dist=Math.hypot(rx,rz);
+    if(dist>h.radius+16)continue;
+    // Esquive de dernière seconde : seulement si le véhicule va VRAIMENT le percuter (dans son couloir, à moins d'~1 s du choc).
+    // Un véhicule qui passe à côté, même vite, ne déclenche rien ; les PNJ fuient surtout quand quelqu'un est blessé (voir hurt).
+    if(h.speed>6&&n.dodgeT<=0&&n.state!=='flee'){
+      const vv=h.velocityAt(h.center.x,h.center.y,h.center.z),sp=Math.hypot(vv[0],vv[2])||1,dvx=vv[0]/sp,dvz=vv[2]/sp,
+        along=rx*dvx+rz*dvz,lat=rx*dvz-rz*dvx,front=along-h.radius,tHit=front/sp;
+      if(front>-.5&&tHit<1&&Math.abs(lat)<h.halfWidth+R+.6){
+        const side=lat>=0?1:-1;
+        n.dodgeDir=Math.atan2(dvz*side,-dvx*side);n.dodgeT=.9;
+        startFlee(n,n.dodgeDir,1.1);
+      }
+    }
+    // Contact avec le volume du véhicule (3 hauteurs du corps, marge = rayon du PNJ)
+    if(dist>h.radius+R+1)continue;
+    let inside=false;const m=R+.15,b=h.box;
+    for(const dy of [.4,1.8,3.4]){
+      h.toLocal(n.x,n.y+dy,n.z,_lp);
+      if(_lp.x>b.min.x-m&&_lp.x<b.max.x+m&&_lp.y>b.min.y-.1&&_lp.y<b.max.y+.1&&_lp.z>b.min.z-m&&_lp.z<b.max.z+m){inside=true;break;}
+    }
+    if(!inside)continue;
+    // Les dégâts ne dépendent QUE de la vitesse de l'objet au point de contact (pas de la marche du PNJ contre un objet immobile).
+    const vv=h.velocityAt(n.x,n.y+1.5,n.z),rvx=vv[0],rvz=vv[2],rel=Math.hypot(rvx,rvz)+Math.max(0,-vv[1])*.5;
+    if(rel>=2.5&&n.hazardCd<=0){
+      // Dégâts selon la force du choc : lent = 1, vite = 2, pleine vitesse = mort (3 PV).
+      const dmg=rel<5?1:rel<9?2:3,len=Math.hypot(rvx,rvz)||1;
+      n.hazardCd=.6;
+      hurt(n,dmg,h.center.x,h.center.z,{kx:rvx/len*Math.min(22,rel*.9),kz:rvz/len*Math.min(22,rel*.9),kt:.35,launch:Math.min(9,rel*.35)});
+      if(n.dead)return;
+    }else{   // contact doux : on est simplement repoussé hors du volume
+      const l=Math.hypot(rx,rz)||1;
+      const px=n.x+rx/l*5*dt,pz=n.z+rz/l*5*dt;if(walkable(px,n.y,pz,true)!==null){n.x=px;n.z=pz;}
+    }
+  }
 }
 
 function setEnabled(on){
@@ -207,7 +374,7 @@ function setEnabled(on){
   const t=document.getElementById('npcToggle');if(t)t.checked=enabled;
 }
 
-window.NPCs={update,damageAt,setEnabled,get enabled(){return enabled;},get count(){return list.length;}};
+window.NPCs={update,damageAt,addHazardSource:f=>{if(typeof f==='function')hazardSources.push(f);},setEnabled,get enabled(){return enabled;},get count(){return list.length;}};
 
 const toggle=document.getElementById('npcToggle');
 if(toggle){toggle.checked=enabled;toggle.addEventListener('change',()=>setEnabled(toggle.checked));}
