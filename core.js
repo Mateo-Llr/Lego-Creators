@@ -1,17 +1,25 @@
 // Dimensions réelles LEGO en mm, converties en "studs" (1 stud = 8 mm)
 const MM=1/8, H=9.6*MM, P=3.2*MM, SR=2.4*MM, SH=1.7*MM;
-// Palette LEGO : [ID LEGO, nom officiel, nom BrickLink, hex]
-const PAL=[
-  [1,'White','White',0xFFFFFF],[26,'Black','Black',0x1B2A34],[21,'Bright Red','Red',0xB40000],[23,'Bright Blue','Blue',0x1E5AA8],[24,'Bright Yellow','Yellow',0xFAC80A],[28,'Dark Green','Green',0x00852B],[106,'Bright Orange','Orange',0xD67923],[192,'Reddish Brown','Reddish Brown',0x5F3109],
-  [194,'Medium Stone Grey','Light Bluish Gray',0x969696],[199,'Dark Stone Grey','Dark Bluish Gray',0x646464],[2,'Grey','Light Gray',0x8A928D],[27,'Dark Grey','Dark Gray',0x545955],[5,'Brick Yellow','Tan',0xD7BA8C],[138,'Sand Yellow','Dark Tan',0x897D62],[308,'Dark Brown','Dark Brown',0x352100],[312,'Medium Nougat','Medium Nougat',0xAA7D55],[18,'Nougat','Flesh / Nougat',0xBB805A],[283,'Light Nougat','Light Nougat',0xF6D7B3],
-  [140,'Earth Blue','Dark Blue',0x19325A],[102,'Medium Blue','Medium Blue',0x7396C8],[322,'Medium Azur','Medium Azure',0x68C3E2],[321,'Dark Azur','Dark Azure',0x469BC3],[212,'Light Royal Blue','Bright Light Blue',0x9DC3F7],[135,'Sand Blue','Sand Blue',0x70819A],[107,'Bright Bluish Green','Dark Turquoise',0x008F9B],
-  [141,'Earth Green','Dark Green',0x00451A],[37,'Bright Green','Bright Green',0x58AB41],[119,'Bright Yellowish Green','Lime',0xA5CA18],[326,'Spring Yellowish Green','Yellowish Green',0xE2F99A],[151,'Sand Green','Sand Green',0x708E7C],[330,'Olive Green','Olive Green',0x77774E],
-  [154,'New Dark Red','Dark Red',0x720012],[353,'Vibrant Coral','Coral',0xFF6D77],[222,'Light Purple','Bright Pink',0xFF9ECD],[221,'Bright Purple','Dark Pink',0xC8509B],[124,'Bright Reddish Violet','Magenta',0x901F76],[268,'Medium Lilac','Dark Purple',0x441A91],[324,'Medium Lavender','Medium Lavender',0x9675B4],[325,'Lavender','Lavender',0xCDA4DE],
-  [191,'Flame Yellowish Orange','Bright Light Orange',0xFCAC00],[226,'Cool Yellow','Bright Light Yellow',0xFFEC6C],[368,'Vibrant Yellow','Vibrant Yellow',0xEBD800],[38,'Dark Orange','Dark Orange',0xA83D15]
-];
-const COLORS=PAL.map(c=>c[3]), NAMES=PAL.map(c=>c[1]+ ' / '+c[2]+' ('+c[0]+')');
+// Palette LEGO et couleurs du jeu : voir palette.js (chargé avant ce fichier)
+const G=Palette.game;
 const lin=h=>new THREE.Color(h).convertSRGBToLinear();
 const TYPES=[['Brique 1×1',1,1,H],['Brique 2×2',2,2,H],['Brique 2×4',4,2,H],['Plaque 2×4',4,2,P]];
+// ---------- Réglages du rendu (un seul endroit pour ajuster l'ambiance) ----------
+// Objectif : le rendu des jeux LEGO (LEGO Worlds, LEGO Movie) : couleurs franches fidèles à la palette, plastique brillant,
+// ombres douces et bleutées, ciel bleu vif. Repères visés pour une brique de couleur C (palette.js) :
+//   dessus au soleil ≈ C · côté éclairé ≈ 85 % de C · côté à l'ombre ≈ 70 % de C (teinte un peu froide).
+// sun / hemi / fill : intensités MAXIMALES (midi) du soleil, du ciel (ambiance, qui déboûche les ombres) et du contre-jour.
+// exposure / knee : exposition, et seuil (0-1) au-dessus duquel les hautes lumières sont écrasées EN CONSERVANT LA TEINTE
+//   (l'ancienne courbe ACES par canal délavait les couleurs vives).
+// saturation : 1 = neutre, >1 = plus vif ; contrast : S léger ; split : teinte froide des ombres / chaude des lumières.
+// clearcoat / envMap : brillance et reflets du plastique (trop haut : voile blanc qui délave la couleur).
+// fogNear / fogFar : brume atmosphérique bleutée (plus elle commence près, plus le lointain paraît profond).
+const LOOK={sun:.82,hemi:.42,fill:.20,exposure:1.05,knee:.82,saturation:1.08,contrast:.12,split:.6,
+  clearcoat:.16,clearcoatRoughness:.3,envMap:.22,
+  fogNear:80,fogFar:300,
+  skyHorizon:0xA8D9FF,skyZenith:0x1F70F2,fogDay:0xAEDDFF,
+  cloudCover:.52,cloudSpeed:1,          // nuages procéduraux (ciel) : couverture (0,45 = très nuageux · 0,52 = cumulus épars · 0,62 = quelques nuages), vitesse de dérive
+  dayStart:215};        // la partie démarre à ce temps (s) du cycle de 480 s : 0 = minuit, 120 = aube, 240 = midi (soleil au zénith), 360 = crépuscule
 const R=.45, STEP=.45, BASE=P, HALF=48;
 
 const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance',stencil:false});   // GPU dédié si disponible ; le stencil n'est jamais utilisé
@@ -19,7 +27,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
 renderer.shadowMap.enabled=true; renderer.outputEncoding=THREE.sRGBEncoding;
 document.body.appendChild(renderer.domElement);
 renderer.shadowMap.type=THREE.PCFSoftShadowMap;
-const scene=new THREE.Scene(); scene.fog=new THREE.Fog(lin(0xd6ecff),160,320);
+const scene=new THREE.Scene(); scene.fog=new THREE.Fog(lin(LOOK.fogDay),LOOK.fogNear,LOOK.fogFar);
 // Matrices figées : la scène ne bouge jamais, donc elle ne force plus le recalcul de tout l'arbre à chaque rendu (3-4 par image).
 // Les objets dynamiques (matrixAutoUpdate=true) se mettent à jour comme avant ; les briques posées sont figées dans addBrick().
 // Si une pièce ou le « fantôme » de pose s'affiche mal, mettre FREEZE_MATRICES à false.
@@ -30,33 +38,76 @@ if(FREEZE_MATRICES){
   scene.add=function(){sceneAdd.apply(this,arguments);for(let i=0;i<arguments.length;i++){const o=arguments[i];if(o&&o.isObject3D)o.matrixWorldNeedsUpdate=true;}return this;};   // tout objet ajouté est calculé au moins une fois
 }
 const cam=new THREE.PerspectiveCamera(55,1,.05,400);
-// Ciel dégradé avec halo de soleil (comme les journées claires de Lego Worlds)
-const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:false,uniforms:{sun:{value:new THREE.Vector3(24,38,16).normalize()},night:{value:0}},
+// Ciel type LEGO Worlds : zénith bleu franc, horizon clair qui rejoint la brume, disque de soleil net + halo chaud.
+// Les couleurs viennent de LOOK (skyHorizon / skyZenith) ; la brume du terrain lointain (fogDay) doit rester proche de l'horizon.
+const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:false,
+  uniforms:{sun:{value:new THREE.Vector3(24,38,16).normalize()},night:{value:0},time:{value:0},
+    horizon:{value:new THREE.Color(LOOK.skyHorizon)},zenith:{value:new THREE.Color(LOOK.skyZenith)},
+    cover:{value:LOOK.cloudCover},windSpeed:{value:LOOK.cloudSpeed}},
   vertexShader:'varying vec3 v;void main(){v=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-  fragmentShader:'varying vec3 v;uniform vec3 sun;uniform float night;void main(){float h=clamp(v.y,0.,1.);vec3 c=mix(vec3(.84,.93,1.),vec3(.27,.58,.93),pow(h,.55));float d=max(dot(v,sun),0.);c+=vec3(1.,.9,.7)*(pow(d,220.)*1.2+pow(d,8.)*.16);c=mix(c,vec3(.006,.009,.035),night*.94);gl_FragColor=vec4(pow(c,vec3(2.2)),1.);\n#include <encodings_fragment>\n}'});
+  fragmentShader:`varying vec3 v;uniform vec3 sun,horizon,zenith;uniform float night,time,cover,windSpeed;
+// ---- bruit de valeur + mouvement brownien fractal (fbm) : aucune texture, aucun modèle 3D ----
+float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float vnoise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);}
+const mat2 ROT=mat2(1.6,1.2,-1.2,1.6);                       // rotation + facteur 2 entre octaves : pas d'alignement sur les axes
+float fbm4(vec2 p){float a=.5,s=0.;for(int i=0;i<4;i++){s+=a*vnoise(p);p=ROT*p;a*=.5;}return s/.9375;}
+float fbm3(vec2 p){float a=.5,s=0.;for(int i=0;i<3;i++){s+=a*vnoise(p);p=ROT*p;a*=.5;}return s/.875;}
+// Densité du nuage au point p du plan : grandes masses + détail déformé par ces masses (bords effilochés, tourbillonnants).
+float dens(vec2 p,float t,bool fine){
+  vec2 w=vec2(t*.0125,t*.0045);
+  float b=fine?fbm4(p*.75+w):fbm3(p*.75+w);
+  float d=fine?fbm4(p*3.+w*1.8+b*1.7):fbm3(p*3.+w*1.8+b*1.7);
+  return b*.66+d*.42;
+}
+void main(){
+  float h=clamp(v.y,0.,1.);
+  vec3 c=mix(horizon,zenith,pow(h,.45));c=mix(c,horizon*1.04,(1.-smoothstep(0.,.16,h))*.6);   // dégradé + bande claire d'horizon (fond avec la brume)
+  float d=max(dot(v,sun),0.);
+  vec3 glow=vec3(1.,.82,.52)*(pow(d,1400.)*2.4+pow(d,70.)*.32+pow(d,7.)*.10);                   // disque, halo, lueur chaude
+  float cloudA=0.;vec3 cloudC=vec3(1.);
+  if(v.y>.015){                                                  // sous l'horizon : le terrain recouvre, aucun calcul
+    vec2 p=v.xz/(v.y+.16)*2.2;                                   // projection sur un plan de nuages : perspective et horizon naturels
+    float C=cover,t=time*windSpeed;
+    float f=dens(p,t,true);
+    cloudA=smoothstep(C,C+.14,f);
+    if(cloudA>.002){
+      float thick=smoothstep(C,C+.36,f);                         // cœur du nuage (épais) / bord (mince)
+      vec2 toSun=normalize(sun.xz+vec2(1e-4))*.16;
+      float shadow=smoothstep(C,C+.30,dens(p+toSun,t,false));    // le nuage est-il à l'ombre d'un autre côté du soleil ?
+      float lit=clamp(1.-shadow*.72,0.,1.)*(1.-thick*.42);
+      float warm=1.-smoothstep(.0,.5,sun.y);                     // soleil bas : nuages dorés
+      vec3 top=mix(vec3(1.,.99,.96),vec3(1.,.66,.40),warm*.85);
+      vec3 under=mix(vec3(.58,.68,.88),vec3(.55,.45,.62),warm*.7);   // dessous bleu-gris (violacé au crépuscule)
+      cloudC=mix(under,top,clamp(lit+.22,0.,1.));
+      cloudC+=vec3(1.,.9,.7)*pow(d,10.)*(1.-thick)*.5;           // liseré argenté face au soleil
+      cloudA*=smoothstep(.015,.2,v.y);                           // fondu vers l'horizon (voile atmosphérique)
+      cloudC=mix(cloudC,horizon*1.04,(1.-smoothstep(.02,.3,v.y))*.55);
+    }
+  }
+  c+=glow*(1.-cloudA*.9);                                        // les nuages voilent le soleil
+  c=mix(c,cloudC,cloudA);
+  c=mix(c,vec3(.03,.05,.14),night*.94);
+  gl_FragColor=vec4(pow(c,vec3(2.2)),1.);
+  #include <encodings_fragment>
+}`});
 const skyMesh=new THREE.Mesh(new THREE.SphereGeometry(300,32,16),skyMat);skyMesh.frustumCulled=false;skyMesh.renderOrder=-1000;   // dessiné en premier : ne masque jamais le terrain lointain
 scene.add(skyMesh);
 try{ // reflets doux du ciel sur le plastique
   const pm=new THREE.PMREMGenerator(renderer),es=new THREE.Scene();es.add(new THREE.Mesh(new THREE.SphereGeometry(100,32,16),skyMat));
   const sb=new THREE.Mesh(new THREE.PlaneGeometry(70,34),new THREE.MeshBasicMaterial({color:new THREE.Color(2.2,2,1.8),side:THREE.DoubleSide}));
   sb.position.set(32,62,20);sb.lookAt(0,0,0);es.add(sb);                 // boîte à lumière : reflets nets sur le plastique
-  const gd=new THREE.Mesh(new THREE.CircleGeometry(300,24),new THREE.MeshBasicMaterial({color:0x4a6a30}));
+  const gd=new THREE.Mesh(new THREE.CircleGeometry(300,24),new THREE.MeshBasicMaterial({color:G.groundBounce}));
   gd.rotation.x=-Math.PI/2;gd.position.y=-25;es.add(gd);                 // rebond vert de l'herbe
   scene.environment=pm.fromScene(es,.02).texture;
 }catch(e){}
-const hemi=new THREE.HemisphereLight(0xbfdcff,0x7d9a58,.45);scene.add(hemi);
-const sun=new THREE.DirectionalLight(0xffeccc,1.5); sun.position.set(24,38,16); sun.castShadow=true;
+const hemi=new THREE.HemisphereLight(0xcfe6ff,0x9bb26a,LOOK.hemi+.1);scene.add(hemi);
+const sun=new THREE.DirectionalLight(0xffeccc,LOOK.sun); sun.position.set(24,38,16); sun.castShadow=true;
 sun.shadow.mapSize.set(3072,3072); sun.shadow.bias=-.0004; sun.shadow.normalBias=.03; sun.shadow.radius=3;
 Object.assign(sun.shadow.camera,{left:-28,right:28,top:28,bottom:-28,near:1,far:120});
 scene.add(sun,sun.target);
-const fill=new THREE.DirectionalLight(0x9cc8ff,.28);fill.position.set(-20,14,-18);scene.add(fill); // lumière de contre-jour froide
-// Océan en tuiles LEGO instanciées + nuages bas-polygones qui dérivent
-const cloudMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:1,flatShading:true,emissive:0xffffff,emissiveIntensity:.4});
-const clouds=[];
-for(let i=0;i<16;i++){const n=3+Math.floor(Math.random()*3),parts=[];
-  for(let j=0;j<n;j++){const ico=new THREE.IcosahedronGeometry(3+Math.random()*2.5,1);ico.scale(1,.65,1);ico.translate(j*3.6-n*1.8,Math.random()*1.2,Math.random()*2-1);parts.push(ico);}
-  const g=new THREE.Mesh(mergeGeos(parts),cloudMat);
-  g.position.set((Math.random()-.5)*240,32+Math.random()*12,(Math.random()-.5)*240);clouds.push(g);scene.add(g);}
+const fill=new THREE.DirectionalLight(0x9cc8ff,LOOK.fill);fill.position.set(-20,14,-18);scene.add(fill); // lumière de contre-jour froide
+// Océan en tuiles LEGO instanciées (les nuages sont dans le shader du ciel, ci-dessus)
 
 const studGeo=new THREE.CylinderGeometry(SR,SR,SH,20);
 // Tenon de terrain : 12 segments, sans disque du dessous (invisible) → ~2,2× moins de triangles que le tenon des briques
@@ -96,11 +147,11 @@ const liteMats={};
 function brickMesh(w,d,h,color,ghost,lite){
   const g=new THREE.Group();
   if(lite){
-    const m=liteMats[color]||(liteMats[color]=Object.assign(new THREE.MeshStandardMaterial({color:lin(color),roughness:.55,envMapIntensity:.3}),{userData:{shared:true}}));
+    const m=liteMats[color]||(liteMats[color]=Object.assign(new THREE.MeshStandardMaterial({color:lin(color),roughness:.55,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));
     const b=new THREE.Mesh(brickGeo(w,d,h,true),m);b.castShadow=b.receiveShadow=true;b.matrixAutoUpdate=false;g.add(b);
     return g;
   }
-  const m=new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.5,clearcoat:.22,clearcoatRoughness:.28,envMapIntensity:.3,transparent:!!ghost,opacity:ghost?.55:1});
+  const m=new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.5,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap,transparent:!!ghost,opacity:ghost?.55:1});
   const b=new THREE.Mesh(brickGeo(w,d,h),m);b.castShadow=b.receiveShadow=true;g.add(b);
   return g;
 }
@@ -219,8 +270,8 @@ function classify(){   // biomes : 0 herbe · 1 sable · 2 roche · 3 neige
     const mo=moist(x-HALF+.5,z-HALF+.5);Ty[i]=L>=10?3:L>=7?2:(L<=1||(mo<.32&&L<=4))?1:0;}
 }
 function cellHex(x,z,t){
-  if(t===3)return 0xFFFFFF;if(t===2)return hsh(x,z,seed)>.5?0x646464:0x969696;if(t===1)return 0xD7BA8C;
-  return fbm((x-HALF)*.15,(z-HALF)*.15,seed+5)>.55?0x00852B:0x58AB41;
+  if(t===3)return G.snow;if(t===2)return hsh(x,z,seed)>.5?G.rockDark:G.rockLight;if(t===1)return G.sand;
+  return fbm((x-HALF)*.15,(z-HALF)*.15,seed+5)>.55?G.grassDark:G.grass;
 }
 const studMeshes=new Set(),waterBlocks=new Set(),STUD_DIST=40;
 function updateStudVisibility(){   // appelée toutes les quelques images : un chunk garde ses tenons seulement s'il est proche
@@ -230,7 +281,7 @@ function updateStudVisibility(){   // appelée toutes les quelques images : un c
   const lim2=(STUD_DIST+18+24)*(STUD_DIST+18+24);
   waterBlocks.forEach(m=>{const c=m.geometry.boundingSphere.center,dx=c.x-pl.x,dz=c.z-pl.z;m.visible=dx*dx+dz*dz<lim2;});
 }
-const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.5,envMapIntensity:.3});
+const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.5,envMapIntensity:LOOK.envMap});
 const LIN_CACHE={};
 function linRGB(hex){let c=LIN_CACHE[hex];if(!c){const o=lin(hex);c=LIN_CACHE[hex]=[o.r,o.g,o.b];}return c;}
 function columnPair(count,cx,cz,mat,blockSrc,studSrc,cy,rad){   // bloc + tenon instanciés, avec sphère englobante propre au chunk
@@ -270,9 +321,9 @@ function buildTerrain(){   // une brique-cellule par tenon (instanciée) + son t
 const extBlockGeo=new THREE.BoxGeometry(.998,1,.998);
 extBlockGeo.translate(0,.5,0);
 extBlockGeo.setIndex(Array.from(extBlockGeo.index.array).filter((_,i)=>i<18||i>=24));extBlockGeo.clearGroups();   // face du dessous supprimée
-const extTerrainMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.5,envMapIntensity:.3});
+const extTerrainMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.5,envMapIntensity:LOOK.envMap});
 const farTerrainMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:1});
-const waterTileMat=new THREE.MeshPhysicalMaterial({color:lin(0x3aa6d8),roughness:.48,clearcoat:.18,clearcoatRoughness:.3,envMapIntensity:.25});
+const waterTileMat=new THREE.MeshPhysicalMaterial({color:lin(G.water),roughness:.48,clearcoat:.18,clearcoatRoughness:.3,envMapIntensity:.25});
 const waterChunks=new Map(),WATER_RADIUS=5;   // tuiles détaillées dans la zone visible ; le plan couvre l'horizon
 const waterPlane=new THREE.Mesh(new THREE.PlaneGeometry(1200,1200),waterTileMat);
 waterPlane.rotation.x=-Math.PI/2;waterPlane.position.y=P/2-.012;waterPlane.frustumCulled=false;scene.add(waterPlane);
@@ -284,10 +335,10 @@ function terrainType(ix,iz,L){
 }
 function terrainHex(ix,iz,L){
   const t=terrainType(ix,iz,L);
-  if(t===3)return 0xFFFFFF;
-  if(t===2)return hsh(ix,iz,seed)>.5?0x646464:0x969696;
-  if(t===1)return 0xD7BA8C;
-  return fbm((ix-HALF)*.15,(iz-HALF)*.15,seed+5)>.55?0x00852B:0x58AB41;
+  if(t===3)return G.snow;
+  if(t===2)return hsh(ix,iz,seed)>.5?G.rockDark:G.rockLight;
+  if(t===1)return G.sand;
+  return fbm((ix-HALF)*.15,(iz-HALF)*.15,seed+5)>.55?G.grassDark:G.grass;
 }
 function treeBricks(wx,baseY,wz,trunkHeight,leaf,trunk){
   const list=[];
@@ -341,10 +392,10 @@ function syncWaterChunks(force){
   waterQueue=jobs.sort((a,b)=>a.d-b.d);
 }
 function farHex(ix,iz,L,step){
-  if(L<1)return 0xD7BA8C;
+  if(L<1)return G.sand;
   const t=terrainType(ix,iz,L);
-  if(step>=4&&t===2)return 0x7D7D7D;       // la roche tachetée devient un gris moyen (évite le scintillement au loin)
-  if(step>=8&&t===0)return 0x2D9A35;       // herbe : vert moyen
+  if(step>=4&&t===2)return G.farRock;       // la roche tachetée devient un gris moyen (évite le scintillement au loin)
+  if(step>=8&&t===0)return G.farGrass;       // herbe : vert moyen
   return terrainHex(ix,iz,L);
 }
 function makeDetailedChunk(cx,cz,chunk){   // relief en colonnes instanciées (rapide) ; les arbres viennent ensuite (decorateChunk)
@@ -370,12 +421,12 @@ function decorateChunk(cx,cz,chunk){   // arbres et cactus (tâche séparée : �
     const L=lv[z*CS+x];if(L<1)continue;
     const type=terrainType(ix,iz,L),top=L*P,wx=ix-HALF+.5,wz=iz-HALF+.5,mo=moist(wx,wz);let list=null;
     if(type===0&&L>=2&&L<=9&&roll<(mo>.5?.004:mo>.38?.002:.0005)){
-      const leaf=COLORS[hsh(ix,iz,seed+102)<.6?27:26],trunk=COLORS[14];
+      const leaf=hsh(ix,iz,seed+102)<.6?G.leafLight:G.leafDark,trunk=G.trunk;
       const height=6+Math.floor(hsh(ix,iz,seed+103)*3);
       list=treeBricks(wx,top,wz,height,leaf,trunk);
     }else if(type===1&&mo<.32&&L<=4&&roll<.04){
       const n=2+Math.floor(hsh(ix,iz,seed+104)*3);list=[];
-      for(let k=0;k<n;k++)list.push([1,1,H,wx,top+k*H,wz,COLORS[26]]);
+      for(let k=0;k<n;k++)list.push([1,1,H,wx,top+k*H,wz,G.cactus]);
     }
     if(list)tryBuild(list);
   }
@@ -563,7 +614,7 @@ function generateWorld(newSeed){
   extensionChunks.forEach(clearExtensionChunk);extensionChunks.clear();disposeQueue.forEach(clearExtensionChunk);
   chunkQueue=[];decorQueue=[];disposeQueue=[];waterQueue=[];extCenter.x=NaN;waterCenter.x=NaN;resetLevelCache(false);
   seed=newSeed;rs=seed;bricks.slice().forEach(removeBrick);placedBricks.clear();placedVersion++;occ.fill(0);genTerrain();
-  const lock=new Uint8Array(GN*GN),wallC=[2,12,16,31,32,42,18],roofC=[31,9,18,13,14],hs=[];
+  const lock=new Uint8Array(GN*GN),wallC=Palette.lists.walls,roofC=Palette.lists.roofs,hs=[];
   const nh=1+Math.floor(rnd()*3);
   for(let h=0;h<nh;h++){const sp=flatSpot(12,8,3);if(!sp)break;
     for(let z=sp.iz-3;z<sp.iz+8+3;z++)for(let x=sp.ix-3;x<sp.ix+12+3;x++){Lv[z*GN+x]=sp.L;occ[z*GN+x]=1;lock[z*GN+x]=1;}
@@ -571,13 +622,13 @@ function generateWorld(newSeed){
     hs.push([sp.ix-HALF,sp.iz-HALF,sp.L*P,wallC[Math.floor(rnd()*wallC.length)],roofC[Math.floor(rnd()*roofC.length)]]);}
   resetLevelCache(true);   // le relief de l'île est figé : on peut mettre les niveaux en cache
   pickSpawn();classify();buildTerrain();
-  hs.forEach(a=>buildHouse(a[0],a[1],a[2],COLORS[a[3]],COLORS[a[4]]));
+  hs.forEach(a=>buildHouse(a[0],a[1],a[2],a[3],a[4]));
   liteBricks=true;   // rochers, arbres, fleurs : briques allégées
   let rocks=0;
   for(let t=0;t<400&&rocks<14;t++){const x=2+Math.floor(rnd()*(GN-4)),z=2+Math.floor(rnd()*(GN-4)),i=z*GN+x;
     if(Lv[i]<3||Ty[i]===1||occ[i])continue;
     const cx=x-HALF,cz=z-HALF,y0=terrMax(cx-2,cz-2,4,4);if(!isFinite(y0))continue;
-    const dx=rnd()<.5?-1:1,sz=rnd()<.5?-1:1,g=COLORS[rnd()<.5?8:9],g2=COLORS[rnd()<.5?8:9];
+    const dx=rnd()<.5?-1:1,sz=rnd()<.5?-1:1,g=rnd()<.5?G.rockLight:G.rockDark,g2=rnd()<.5?G.rockLight:G.rockDark;
     if(tryBuild([[4,4,H,cx,y0,cz,g],[2,4,H,cx+dx,y0+H,cz,g2],[2,2,H,cx+dx,y0+2*H,cz+sz,g]])){rocks++;markOcc(x,z,2);}}
   let trees=0;
   for(let t=0;t<1400&&trees<55;t++){const x=Math.floor(rnd()*GN),z=Math.floor(rnd()*GN),i=z*GN+x,L=Lv[i];
@@ -585,16 +636,16 @@ function generateWorld(newSeed){
     const wx=x-HALF+.5,wz=z-HALF+.5,mo=moist(wx,wz),y0=L*P;let list=null;
     if(Ty[i]===0&&L<=9){
       if(rnd()>(mo>.5?.5:mo>.38?.1:.015))continue;
-      const leaf=COLORS[rnd()<.6?27:26],trunk=COLORS[14];
+      const leaf=rnd()<.6?G.leafLight:G.leafDark,trunk=G.trunk;
       const height=6+Math.floor(rnd()*3);list=treeBricks(wx,y0,wz,height,leaf,trunk);
     }else if(Ty[i]===1&&mo<.32&&L<=4&&rnd()<.04){   // cactus du désert
-      const n=2+Math.floor(rnd()*3);list=[];for(let k=0;k<n;k++)list.push([1,1,H,wx,y0+k*H,wz,COLORS[26]]);
+      const n=2+Math.floor(rnd()*3);list=[];for(let k=0;k<n;k++)list.push([1,1,H,wx,y0+k*H,wz,G.cactus]);
     }
     if(list&&tryBuild(list)){trees++;markOcc(x,z,Ty[i]===0?6:2);}}
-  let fl=0;const fc=[2,5,33,3,24];
+  let fl=0;const fc=Palette.lists.flowers;
   for(let t=0;t<600&&fl<80;t++){const x=Math.floor(rnd()*GN),z=Math.floor(rnd()*GN),i=z*GN+x,L=Lv[i];
     if(Ty[i]!==0||L<2||L>7||occ[i])continue;
-    if(tryBuild([[1,1,P,x-HALF+.5,L*P,z-HALF+.5,COLORS[fc[Math.floor(rnd()*fc.length)]]]]))fl++;}
+    if(tryBuild([[1,1,P,x-HALF+.5,L*P,z-HALF+.5,fc[Math.floor(rnd()*fc.length)]]]))fl++;}
   liteBricks=false;
   syncWaterChunks(true);
   const el=document.getElementById('seed');if(el)el.textContent='Graine du monde : '+seed;

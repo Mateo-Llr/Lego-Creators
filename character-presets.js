@@ -72,9 +72,6 @@ window.BRICKWORLD_PRESET_PARTS={
 //   sleeves : manches
 //   legs    : jambes (couleur de base)
 // Les couleurs doivent appartenir à la palette PAL de core.js (sinon la plus proche est utilisée).
-const TURTLE_GREEN=0x58AB41;   // Bright Green
-const BRIGHT_ORANGE=0xFE8A18;   // Bright Orange
-const BRIGHT_BLUE=0x008F9B;   // Bright Blue
 
 // Champs d'un préréglage :
 //   name, subtitle            : texte de la carte
@@ -99,15 +96,15 @@ window.BRICKWORLD_PRESETS=[
   {name:'Donatello',subtitle:'Tortue ninja',neck:'12609.dat',head:'12607p04.dat',torso:'76382ptd.dat',legs:'73200bpx7.dat',
     skin:0x58AB41,colors:{torso:0x58AB41,sleeves:0x58AB41,legs:0x58AB41}},
   {name:'Emmet',subtitle:'LEGO Movie',head:'3626bp01.dat',torso:'76382p8i.dat',legs:'73200bp8h.dat',helmet:'16175p01.dat',
-    skin:0xF5CD2F,colors:{torso:0xFE8A18,sleeves:0x008F9B,legs:0xFE8A18}},
+    skin:0xF5CD2F,colors:{torso:0xD67923,sleeves:0x1E5AA8,legs:0xD67923,hair:0xD67923}},
   {name:'Wyldstyle',subtitle:'LEGO Movie',head:'3626cp81.dat',torso:'76382pu1.dat',legs:'73200bp6g.dat',hair:'15427p01.dat',
     skin:0xFAC80A,colors:{torso:0x000000,sleeves:0x000000,legs:0x000000,hair:0x1B2A34}},
   {name:'Batman',subtitle:'LEGO Movie',head:'3626cpr1960.dat',torso:'76382pc7.dat',legs:'970c85pb32.dat',
     skin:0xF5CD2F,colors:{torso:0x05131D,sleeves:0x05131D,legs:0x05131D}},
   {name:'Maître Splinter',subtitle:'Tortues Ninja',head:'12611.dat',torso:'973c03h12pr2713.dat',legs:'3678bpb056.dat',
     skin:0x958A73,colors:{torso:0x958A73,sleeves:0x958A73,legs:0x582A12}},
-  {name:'Laval',subtitle:'Chima',head:'3626cpb0892.dat',torso:'973pb2113c01.dat',legs:'970c02pb12.dat',
-    skin:0xF5CD2F,colors:{torso:0xF5CD2F,sleeves:0xF5CD2F,legs:0xE4CD9E}},
+  {name:'Laval',subtitle:'Chima',head:'3626cp10.dat',torso:'76382paz.dat',legs:'73200b.dat',helmet:'11129p01.dat',
+    skin:0xD7BA8C,colors:{torso:0xF5CD2F,sleeves:0xF5CD2F,legs:0xE4CD9E,hair:0x720012}},
   {name:'Cragger',subtitle:'Chima',head:'3626pb0888.dat',torso:'973pb2113c01.dat',legs:'970c155pb07.dat',
     skin:0x237841,colors:{torso:0x237841,sleeves:0x237841,legs:0x237841}},
   {name:'Kai',subtitle:'Ninjago',head:'3626pb1889.dat',torso:'76382p0y.dat',legs:'970c00pb0794.dat',
@@ -122,13 +119,12 @@ window.BRICKWORLD_PRESETS=[
     skin:0xF5CD2F,colors:{torso:0xCE0E2D,sleeves:0xCE0E2D,legs:0xCE0E2D}},
   {name:'Lloyd',subtitle:'Ninjago',head:'3626pb1888.dat',torso:'76382pn3.dat',legs:'73200bpn2.dat',
     skin:0xF5CD2F,colors:{torso:0x4B9F4A,sleeves:0x4B9F4A,legs:0x4B9F4A}},
-  {name:'Maître Yoda',subtitle:'Star Wars',head:'13195pb01.dat',torso:'973ptn.dat',legs:'41879a.dat',
-    skin:0xA0BCAC,colors:{torso:0x958A73,sleeves:0x958A73,legs:0x958A73}},
-  {name:'Extraterrestre',subtitle:'Toy Story',head:'87769.dat',torso:'973c26h20pr2367.dat',legs:'41879.dat',
+  {name:'Maître Yoda',subtitle:'Star Wars',head:'41880.dat',torso:'76382prg.dat',legs:'41879a.dat',
+    skin:0x708E7C,colors:{torso:0xD7BA8C,sleeves:0xD7BA8C,legs:0xD7BA8C}},
+  {name:'Extraterrestre',subtitle:'Toy Story',head:'87769p04.dat',torso:'76382.dat',legs:'41879a.dat',
     skin:0x4B9F4A,colors:{torso:0x0055BF,sleeves:0x0055BF,legs:0x0055BF}}
 ];
 // === PRESETS:FIN ===
-
 
 // ---------------------------------------------------------------------------------------------------------
 // Filtre : masque ce qui ne peut pas s'afficher, au lieu de provoquer des erreurs 404 dans la console.

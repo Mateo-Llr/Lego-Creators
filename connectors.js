@@ -5,7 +5,10 @@
   const RADII=[4,6],RADIAL_TOLERANCE=.2,PLANE_TOLERANCE=.05;
   // Creux d'emboîtement (dessous des briques, plaques, tuiles…) : grille au pas de 20 LDU (= 8 mm).
   const PITCH=20,LATTICE_MAX=32,CAVITY_MIN_DEPTH=3.5,CAVITY_RING=3,STUD_RADIUS=6,RIM_DISTANCE=15;
-  const compatibleTypes={stud:'socket',socket:'stud',bar:'clip',clip:'bar'};
+  // 'wpin' / 'whole' : pion de roue (axe à tête, ex. 6157 / châssis 12622) et trou à encoche de jante (ex. 6014b).
+  // Famille à part : un axe ordinaire (bar) ne doit pas se glisser dans un trou de roue, ni l'inverse.
+  const compatibleTypes={stud:'socket',socket:'stud',bar:'clip',clip:'bar',wpin:'whole',whole:'wpin'};
+  const WHEEL_RADIUS=4,WHEEL_TOLERANCE=.35;   // fût 4 LDU, tête 4.2–4.3 : la tolérance habituelle (0.2) coupait la tête du pion
   const axisNames=['x','y','z'];
 
   function detect(root,precomputed){
@@ -164,42 +167,70 @@
     return {vertices,triangles,minimum:bounds.min.toArray(),maximum:bounds.max.toArray()};
   }
 
+  // Tenons sur des plans intérieurs (plancher d'un habitacle, mur intérieur, flanc d'un châssis…).
+  // Un tenon se reconnaît à ses ANNEAUX de rayon 6 (base et sommet) à paroi tournée vers l'extérieur. On regroupe les anneaux
+  // coaxiaux d'une même saillie (niveaux espacés de 4,6 LDU au plus), puis on décide du sens par la MATIÈRE :
+  // la base est l'extrémité où un rayon, parti vers l'extérieur du tenon, démarre à l'intérieur d'un solide (il rencontre
+  // d'abord une face vue de dos) ; le sommet est l'autre extrémité. L'ancienne règle (« le tenon pointe vers l'extérieur
+  // par rapport au centre de la pièce ») inversait les tenons d'un plancher situé sous le milieu de la pièce et ceux
+  // d'un mur intérieur, et créait un tenon fantôme orienté vers le bas à la base de chaque tenon de plancher.
+  const STUD_MAX_STEP=4.6,STUD_MAX_SPAN=8;
   function interiorStuds(data){
-    const {vertices,minimum,maximum}=data,center=minimum.map((v,i)=>(v+maximum[i])/2),out=[];
+    const {vertices,triangles,minimum,maximum}=data,center=minimum.map((v,i)=>(v+maximum[i])/2),out=[];
     for(let axis=0;axis<3;axis++){
-      const levels=new Map();
+      const radialAxes=[(axis+1)%3,(axis+2)%3],levels=new Map(),groups=[];
       vertices.forEach(({point})=>{
         const level=Math.round(point.getComponent(axis)*20)/20;
         if(level<=minimum[axis]+PLANE_TOLERANCE||level>=maximum[axis]-PLANE_TOLERANCE)return;
         levels.set(level,(levels.get(level)||0)+1);
       });
-      levels.forEach((count,level)=>{
-        if(count<8)return;
-        const radialAxes=[(axis+1)%3,(axis+2)%3],slice=vertices.filter(v=>Math.abs(v.point.getComponent(axis)-level)<=PLANE_TOLERANCE);
-        const candidates=findCircleCenters(slice,radialAxes,STUD_RADIUS,center);
-        candidates.forEach(candidate=>{
-          let count=0,radial=0,axial=0;const bins=new Set();
+      levels.forEach((total,level)=>{
+        if(total<8)return;
+        const slice=vertices.filter(v=>Math.abs(v.point.getComponent(axis)-level)<=PLANE_TOLERANCE);
+        findCircleCenters(slice,radialAxes,STUD_RADIUS,center).forEach(candidate=>{
+          let count=0,radial=0;const bins=new Set();
           slice.forEach(({point,normal})=>{
             const u=point.getComponent(radialAxes[0])-candidate.center[0],v=point.getComponent(radialAxes[1])-candidate.center[1],distance=Math.hypot(u,v);
             if(Math.abs(distance-STUD_RADIUS)>RADIAL_TOLERANCE||distance<1e-6)return;
             count++;bins.add(Math.floor((Math.atan2(v,u)+Math.PI)*16/(2*Math.PI)));
             radial+=(normal.getComponent(radialAxes[0])*u+normal.getComponent(radialAxes[1])*v)/distance;
-            axial+=normal.getComponent(axis);
           });
           const score=count?radial/count:0;
-          // Les cylindres des tenons LDraw ont des normales radiales sur leur flanc :
-          // la somme de leurs normales axiales vaut donc souvent zéro. Déduire le sens
-          // du tenon de sa position dans le volume de la pièce, et non de ces normales.
-          // Pour un tenon intérieur, le côté extérieur est celui qui pointe vers la
-          // face extrême la plus proche sur cet axe.
-          const sign=level>center[axis]+PLANE_TOLERANCE?1:
-            level<center[axis]-PLANE_TOLERANCE?-1:Math.sign(axial);
-          if(count<8||bins.size<8||score<.35||!sign)return;
-          const position=center.slice();position[axis]=level;position[radialAxes[0]]=candidate.center[0];position[radialAxes[1]]=candidate.center[1];
+          if(count<8||bins.size<8||score<.35)return;          // paroi tournée vers l'extérieur uniquement (un creux n'est pas un tenon)
+          let group=groups.find(g=>Math.abs(g.u-candidate.center[0])<.3&&Math.abs(g.v-candidate.center[1])<.3);
+          if(!group)groups.push(group={u:candidate.center[0],v:candidate.center[1],rings:[]});
+          if(!group.rings.some(r=>r.level===level))group.rings.push({level,confidence:score+bins.size/100});
+        });
+      });
+      groups.forEach(group=>{
+        group.rings.sort((x,y)=>x.level-y.level);
+        const runs=[];
+        group.rings.forEach(ring=>{
+          const last=runs[runs.length-1];
+          if(last&&ring.level-last[last.length-1].level<=STUD_MAX_STEP)last.push(ring);else runs.push([ring]);
+        });
+        runs.forEach(run=>{
+          const lo=run[0].level,hi=run[run.length-1].level,span=hi-lo;
+          // Un seul anneau : base d'un tenon dont le sommet est sur la boîte englobante (détecté par detect()) ou anneau isolé.
+          // Plus de STUD_MAX_SPAN : pion long, traité par cylinderFeatures().
+          if(span<1||span>STUD_MAX_SPAN)return;
+          const solidBeyond=s=>{
+            const hit=firstHit(vertices,triangles,axis,group.u,group.v,(s<0?lo:hi)+s*.1,s);
+            return !!hit&&!hit.front;
+          };
+          const open=[-1,1].filter(s=>!solidBeyond(s));
+          let sign=open.length===1?open[0]:0;
+          if(!sign){                                           // ambigu (deux bouts libres ou deux bouts murés) : ancienne heuristique
+            const mid=(lo+hi)/2;
+            sign=mid>center[axis]+PLANE_TOLERANCE?1:mid<center[axis]-PLANE_TOLERANCE?-1:0;
+          }
+          if(!sign)return;
+          const position=center.slice();position[axis]=sign>0?hi:lo;position[radialAxes[0]]=group.u;position[radialAxes[1]]=group.v;
           const direction=[0,0,0];direction[axis]=sign;
           out.push({name:'stud-interior-'+axisNames[axis]+'-'+(sign<0?'min':'max'),type:'stud',role:'output',position,axis:direction,
             up:axis===1?[0,0,1]:[0,1,0],radius:STUD_RADIUS,diameter:STUD_RADIUS*2,
-            depth:Math.min(4.25,measureDepth(vertices,position,direction,radialAxes,STUD_RADIUS,'output')),confidence:Math.abs(score)+bins.size/100});
+            depth:Math.min(4.25,measureDepth(vertices,position,direction,radialAxes,STUD_RADIUS,'output')),
+            confidence:Math.max(...run.map(r=>r.confidence))});
         });
       });
     }
@@ -236,12 +267,39 @@
           phases.set('bounds',[mod(cu+(nu%2===0?half:0)),mod(cv+(nv%2===0?half:0))]);
           phases.set('centre',[mod(cu),mod(cv)]);
         }
-        const taken=new Set(),start=endpoint-sign*.1,dir=-sign;
+        const taken=new Set(),start=endpoint-sign*.1,dir=-sign,found=[];
+        // Plan d'ouverture RÉEL du creux. Le bord de la boîte englobante n'est pas l'ouverture quand quelque chose pend
+        // plus bas (dent de la 15070, crochets, pinces…) : le creux était alors posé au bout de la dent et la pièce
+        // s'enfonçait dans son support. On lance des rayons dans l'épaisseur de la paroi (axes de la grille, rayons 8,5 et 9,5) :
+        // la face d'appui rencontrée en premier donne le plan de l'ouverture.
+        const RING=[[1,0],[0,1],[-1,0],[0,-1]],RING_RADII=[8.5,9.5];
+        const openingPlane=(u,v,ceiling)=>{
+          const clusters=new Map();
+          for(const [du,dv] of RING)for(const r of RING_RADII){
+            const hit=firstHit(vertices,triangles,axis,u+du*r,v+dv*r,start,dir);
+            if(!hit||!hit.front)continue;
+            const coord=start+hit.t*dir,gap=Math.abs(coord-ceiling);
+            if(gap<CAVITY_MIN_DEPTH)continue;                       // plafond / tube : ce n'est pas une paroi du creux
+            const key=Math.round(coord*2);let c=clusters.get(key);
+            if(!c)clusters.set(key,c={coord,gap,count:0});c.count++;
+          }
+          let best=null;
+          clusters.forEach(c=>{if(c.count>=2&&(!best||c.count>best.count||(c.count===best.count&&c.gap<best.gap)))best=c;});
+          return best?best.coord:null;
+        };
+        const rimCache=new Map();
+        const rimAt=plane=>{
+          const key=Math.round(plane*10);let list=rimCache.get(key);
+          if(!list){list=vertices.filter(v=>Math.abs(v.point.getComponent(axis)-plane)<=PLANE_TOLERANCE).map(v=>[v.point.getComponent(a1),v.point.getComponent(a2)]);rimCache.set(key,list);}
+          return list;
+        };
         const valid=(u,v)=>{
           const middle=firstHit(vertices,triangles,axis,u,v,start,dir);
           if(!middle||!middle.front||middle.t<CAVITY_MIN_DEPTH)return null;
           if(firstHit(vertices,triangles,axis,u,v,start,-dir))return null;
-          if(!rim.some(([x,y])=>Math.hypot(x-u,y-v)<=RIM))return null;
+          const ceiling=start+middle.t*dir,plane=openingPlane(u,v,ceiling);
+          // La pièce doit border l'ouverture : on cherche le bord sur le plan d'ouverture (et non sur le bord de la boîte englobante).
+          if(!(plane===null?rim:rimAt(plane)).some(([x,y])=>Math.hypot(x-u,y-v)<=RIM))return null;
           let r3=0,r5=0;
           for(let k=0;k<8;k++){
             const a=k*Math.PI/4;
@@ -252,18 +310,27 @@
           }
           // Tolérance légère : les bords chanfreinés et les parois fines de certaines pièces ne forment pas
           // un anneau parfaitement continu à 3/5 LDU (cas de la 99207).
-          return r3>=7&&r5>=3?middle:null;
+          return r3>=7&&r5>=3?{middle,plane,ceiling}:null;
         };
         phases.forEach(([pu,pv])=>{
           const u0=minimum[a1]+mod(pu-minimum[a1]),v0=minimum[a2]+mod(pv-minimum[a2]);
           for(let u=u0;u<=maximum[a1]+1e-6;u+=PITCH)for(let v=v0;v<=maximum[a2]+1e-6;v+=PITCH){
             const key=Math.round(u*10)+','+Math.round(v*10);if(taken.has(key))continue;
             const hit=valid(u,v);if(!hit)continue;taken.add(key);
-            const position=[0,0,0],direction=[0,0,0];position[axis]=endpoint;position[a1]=u;position[a2]=v;direction[axis]=sign;
-            result.push({name:'socket-build-'+axisNames[axis]+'-'+(sign<0?'min':'max')+'-'+result.length,
-              face:axis+':'+sign,type:'socket',role:'input',position,axis:direction,up:axis===1?[0,0,1]:[0,1,0],
-              radius:STUD_RADIUS,diameter:STUD_RADIUS*2,depth:hit.t+.1,confidence:1});
+            found.push({u,v,hit});
           }
+        });
+        // Les creux dont le plan n'a pas pu être mesuré (cases intérieures d'une grille : pas de paroi à portée)
+        // prennent le plan le plus courant des autres creux de la même face ; à défaut, le bord de la boîte englobante.
+        const counts=new Map();
+        found.forEach(({hit})=>{if(hit.plane!==null){const k=Math.round(hit.plane*2);const c=counts.get(k)||{plane:hit.plane,n:0};c.n++;counts.set(k,c);}});
+        let common=endpoint,top=0;counts.forEach(c=>{if(c.n>top){top=c.n;common=c.plane;}});
+        found.forEach(({u,v,hit})=>{
+          const plane=hit.plane!==null?hit.plane:common;
+          const position=[0,0,0],direction=[0,0,0];position[axis]=plane;position[a1]=u;position[a2]=v;direction[axis]=sign;
+          result.push({name:'socket-build-'+axisNames[axis]+'-'+(sign<0?'min':'max')+'-'+result.length,
+            face:axis+':'+sign,type:'socket',role:'input',position,axis:direction,up:axis===1?[0,0,1]:[0,1,0],
+            radius:STUD_RADIUS,diameter:STUD_RADIUS*2,depth:Math.abs(plane-hit.ceiling),confidence:1});
         });
       }
     }
@@ -291,13 +358,18 @@
     if(nx*ny*nz>180000)return [{min:rawMin,max:rawMax}];
     const total=nx*ny*nz,cell=new Uint8Array(total),id=(x,y,z)=>(y*nz+z)*nx+x;
     const mark=p=>{const x=Math.min(nx-1,Math.max(0,Math.floor((p.x-min[0])/VOXEL))),y=Math.min(ny-1,Math.max(0,Math.floor((p.y-min[1])/VOXEL))),z=Math.min(nz-1,Math.max(0,Math.floor((p.z-min[2])/VOXEL)));cell[id(x,y,z)]=1;};
-    const tmp=new THREE.Vector3(),ab=new THREE.Vector3(),ac=new THREE.Vector3();
+    const tmp=new THREE.Vector3(),ab=new THREE.Vector3(),ac=new THREE.Vector3(),centroid=new THREE.Vector3(),toCentre=new THREE.Vector3();
     kept.forEach(([ia,ib,ic])=>{
       const A=vertices[ia].point,B=vertices[ib].point,C=vertices[ic].point,N=vertices[ia].normal;
-      ab.subVectors(B,A);ac.subVectors(C,A);
+      ab.subVectors(B,A);ac.subVectors(C,A);centroid.copy(A).add(B).add(C).multiplyScalar(1/3);
       const n=Math.min(120,Math.max(1,Math.ceil(Math.max(A.distanceTo(B),B.distanceTo(C),C.distanceTo(A))/(VOXEL/2))));
       for(let i=0;i<=n;i++)for(let j=0;j<=n-i;j++){
-        tmp.copy(A).addScaledVector(ab,i/n).addScaledVector(ac,j/n).addScaledVector(N,-.05);mark(tmp);
+        tmp.copy(A).addScaledVector(ab,i/n).addScaledVector(ac,j/n).addScaledVector(N,-.05);
+        // Un échantillon pile sur une limite de cellule (arête d'un flanc à y=8, par exemple) marquait la cellule voisine
+        // et faisait déborder la boîte d'une cellule entière (4 LDU) : on le rentre de 0,05 LDU vers le centre du triangle.
+        toCentre.copy(centroid).sub(tmp);toCentre.addScaledVector(N,-toCentre.dot(N));const len=toCentre.length();   // rappel dans le plan du triangle uniquement : le décalage vers la matière est conservé
+        if(len>1e-9)tmp.addScaledVector(toCentre,Math.min(.05,len)/len);
+        mark(tmp);
       }
     });
     // Marque les vides reliés à l'extérieur. Les cellules vides enfermées deviennent du volume solide,
@@ -322,19 +394,221 @@
       let y1=y;const layerFree=yy=>{for(let zz=z;zz<=z1;zz++)for(let xx=x;xx<=x1;xx++)if(!cell[id(xx,yy,zz)]||used[id(xx,yy,zz)])return false;return true;};
       while(y1+1<ny&&layerFree(y1+1))y1++;
       for(let yy=y;yy<=y1;yy++)for(let zz=z;zz<=z1;zz++)for(let xx=x;xx<=x1;xx++)used[id(xx,yy,zz)]=1;
-      boxes.push({min:[min[0]+x*VOXEL,min[1]+y*VOXEL,min[2]+z*VOXEL],max:[Math.min(max[0],min[0]+(x1+1)*VOXEL),Math.min(max[1],min[1]+(y1+1)*VOXEL),Math.min(max[2],min[2]+(z1+1)*VOXEL)]});
+      // Bornées à la géométrie réelle (rawMin / rawMax) : une cellule de voxel mal attribuée (normale inversée, face
+      // pile sur une limite de cellule) ne peut plus déborder de la pièce. Avant, une boîte pouvait dépasser de 0,2 tenon,
+      // ce qui soulevait la pièce au-dessus du sol et la faisait « gêner » sa voisine alors qu'elles ne se touchaient pas.
+      const lo=[min[0]+x*VOXEL,min[1]+y*VOXEL,min[2]+z*VOXEL].map((v,a)=>Math.max(rawMin[a],v));
+      const hi=[min[0]+(x1+1)*VOXEL,min[1]+(y1+1)*VOXEL,min[2]+(z1+1)*VOXEL].map((v,a)=>Math.min(rawMax[a],v));
+      if(hi[0]-lo[0]>1e-6&&hi[1]-lo[1]>1e-6&&hi[2]-lo[2]>1e-6)boxes.push({min:lo,max:hi});
     }
     return boxes;
   }
 
-  function analyze(root){
-    const data=collectGeometry(root);
+  function analyze(root){return analyzeData(collectGeometry(root),root);}
+  function analyzeData(data,root){
     if(!data.vertices.length)return {connectors:[],boxes:[],bounds:null};
     const detected=detect(root,data),studs=detected.filter(c=>c.type==='stud'&&c.role==='output').concat(interiorStuds(data));
     const uniqueStuds=deduplicate(studs),connectors=detected.filter(c=>c.type!=='socket').concat(uniqueStuds.filter(c=>!detected.some(d=>d.type==='stud'&&d.position.every((v,i)=>Math.abs(v-c.position[i])<.1))));
     connectors.push(...buildSockets(data,uniqueStuds));
-    const final=deduplicate(connectors);
+    // Tenons longs (axes, pions de spoiler…) et trous traversants / latéraux (trous de pion Technic) : voir cylinderFeatures().
+    // (placés en tête : à position égale, le pion complet — profondeur réelle — l'emporte sur le « tenon » de 4 LDU de detect())
+    const final=collapseLines(deduplicate([...cylinderFeatures(data),...connectors]));
     return {connectors:final,boxes:bodyBoxes(data,final),bounds:{min:data.minimum,max:data.maximum}};
+  }
+
+  // ---------- Cylindres : pions longs et trous de pion ----------
+  // Pourquoi : detect() ne cherche des cercles que sur les faces de la boîte englobante, et interiorStuds() ne voit que les
+  // tenons (normales sortantes) ; les trous de pion creusés dans un flanc (ex. connhol3 de la 30643, à 8 LDU sous la face)
+  // n'étaient jamais détectés, et un pion à nervures (30626) était vu comme plusieurs « tenons » de 4 LDU échelonnés.
+  // Ici on ne regarde que les sommets de PAROI (normale perpendiculaire à l'axe) : les disques plats ne diluent plus le
+  // score radial. Paroi tournée vers l'extérieur = pion ; vers l'intérieur = trou.
+  function cylinderFeatures(data){
+    const {vertices,triangles,minimum,maximum}=data,center=minimum.map((v,i)=>(v+maximum[i])/2),out=[];
+    // Deux familles de cylindres : rayon 6 (pions Technic, trous de pion) et rayon 4 (pions de roue / trous à encoche).
+    const FAMILIES=[
+      {R:STUD_RADIUS,tol:RADIAL_TOLERANCE,minPin:3.5,minHole:6.5,wheel:false},   // un tenon creux (stud4) a une paroi intérieure de 4 LDU : ce n'est pas un trou de pion
+      {R:WHEEL_RADIUS,tol:WHEEL_TOLERANCE,minPin:6,minHole:6,wheel:true}
+    ];
+    for(const family of FAMILIES){
+    const R=family.R,TOL=family.tol;
+    for(let axis=0;axis<3;axis++){
+      const ra=[(axis+1)%3,(axis+2)%3],levels=new Map();
+      vertices.forEach(vertex=>{
+        if(Math.abs(vertex.normal.getComponent(axis))>.35)return;
+        const level=Math.round(vertex.point.getComponent(axis)*20)/20;
+        let list=levels.get(level);if(!list){list=[];levels.set(level,list);}
+        list.push(vertex);
+      });
+      const groups=new Map();
+      levels.forEach((slice,level)=>{
+        if(slice.length<8)return;
+        findCircleCenters(slice,ra,R,center).filter(c=>c.support>=3).forEach(candidate=>{
+          let count=0,radial=0;const bins=new Set();
+          slice.forEach(({point,normal})=>{
+            const u=point.getComponent(ra[0])-candidate.center[0],v=point.getComponent(ra[1])-candidate.center[1],distance=Math.hypot(u,v);
+            if(Math.abs(distance-R)>TOL||distance<1e-6)return;
+            count++;bins.add(Math.floor((Math.atan2(v,u)+Math.PI)*16/(2*Math.PI)));
+            radial+=(normal.getComponent(ra[0])*u+normal.getComponent(ra[1])*v)/distance;
+          });
+          const score=count?radial/count:0;
+          // Jante à encoche : la paroi du trou est interrompue 4 fois, on accepte donc moins de secteurs angulaires.
+          if(count<8||bins.size<(family.wheel?6:8)||Math.abs(score)<.6)return;
+          const kind=score>0?'pin':'hole',key=kind+'|'+Math.round(candidate.center[0]*10)+','+Math.round(candidate.center[1]*10);
+          let group=groups.get(key);
+          if(!group){group={kind,u:candidate.center[0],v:candidate.center[1],lo:level,hi:level};groups.set(key,group);}
+          group.lo=Math.min(group.lo,level);group.hi=Math.max(group.hi,level);
+        });
+      });
+      groups.forEach(group=>{
+        // Tronçons réellement continus de paroi : intervalles des triangles posés sur ce cercle, fusionnés. Sans cela, deux trous
+        // alignés (un à chaque bout de la pièce) étaient fusionnés en un seul trou de la longueur de la pièce.
+        const spans=[];
+        for(const [ia,ib,ic] of triangles){
+          let lo=Infinity,hi=-Infinity,on=true;
+          for(const i of [ia,ib,ic]){
+            const point=vertices[i].point,along=point.getComponent(axis);
+            if(Math.abs(Math.hypot(point.getComponent(ra[0])-group.u,point.getComponent(ra[1])-group.v)-R)>TOL){on=false;break;}
+            lo=Math.min(lo,along);hi=Math.max(hi,along);
+          }
+          if(on&&hi-lo>.1)spans.push([lo,hi]);
+        }
+        spans.sort((x,y)=>x[0]-y[0]);
+        const runs=[];
+        spans.forEach(([lo,hi])=>{
+          const last=runs[runs.length-1];
+          if(last&&lo<=last[1]+.2)last[1]=Math.max(last[1],hi);else runs.push([lo,hi]);
+        });
+        runs.forEach(([lo,hi])=>{
+          const length=hi-lo;
+          if(length<(group.kind==='pin'?family.minPin:family.minHole))return;
+          // Une extrémité est « libre » si un rayon qui en part vers l'extérieur ne rencontre aucune surface.
+          const freeEnd=sign=>!firstHit(vertices,triangles,axis,group.u,group.v,(sign<0?lo:hi)+sign*.1,sign);
+          // Famille « roue » : un cylindre de rayon 4 est aussi un simple axe (bar) ou un tube. On ne le prend pour un pion de roue /
+          // un trou de jante que s'il porte la signature d'une roue : paroi à rayon 4.15–5.3 (tête du pion, collerette, encoche).
+          if(family.wheel&&!wheelSignature(vertices,axis,ra,group,lo,hi,group.kind==='pin'?1:-1))return;
+          if(family.wheel&&group.kind==='hole'&&!isCarvedHole(vertices,triangles,axis,ra,group,lo,hi))return;
+          const make=(sign,type,role,tag,depth)=>{
+            const position=center.slice();position[axis]=sign<0?lo:hi;position[ra[0]]=group.u;position[ra[1]]=group.v;
+            const direction=[0,0,0];direction[axis]=sign;
+            out.push({name:tag+'-'+axisNames[axis]+'-'+(sign<0?'min':'max'),type,role,position,axis:direction,up:axis===1?[0,0,1]:[0,1,0],
+              radius:R,diameter:R*2,depth,confidence:1.2,fit:family.wheel?wallFit(vertices,axis,ra,group,lo,hi):0});
+          };
+          if(group.kind==='pin'){
+            // Le bout du pion est l'extrémité dégagée la plus proche d'un bord de la pièce.
+            const edge=sign=>sign<0?lo-minimum[axis]:maximum[axis]-hi;
+            const options=[-1,1].filter(freeEnd).sort((x,y)=>edge(x)-edge(y));
+            if(!options.length)return;
+            if(family.wheel)make(options[0],'wpin','output','wpin',seatDepth(vertices,axis,ra,group,options[0]<0?lo:hi,options[0],length));
+            else make(options[0],'stud','output','pin',length);
+          }else{
+            [-1,1].filter(freeEnd).forEach(sign=>{
+              if(family.wheel)make(sign,'whole','input','whole',length);else make(sign,'socket','input','hole',length);
+            });
+          }
+        });
+      });
+    }
+    }
+    return suppressNearDuplicates(out);
+  }
+
+  // Nombre de sommets de paroi qui tombent pile sur le cercle de rayon 4 : départage les centres candidats voisins
+  // (la tolérance élargie en laisse passer plusieurs, décalés de 0.3 à 1.2 LDU autour du vrai axe).
+  function wallFit(vertices,axis,ra,group,lo,hi){
+    let n=0;
+    for(const {point,normal} of vertices){
+      if(Math.abs(normal.getComponent(axis))>.35)continue;
+      const along=point.getComponent(axis);
+      if(along<lo-.2||along>hi+.2)continue;
+      if(Math.abs(Math.hypot(point.getComponent(ra[0])-group.u,point.getComponent(ra[1])-group.v)-WHEEL_RADIUS)<=.12)n++;
+    }
+    return n;
+  }
+
+  // Deux pions (ou deux trous) de roue de même sens ne peuvent pas être à moins d'un diamètre l'un de l'autre :
+  // on ne garde que le meilleur ajustement dans ce voisinage.
+  function suppressNearDuplicates(list){
+    const wheel=list.filter(c=>c.type==='wpin'||c.type==='whole').sort((a,b)=>b.fit-a.fit),kept=[];
+    wheel.forEach(c=>{
+      const axis=c.axis.findIndex(v=>v),same=kept.some(k=>k.type===c.type&&k.axis[axis]===c.axis[axis]&&
+        [0,1,2].filter(i=>i!==axis).every(i=>Math.abs(k.position[i]-c.position[i])<WHEEL_RADIUS*2));
+      if(!same)kept.push(c);
+    });
+    return list.filter(c=>(c.type!=='wpin'&&c.type!=='whole')||kept.includes(c));
+  }
+
+  // Nombre de surfaces traversées par un rayon parallèle à un axe (les croisements confondus, au niveau d'une arête partagée, ne comptent qu'une fois).
+  function countHits(vertices,triangles,axis,origin,dir){
+    const a1=(axis+1)%3,a2=(axis+2)%3,u1=origin[a1],u2=origin[a2],start=origin[axis],found=new Set();
+    for(const [ia,ib,ic] of triangles){
+      const A=vertices[ia],B=vertices[ib],C=vertices[ic];
+      const ax=A.point.getComponent(a1),ay=A.point.getComponent(a2),bx=B.point.getComponent(a1),by=B.point.getComponent(a2),cx=C.point.getComponent(a1),cy=C.point.getComponent(a2);
+      const den=(by-cy)*(ax-cx)+(cx-bx)*(ay-cy);
+      if(Math.abs(den)<1e-9)continue;
+      const l1=((by-cy)*(u1-cx)+(cx-bx)*(u2-cy))/den,l2=((cy-ay)*(u1-cx)+(ax-cx)*(u2-cy))/den,l3=1-l1-l2;
+      if(l1<-1e-6||l2<-1e-6||l3<-1e-6)continue;
+      const t=((l1*A.point.getComponent(axis)+l2*B.point.getComponent(axis)+l3*C.point.getComponent(axis))-start)*dir;
+      if(t>1e-6)found.add(Math.round(t*20));
+    }
+    return found.size;
+  }
+
+  // Un vrai trou de jante est creusé dans de la matière : depuis son axe, un rayon radial traverse la paroi puis la matière
+  // jusqu'à l'extérieur (au moins 2 surfaces). Un pion plein ou un axe dont les normales sont inversées n'a qu'une surface.
+  function isCarvedHole(vertices,triangles,axis,ra,group,lo,hi){
+    const level=lo+(hi-lo)*.37;let solid=0;
+    for(const rayAxis of ra)for(const dir of [-1,1]){
+      const origin=[0,0,0];origin[axis]=level;origin[ra[0]]=group.u+.013;origin[ra[1]]=group.v+.011;
+      if(countHits(vertices,triangles,rayAxis,origin,dir)>=2)solid++;
+    }
+    return solid>=2;
+  }
+
+  // Signature d'un pion de roue ou d'un trou de jante : des parois (normales ⟂ axe) à rayon 4.15–5.3 autour du même axe,
+  // dans la longueur du cylindre — tête du pion (4.2–4.3), collerette (5), encoches du trou. Un axe lisse n'en a pas.
+  // facing : +1 pour un pion (parois vers l'extérieur), −1 pour un trou (parois vers l'axe).
+  function wheelSignature(vertices,axis,ra,group,lo,hi,facing){
+    let count=0;
+    for(const {point,normal} of vertices){
+      if(Math.abs(normal.getComponent(axis))>.35)continue;
+      const along=point.getComponent(axis);
+      if(along<lo-.2||along>hi+.2)continue;
+      const u=point.getComponent(ra[0])-group.u,v=point.getComponent(ra[1])-group.v,d=Math.hypot(u,v);
+      if(d<=WHEEL_RADIUS+.15||d>5.3)continue;
+      // Parois de la tête / collerette tournées vers l'extérieur (pion) ou parois d'encoche tournées vers l'axe (trou).
+      if((normal.getComponent(ra[0])*u+normal.getComponent(ra[1])*v)/d*facing<.2)continue;
+      if(++count>=4)return true;
+    }
+    return false;
+  }
+
+  // Profondeur d'emboîtement d'un pion de roue : du bout jusqu'à la première face large (épaulement, paroi de garde-boue) qui lui fait
+  // face, et non jusqu'à la base du fût. Sans cela la roue entrait dans le garde-boue de quelques LDU.
+  function seatDepth(vertices,axis,ra,group,tip,sign,fallback){
+    let seat=null;
+    for(const {point,normal} of vertices){
+      if(normal.getComponent(axis)*sign<.5)continue;                  // face tournée vers le bout du pion
+      const d=Math.hypot(point.getComponent(ra[0])-group.u,point.getComponent(ra[1])-group.v);
+      if(d<WHEEL_RADIUS+.6||d>14)continue;                             // collerette ou paroi autour du pion, pas le pion lui-même
+      const back=(tip-point.getComponent(axis))*sign;                  // distance sous le bout
+      if(back<2||back>fallback+.2)continue;
+      if(seat===null||back<seat)seat=back;
+    }
+    return seat===null?fallback:seat;
+  }
+
+  // Sur une même ligne (même axe, même sens, même type / rôle / rayon, même position transversale) un seul connecteur a un sens
+  // physique : le plus extérieur (bout du pion, ouverture du trou). Les autres viennent de nervures et d'anneaux intermédiaires.
+  function collapseLines(list){
+    const best=new Map();
+    list.forEach(c=>{
+      const a=c.axis,k=[c.type,c.role,a.map(v=>Math.round(v)).join(','),Math.round(c.radius*10),
+        ...[0,1,2].filter(i=>!a[i]).map(i=>Math.round(c.position[i]*2))].join('|');
+      const along=c.position[0]*a[0]+c.position[1]*a[1]+c.position[2]*a[2],cur=best.get(k);
+      if(!cur||along>cur.along+1e-6||(Math.abs(along-cur.along)<=1e-6&&(c.depth||0)>(cur.c.depth||0)))best.set(k,{c,along});
+    });
+    const keep=new Set([...best.values()].map(e=>e.c));
+    return list.filter(c=>keep.has(c));
   }
 
   function findCircleCenters(slice,radialAxes,radius,defaultCenter){
@@ -399,6 +673,15 @@
     return oppositeRoles&&compatibleTypes[first.type]===second.type&&Math.abs(first.radius-second.radius)<=.25;
   }
 
+  // Pourquoi deux connecteurs ne s'emboîtent pas (liste vide = compatibles). Mêmes critères que canConnect().
+  function explain(first,second){
+    const reasons=[];
+    if(first.role===second.role)reasons.push('deux connecteurs « '+first.role+' »');
+    if(compatibleTypes[first.type]!==second.type)reasons.push('types incompatibles ('+first.type+' / '+second.type+')');
+    if(Math.abs(first.radius-second.radius)>.25)reasons.push('rayons différents ('+first.radius.toFixed(3)+' / '+second.radius.toFixed(3)+')');
+    return reasons;
+  }
+
   function findCompatible(parentConnectors,childConnectors){
     const matches=[];
     parentConnectors.forEach(parent=>{
@@ -448,5 +731,5 @@
     return child;
   }
 
-  window.BrickConnectors=Object.freeze({detect,analyze,canConnect,findCompatible,connect});
+  window.BrickConnectors=Object.freeze({detect,analyze,analyzeData,canConnect,explain,findCompatible,connect});
 })();

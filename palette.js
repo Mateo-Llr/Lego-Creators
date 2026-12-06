@@ -1,9 +1,86 @@
 // ==========================================================================
-// Palette GLOBALE (COLORS / NAMES de core.js) : un seul composant pour tous les menus
-// (couleur de construction, couleur de peau…). Les couleurs sont des briques de tailles
-// différentes, emboîtées comme dans une vue de dessus : chaque brique montre ses tenons.
-// Usage : const p=makePalette(element, ()=>indexCourant, i=>choisir(i)); p.refresh();
+// PALETTE UNIQUE DU JEU — LE SEUL FICHIER OÙ SE DÉFINISSENT LES COULEURS
+// À charger EN PREMIER (avant core.js) : aucune dépendance, ni THREE ni le DOM (sauf makePalette).
+//
+// Contenu :
+//   1. PAL / COLORS / NAMES    la palette LEGO (anciennement dans core.js ; mêmes noms, même ordre)
+//   2. Palette.*               outils : recherche, plus proche couleur, conversions, distances
+//   3. Palette.game            couleurs « nommées » du jeu (terrain, nature, effets) — plus aucun hexadécimal en dur ailleurs
+//   4. Palette.defaults        couleurs par défaut du personnage
+//   5. makePalette()           composant d'interface (grille de briques) utilisé par tous les menus
+//
+// Pour changer une couleur du jeu : modifier ICI, et nulle part ailleurs.
+// Les couleurs sont référencées par leur NOM BrickLink (3e colonne de PAL), jamais par leur indice :
+// ajouter ou réordonner des couleurs dans PAL ne casse donc plus rien.
 // ==========================================================================
+
+// ---------- 1. Palette LEGO : [ID LEGO, nom officiel, nom BrickLink, hex] ----------
+const PAL=[
+  [1,'White','White',0xFFFFFF],[26,'Black','Black',0x1B2A34],[21,'Bright Red','Red',0xB40000],[23,'Bright Blue','Blue',0x1E5AA8],[24,'Bright Yellow','Yellow',0xFAC80A],[28,'Dark Green','Green',0x00852B],[106,'Bright Orange','Orange',0xD67923],[192,'Reddish Brown','Reddish Brown',0x5F3109],
+  [194,'Medium Stone Grey','Light Bluish Gray',0x969696],[199,'Dark Stone Grey','Dark Bluish Gray',0x646464],[2,'Grey','Light Gray',0x8A928D],[27,'Dark Grey','Dark Gray',0x545955],[5,'Brick Yellow','Tan',0xD7BA8C],[138,'Sand Yellow','Dark Tan',0x897D62],[308,'Dark Brown','Dark Brown',0x352100],[312,'Medium Nougat','Medium Nougat',0xAA7D55],[18,'Nougat','Flesh / Nougat',0xBB805A],[283,'Light Nougat','Light Nougat',0xF6D7B3],
+  [140,'Earth Blue','Dark Blue',0x19325A],[102,'Medium Blue','Medium Blue',0x7396C8],[322,'Medium Azur','Medium Azure',0x68C3E2],[321,'Dark Azur','Dark Azure',0x469BC3],[212,'Light Royal Blue','Bright Light Blue',0x9DC3F7],[135,'Sand Blue','Sand Blue',0x70819A],[107,'Bright Bluish Green','Dark Turquoise',0x008F9B],
+  [141,'Earth Green','Dark Green',0x00451A],[37,'Bright Green','Bright Green',0x58AB41],[119,'Bright Yellowish Green','Lime',0xA5CA18],[326,'Spring Yellowish Green','Yellowish Green',0xE2F99A],[151,'Sand Green','Sand Green',0x708E7C],[330,'Olive Green','Olive Green',0x77774E],
+  [154,'New Dark Red','Dark Red',0x720012],[353,'Vibrant Coral','Coral',0xFF6D77],[222,'Light Purple','Bright Pink',0xFF9ECD],[221,'Bright Purple','Dark Pink',0xC8509B],[124,'Bright Reddish Violet','Magenta',0x901F76],[268,'Medium Lilac','Dark Purple',0x441A91],[324,'Medium Lavender','Medium Lavender',0x9675B4],[325,'Lavender','Lavender',0xCDA4DE],
+  [191,'Flame Yellowish Orange','Bright Light Orange',0xFCAC00],[226,'Cool Yellow','Bright Light Yellow',0xFFEC6C],[368,'Vibrant Yellow','Vibrant Yellow',0xEBD800],[38,'Dark Orange','Dark Orange',0xA83D15]
+];
+const COLORS=PAL.map(c=>c[3]), NAMES=PAL.map(c=>c[1]+' / '+c[2]+' ('+c[0]+')');
+
+// ---------- 2. Outils ----------
+const Palette=(()=>{
+  const byName=new Map(PAL.map(c=>[c[2].toLowerCase(),c[3]]));
+  const rgb=v=>[v>>16&255,v>>8&255,v&255];
+  const distance=(a,b)=>{const p=rgb(a),q=rgb(b);return (p[0]-q[0])**2+(p[1]-q[1])**2+(p[2]-q[2])**2;};
+  // Couleur par nom BrickLink (« Tan », « Dark Bluish Gray »…). Un nom inconnu est signalé, jamais ignoré en silence.
+  const hex=name=>{
+    const v=byName.get(String(name).toLowerCase());
+    if(v===undefined){console.error('[Palette] couleur inconnue :',name);return 0xFF00FF;}
+    return v;
+  };
+  const index=value=>COLORS.indexOf(value);                       // indice exact, -1 si hors palette
+  const has=value=>COLORS.includes(value);
+  const nearest=value=>{                                          // indice de la couleur de la palette la plus proche
+    const exact=COLORS.indexOf(value);if(exact>=0)return exact;
+    let best=0,bestD=Infinity;
+    COLORS.forEach((c,i)=>{const d=distance(value,c);if(d<bestD){bestD=d;best=i;}});
+    return best;
+  };
+  const css=value=>'#'+value.toString(16).padStart(6,'0');        // 0xRRGGBB → '#rrggbb'
+  const officialName=value=>PAL[nearest(value)][1];
+  const sortedByDistance=(target,exclude)=>COLORS.filter(c=>!(exclude&&exclude.has(c))).sort((a,b)=>distance(a,target)-distance(b,target));
+
+  // ---------- 3. Couleurs nommées du jeu ----------
+  // Celles qui sont dans la palette LEGO sont résolues par nom ; les autres (teintes de rendu) sont écrites ici, une seule fois.
+  const game=Object.freeze({
+    // terrain
+    grass:hex('Bright Green'), grassDark:0x4AA23B,                // 2e vert du terrain : même famille franche que le vert clair (pas d'olive terne)
+    sand:hex('Tan'), rockLight:hex('Light Bluish Gray'), rockDark:hex('Dark Bluish Gray'), snow:hex('White'),
+    // terrain lointain (simplifié, évite le scintillement)
+    farRock:0x8A8A8A, farGrass:0x4FA53C,                       // lointain : moyenne des deux verts (évite le scintillement, sans assombrir l'horizon)
+    water:0x3AA6D8, groundBounce:0x4A6A30,                        // eau ; rebond vert de l'herbe dans les reflets
+    // nature
+    leafLight:hex('Lime'), leafDark:hex('Bright Green'), trunk:hex('Dark Brown'), cactus:hex('Bright Green'),
+    // effets et interface 3D
+    dust:hex('Tan'), ghostInvalid:0xFF2222, hitFlash:0xFF1717,
+    itemDefault:0x929292
+  });
+  // Couleurs de maisons et de fleurs (listes de choix pour la génération du monde)
+  const lists=Object.freeze({
+    walls:['Red','Tan','Flesh / Nougat','Dark Red','Coral','Dark Orange','Dark Blue'].map(hex),
+    roofs:['Dark Red','Dark Bluish Gray','Dark Blue','Dark Tan','Dark Brown'].map(hex),
+    flowers:['Red','Green','Bright Pink','Blue','Dark Turquoise'].map(hex)
+  });
+
+  // ---------- 4. Personnage ----------
+  const defaults=Object.freeze({
+    skin:hex('Yellow'), hair:hex('Tan'), body:hex('Blue'), hand:hex('Red'), head:hex('White')
+  });
+  // Anciens enregistrements : la peau était un indice dans cette liste
+  const legacySkins=Object.freeze([0xFAC80A,0xF6D7B3,0xBB805A,0xAA7D55,0x5F3109,0x352100,0xD7BA8C,0x969696,0xA5CA18,0x469BC3,0xCDA4DE,0xC8509B]);
+
+  return Object.freeze({hex,hexes:names=>names.map(n=>hex(n)),index,has,nearest,css,rgb,distance,officialName,sortedByDistance,game,lists,defaults,legacySkins});
+})();
+
+// ---------- 5. Composant d'interface : grille de briques ----------
 const BRICK_RECTS=[   // [colonne, rangée, largeur, hauteur] sur une grille 8×4 entièrement remplie
   [0,0,1,1],[2,0,1,1],[3,0,1,1],[5,0,1,2],[6,0,1,1],
   [2,1,2,1],[4,1,1,1],[6,1,1,1],[7,1,1,1],

@@ -8,9 +8,8 @@
   'use strict';
   if(typeof fig==='undefined'||typeof FACES==='undefined'||typeof nextFace!=='function')return;
 
-  const LEGACY_SKINS=[0xFAC80A,0xF6D7B3,0xBB805A,0xAA7D55,0x5F3109,0x352100,
-    0xD7BA8C,0x969696,0xA5CA18,0x469BC3,0xCDA4DE,0xC8509B];
-  const KEY='brickworld.character',DEFAULT_HAIR_COLOR=0xD7BA8C,DEFAULT_BODY_COLOR=0x1E5AA8;
+  const LEGACY_SKINS=Palette.legacySkins;
+  const KEY='brickworld.character',DEFAULT_HAIR_COLOR=Palette.defaults.hair,DEFAULT_BODY_COLOR=Palette.defaults.body;
   const $=id=>document.getElementById(id);
   const charBtn=$('charBtn'),charPanel=$('charPanel'),
         skinOptions=$('skinOptions'),headOptions=$('headOptions'),
@@ -31,7 +30,7 @@
     helmet:'Casque',neck:'Accessoires de cou',torso:'Torse et manches',legs:'Jambes'};
   const legButtons=[],helmetButtons=[],neckButtons=[],torsoButtons=[];
   let tab='head',hoverText=null;
-  const hex=value=>'#'+value.toString(16).padStart(6,'0');
+  const hex=Palette.css;
   function currentName(){
     if(tab==='skin')return PAL[skin][1];
     if(tab==='hairColor')return PAL[hairColor][1];
@@ -74,12 +73,7 @@
   }
 
   // ---------- État : couleurs (indices dans COLORS) ----------
-  const colorIndex=value=>{   // couleur hors palette : on prend la plus proche
-    const exact=COLORS.indexOf(value);if(exact>=0)return exact;
-    const r=value>>16&255,g=value>>8&255,b=value&255;let best=0,bestD=Infinity;
-    COLORS.forEach((c,i)=>{const d=(r-(c>>16&255))**2+(g-(c>>8&255))**2+(b-(c&255))**2;if(d<bestD){bestD=d;best=i;}});
-    return best;
-  };
+  const colorIndex=Palette.nearest;   // couleur hors palette : la plus proche (palette.js)
   let defaultsRev=0,defaultsDock=null;   // defaultsRev : invalide les aperçus quand les couleurs par défaut changent (mode dev)
   let saved={};
   try{saved=JSON.parse(localStorage.getItem(KEY)||'{}')||{};}catch(e){}
@@ -87,7 +81,7 @@
   const savedSkinColor=Number.isInteger(saved.skinColor)?saved.skinColor:
     (Number.isInteger(saved.skin)&&saved.skin>=0&&saved.skin<LEGACY_SKINS.length?LEGACY_SKINS[saved.skin]:null);
   const savedColor=(value,fallback)=>colorIndex(Number.isInteger(value)&&COLORS.includes(value)?value:fallback);
-  let skin=COLORS.indexOf(0xFAC80A);
+  let skin=Palette.index(Palette.defaults.skin);
   if(savedSkinColor!==null&&COLORS.includes(savedSkinColor))skin=COLORS.indexOf(savedSkinColor);
   let hairColor=savedColor(saved.hairColor,DEFAULT_HAIR_COLOR),
       torsoColor=savedColor(saved.torsoColor,DEFAULT_BODY_COLOR),
@@ -400,7 +394,7 @@
           const dot=document.createElement('i');dot.style.backgroundColor=hex(chip.hex);
           const text=document.createElement('span');text.textContent=chip.label;
           b.append(dot,text);
-          const colorName=PAL[colorIndex(chip.hex)][1];b.title=chip.label+' : '+colorName;b.setAttribute('aria-label',chip.label+' : '+colorName);
+          const colorName=Palette.officialName(chip.hex);b.title=chip.label+' : '+colorName;b.setAttribute('aria-label',chip.label+' : '+colorName);
           b.onclick=()=>{chip.apply();colorsChanged(true);};
           dock.row.appendChild(b);return b;
         });
@@ -442,20 +436,9 @@
     const keepZones=spec.colors&&typeof window.getCharacterZoneOverrides==='function'?window.getCharacterZoneOverrides():null;
     if(keepZones)window.setCharacterZoneOverrides({});
     if(spec.colors)paint(spec.colors);   // couleurs propres au préréglage, rétablies juste après la capture
-    // Une coiffure / un casque est posé selon la tête du JOUEUR (snapLDrawHairToHead). Dans l'aperçu d'un préréglage, la tête
-    // est celle du préréglage : on repose donc, le temps de la capture, la coiffure sur cette tête-là (puis on la remet).
-    const o=spec.options||{},moved=[];
-    if(Number.isInteger(spec.head)&&spec.head!==faceI&&typeof window.getHairPositionForHead==='function'){
-      const headModel=headModels.get(spec.head);
-      [spec.hair&&spec.hair!=='none'?hairGroups.get(spec.hair):null,o.helmetFile&&o.helmetFile!=='none'?helmetGroups.get(o.helmetFile):null]
-        .filter(Boolean).forEach(group=>{
-          if(!headModel)return;
-          try{const position=window.getHairPositionForHead(headModel);moved.push([group,group.position.clone()]);group.position.copy(position);}
-          catch(error){console.warn('[Aperçu] position de la coiffure :',error);}
-        });
-    }
+    // La coiffure / le casque sont posés sur la tête de l'aperçu par hudCapture lui-même (options.fullCharacter).
     try{return await window.hudCapture(spec.size,spec.head,spec.hair,spec.options);}
-    finally{moved.forEach(([group,position])=>group.position.copy(position));if(spec.colors)paintAll();if(keepZones)window.setCharacterZoneOverrides(keepZones);}
+    finally{if(spec.colors)paintAll();if(keepZones)window.setCharacterZoneOverrides(keepZones);}
   }
   function capture(spec){   // une seule capture à la fois : le rendu hors écran et les couleurs temporaires sont partagés
     const run=()=>captureNow(spec);
@@ -557,6 +540,15 @@
     const style=preset.hair?String(preset.hair).replace(/\.dat$/i,''):'none';
     return {helmet,hair:helmet==='none'&&availableHairStyles.has(style)?style:'none'};
   }
+  // Description d'aperçu d'un personnage complet : tête, torse, jambes, cou, coiffure OU casque, avec SES couleurs (pas celles du joueur).
+  function presetSpec(preset,size){
+    const hi=HEAD_MODELS.findIndex(h=>h.file===preset.head),torso=TORSO_MODELS.find(t=>t.file===preset.torso),
+          legs=LEG_MODELS.find(l=>l.file===preset.legs),gear=presetHeadgear(preset);
+    if(hi<0||!torso||!legs)throw new Error('Modèle absent du catalogue : '+(preset.name||'?'));
+    return {size:size||144,head:hi,hair:gear.hair,
+      options:{torsoFile:torso.file,legsFile:legs.file,helmetFile:gear.helmet,neckFile:preset.neck||'none',fullCharacter:true},
+      colors:presetColors(preset)};
+  }
   function buildPresetCards(){   // reconstruit les cartes (aussi appelé par l'éditeur de préréglages après un enregistrement)
     presetOptions.textContent='';presetButtons.length=0;presetGallery.items.length=0;
     PRESETS.forEach((preset,index)=>{
@@ -566,13 +558,7 @@
       const sub=document.createElement('small');sub.textContent=preset.subtitle||'';
       b.append(preview,name,sub);b.title='Appliquer '+preset.name;
       b.onclick=()=>applyPreset(index,b);presetOptions.appendChild(b);presetButtons.push(b);
-      addItem(presetGallery,b,preview,()=>{
-        const hi=HEAD_MODELS.findIndex(h=>h.file===preset.head),torso=TORSO_MODELS.find(t=>t.file===preset.torso),
-              legs=LEG_MODELS.find(l=>l.file===preset.legs),gear=presetHeadgear(preset);
-        if(hi<0||!torso||!legs)throw new Error('Modèle absent du catalogue : '+preset.name);
-        // tête, torse, jambes et coiffure / casque du préréglage, avec ses couleurs (et non ceux du joueur)
-        return {size:144,head:hi,hair:gear.hair,options:{torsoFile:torso.file,legsFile:legs.file,helmetFile:gear.helmet,neckFile:preset.neck||'none',fullCharacter:true},colors:presetColors(preset)};
-      },'preset-preview');
+      addItem(presetGallery,b,preview,()=>presetSpec(preset,144),'preset-preview');
     });
   }
   buildPresetCards();
@@ -672,8 +658,7 @@
 .zone-more>summary{cursor:pointer;font-size:12px;opacity:.75;margin-top:6px}`;
   document.head.appendChild(zoneStyle);
 
-  const rgbOf=value=>[value>>16&255,value>>8&255,value&255];
-  const colorDistance=(a,b)=>{const p=rgbOf(a),q=rgbOf(b);return (p[0]-q[0])**2+(p[1]-q[1])**2+(p[2]-q[2])**2;};
+  const colorDistance=Palette.distance;
   function toneVariants(value){   // nuances plus sombres / plus claires de la couleur d'origine
     const color=new THREE.Color(value),hsl={};color.getHSL(hsl);
     return [-.24,-.12,.12,.24].map(delta=>new THREE.Color().setHSL(hsl.h,hsl.s,Math.min(.95,Math.max(.05,hsl.l+delta))).getHex());
@@ -682,7 +667,7 @@
     const shown=new Set([zone.defaultColor]),primary=[{hex:zone.defaultColor,orig:true}];
     toneVariants(zone.defaultColor).forEach(hex=>{if(!shown.has(hex)){shown.add(hex);primary.push({hex});}});
     // palette du jeu triée par proximité avec la couleur d'origine : les bons choix d'abord
-    const sorted=COLORS.filter(hex=>!shown.has(hex)).sort((a,b)=>colorDistance(a,zone.defaultColor)-colorDistance(b,zone.defaultColor));
+    const sorted=Palette.sortedByDistance(zone.defaultColor,shown);
     const near=zoneCount<=1?sorted.length:zoneCount<=3?14:8;
     sorted.slice(0,near).forEach(hex=>primary.push({hex}));
     return {primary,more:sorted.slice(near).map(hex=>({hex}))};
@@ -722,7 +707,7 @@
       const head=document.createElement('div');head.className='zone-head';
       const chip=document.createElement('span');chip.className='zone-chip';
       const name=document.createElement('span');name.className='zone-name';
-      name.textContent='Zone '+(index+1)+' · '+PAL[colorIndex(zone.defaultColor)][1];
+      name.textContent='Zone '+(index+1)+' · '+Palette.officialName(zone.defaultColor);
       const reset=document.createElement('button');reset.type='button';reset.className='zone-reset';reset.textContent='↺';reset.title='Couleur d’origine';
       reset.onclick=()=>{window.setCharacterZoneColor(section.region,file,zone.id,null);save();refresh();invalidateHud();};
       head.append(chip,name,reset);row.appendChild(head);
@@ -730,7 +715,7 @@
       const makeSwatch=item=>{
         const b=document.createElement('button');b.type='button';b.className='zone-sw'+(item.orig?' orig':'');
         b.style.backgroundColor=hex(item.hex);b.dataset.hex=String(item.hex);
-        const colorName=item.orig?'Couleur d’origine':PAL[colorIndex(item.hex)][1];
+        const colorName=item.orig?'Couleur d’origine':Palette.officialName(item.hex);
         b.title=colorName;b.setAttribute('aria-label',name.textContent+' : '+colorName);
         b.onclick=()=>{
           window.setCharacterZoneColor(section.region,file,zone.id,item.hex===zone.defaultColor?null:item.hex);
@@ -833,6 +818,8 @@
       commit(list){PRESETS=window.BRICKWORLD_SAVE_PRESETS_DEV(list);buildPresetCards();refresh();return PRESETS.length;},
       reset(){window.BRICKWORLD_RESET_PRESETS_DEV();location.reload();},
       apply:preset=>applyPresetData(preset,null),
+      preview:(preset,size)=>capture(presetSpec(preset,size||220)),   // canvas rond d'aperçu (ou lève une erreur si une pièce manque)
+      palette:()=>PAL.map(c=>({hex:c[3],name:c[1]})),
       snapshot(){   // le personnage actuellement affiché, sous forme de préréglage
         const head=HEAD_MODELS[faceI]||{},torso=TORSO_MODELS[torsoIndex]||{},legs=LEG_MODELS[legIndex]||{};
         const p={name:'Nouveau personnage',subtitle:'',head:head.file,torso:torso.file,legs:legs.file,skin:COLORS[skin],

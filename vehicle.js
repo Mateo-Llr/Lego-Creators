@@ -8,7 +8,10 @@
 (()=>{
   'use strict';
 
-  const WHEEL_IDS=new Set(['30285c01','30285','30391','4624','6014b']);
+  // Roues connues par leur numéro (jante, pneu, jante+pneu assemblés). Toute autre pièce qui porte un trou de roue détecté
+  // par connectors.js (type 'whole') et qui a la forme d'un disque est aussi une roue : voir isWheelPart().
+  const WHEEL_IDS=new Set(['30285c01','30285','30391','4624','6014b','6014bc01']);
+  const WHEEL_ID_PATTERN=/^(6014b|30285|30391|4624)/;
   const STEERING_IDS=new Set(['3829c01','3829a','3828']);
   const UPV=new THREE.Vector3(0,1,0);
   // Réglages (unités = tenons, secondes ; la gravité du monde est 26).
@@ -36,6 +39,24 @@
   const idOf=o=>String(o&&o.userData&&o.userData.partId||'').toLowerCase().replace(/\.dat$/,'');
   const boxOf=o=>{o.updateWorldMatrix(true,true);return new THREE.Box3().setFromObject(o);};
   const centerOf=o=>boxOf(o).getCenter(new THREE.Vector3());
+  const connectorsOf=o=>(o&&o.userData&&o.userData.partConnectors)||[];
+  // Pièce de forme discoïde (une dimension nettement plus petite que les deux autres, qui sont presque égales).
+  function isDiscShaped(o){
+    const box=new THREE.Box3().makeEmpty();
+    (o.userData.partBoxes||[]).forEach(b=>box.union(new THREE.Box3(new THREE.Vector3(...b.min),new THREE.Vector3(...b.max))));
+    if(box.isEmpty())return false;
+    const d=box.getSize(new THREE.Vector3()).toArray().sort((a,b)=>a-b);
+    return d[2]>.6&&d[2]-d[1]<=.25*d[2]&&d[0]<=.8*d[1];
+  }
+  // Roue : numéro connu, ou pièce discoïde qui porte un trou de roue (jante à encoche), sans liste d'identifiants à tenir à jour.
+  function isWheelPart(o){
+    const id=idOf(o);
+    if(WHEEL_IDS.has(id)||WHEEL_ID_PATTERN.test(id))return true;
+    return connectorsOf(o).some(c=>c.type==='whole'&&c.role==='input')&&isDiscShaped(o);
+  }
+  // Pièce capable de tenir une roue (châssis, essieu, plaque à pions) : elle porte au moins un pion de roue. Aucun châssis
+  // particulier n'est exigé : n'importe quel assemblage de telles pièces, ou même des roues seules reliées, suffit.
+  const isWheelHolder=o=>connectorsOf(o).some(c=>c.type==='wpin'&&c.role==='output');
   function message(text,show=true){if(!hint)return;hint.textContent=text;hint.hidden=!show;}
   function getPlaced(){return window.BrickBuilder&&BrickBuilder.getPlacedObjects?BrickBuilder.getPlacedObjects():[];}
 
@@ -56,14 +77,14 @@
     let members=window.BrickBuilder&&BrickBuilder.getConnectedParts?BrickBuilder.getConnectedParts(steering).slice():null;
     if(!members||members.length<2)members=all.filter(o=>centerOf(o).distanceTo(origin)<12);
     members=members.filter(o=>o.parent===scene);
-    const wheelCenters=members.filter(o=>WHEEL_IDS.has(idOf(o))).map(centerOf);
+    const wheelCenters=members.filter(isWheelPart).map(centerOf);
     all.forEach(o=>{
-      if(members.includes(o)||o.parent!==scene||!WHEEL_IDS.has(idOf(o)))return;
+      if(members.includes(o)||o.parent!==scene||!isWheelPart(o))return;
       const c=centerOf(o);
       if(wheelCenters.some(w=>w.distanceTo(c)<1.2)){members.push(o);wheelCenters.push(c);}
     });
-    const wheels=members.filter(o=>WHEEL_IDS.has(idOf(o)));
-    return {steering,origin,members,wheels};
+    const wheels=members.filter(isWheelPart);
+    return {steering,origin,members,wheels,virtual:!STEERING_IDS.has(idOf(steering))};
   }
 
   // Regroupe jante + pneu (centres quasi confondus) en une seule roue.
@@ -83,7 +104,7 @@
     const bounds=new THREE.Box3();members.forEach(o=>bounds.union(boxOf(o)));
     const pivotOrigin=bounds.isEmpty()?candidate.origin.clone():bounds.getCenter(new THREE.Vector3());
     const steeringBox=boxOf(candidate.steering),steeringCenter=steeringBox.getCenter(new THREE.Vector3());
-    const wheelClusters=clusterWheels(members.filter(o=>WHEEL_IDS.has(idOf(o))));
+    const wheelClusters=clusterWheels(members.filter(isWheelPart));
     if(wheelClusters.length<2)return false;
     if(!window.BrickBuilder||!BrickBuilder.describeBody||!BrickBuilder.getWorld||!BrickBuilder.RigidBody)return false;
 
@@ -155,7 +176,11 @@
     const wheelCentroid=wheelData.reduce((s,w)=>s.add(w.localCenter),new THREE.Vector3()).multiplyScalar(1/wheelData.length);
     const steerLocal=root.worldToLocal(steeringCenter.clone());
     const side=steerLocal.clone().sub(wheelCentroid).dot(forward);
-    if(side<-.15)forward.negate();
+    if(candidate.virtual){
+      // Pas de volant : l'avant est le sens dans lequel le joueur regarde (axe des roues ⟂ à ce sens).
+      const view=typeof yaw==='number'?new THREE.Vector3(-Math.sin(yaw),0,-Math.cos(yaw)):new THREE.Vector3(0,0,1);
+      if(forward.dot(view)<0)forward.negate();
+    }else if(side<-.15)forward.negate();
     else if(Math.abs(side)<=.15&&forward.z<0)forward.negate();
     state.forward.copy(forward);
     state.heading0=Math.atan2(forward.x,forward.z);
@@ -170,7 +195,13 @@
     wheelData.forEach(w=>{w.spinSign=w.axis.dot(rollAxis)>=0?1:-1;});
 
     // Siège : légèrement derrière et sous le volant.
-    state.seat=steerLocal.clone()
+    if(candidate.virtual){
+      const rootInv=root.matrixWorld.clone().invert(),body=new THREE.Box3().makeEmpty();
+      members.forEach(o=>{if(!wheelObjects.has(o)){const wb=boxOf(o);for(let ix=0;ix<2;ix++)for(let iy=0;iy<2;iy++)for(let iz=0;iz<2;iz++)
+        body.expandByPoint(new THREE.Vector3(ix?wb.max.x:wb.min.x,iy?wb.max.y:wb.min.y,iz?wb.max.z:wb.min.z).applyMatrix4(rootInv));}});
+      const top=body.isEmpty()?wheelCentroid.y+.4:body.max.y;
+      state.seat=new THREE.Vector3(wheelCentroid.x,top+.2,wheelCentroid.z);
+    }else state.seat=steerLocal.clone()
       .addScaledVector(UPV,-Math.max(.05,(steeringBox.max.y-steeringBox.min.y)*.45))
       .addScaledVector(forward,-.85);
     // Mesure les obstacles réellement au-dessus de la zone de la tête, pas la hauteur globale
@@ -216,19 +247,32 @@
     return true;
   }
 
+  // Le volant n'est plus obligatoire : s'il y en a un à portée, il sert de poste de conduite (comportement d'origine) ; sinon
+  // on prend le groupe de pièces reliées le plus proche du joueur, du moment qu'il porte au moins deux roues.
   function findVehicle(){
     const all=getPlaced();
-    const steeringParts=all.filter(o=>STEERING_IDS.has(idOf(o)));
-    if(!steeringParts.length){message('Pour conduire, ajoute le volant 3829c01.dat (ou 3829a.dat + 3828.dat) au véhicule.');return null;}
     const here=new THREE.Vector3(pl.x,pl.y,pl.z);
     let best=null,bestDistance=Infinity;
-    steeringParts.forEach(steering=>{
+    all.filter(o=>STEERING_IDS.has(idOf(o))).forEach(steering=>{
       const distance=centerOf(steering).distanceTo(here);
       if(distance<bestDistance){best=steering;bestDistance=distance;}
     });
-    if(bestDistance>5){message('Approche-toi du volant pour prendre le contrôle (E).');return null;}
-    const candidate=makeCandidate(best,all);
-    if(candidate.wheels.length<2){message('Le véhicule doit avoir au moins deux roues (30285.dat + pneu 30391.dat) reliées au châssis.');return null;}
+    let candidate=null;
+    if(best&&bestDistance<=5)candidate=makeCandidate(best,all);
+    if(!candidate||candidate.wheels.length<2){
+      // Sans volant (ou volant sans roues) : pièces à portée, la plus proche d'abord ; on retient la première dont le groupe a 2 roues.
+      const near=all.filter(o=>o.parent===scene).map(o=>({o,d:boxOf(o).distanceToPoint(here)})).filter(e=>e.d<=4).sort((x,y)=>x.d-y.d);
+      const tried=new Set();let found=null;
+      for(const {o} of near.slice(0,40)){
+        if(tried.has(o))continue;
+        const c=makeCandidate(o,all);c.virtual=true;c.members.forEach(m=>tried.add(m));
+        if(c.wheels.length>=2){found=c;break;}
+      }
+      if(found)candidate=found;
+      else if(!near.length&&!best){message('Approche-toi du véhicule pour prendre le contrôle (E).');return null;}
+      else if(best&&bestDistance>5&&!near.length){message('Approche-toi du véhicule pour prendre le contrôle (E).');return null;}
+    }
+    if(!candidate||candidate.wheels.length<2){message('Le véhicule doit avoir au moins deux roues reliées entre elles (jante à trou de roue + pion de roue, ou 30285.dat + pneu 30391.dat).');return null;}
     if(!buildVehicle(candidate)){message('Impossible de regrouper les pièces du véhicule. Vérifie leurs connexions.');return null;}
     return state.root;
   }

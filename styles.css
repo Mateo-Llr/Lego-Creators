@@ -341,3 +341,119 @@ body.first-person,body.first-person canvas{cursor:none!important;}
 .library-panel{display:block;margin:10px 0;padding:13px;border-radius:12px;background:rgba(8,25,48,.97);color:#fff;border:1px solid rgba(255,255,255,.24)}
 .library-panel[hidden]{display:none}.library-head h3{margin:0 0 4px;font-size:16px}.library-head p{margin:0 0 12px;font-size:12px;opacity:.78}.library-actions{display:grid;grid-template-columns:1fr 1fr;gap:7px}.library-button{border:1px solid rgba(255,255,255,.2);border-radius:8px;padding:8px 10px;background:#34465d;color:#fff;font-weight:650;cursor:pointer}.library-button:hover{filter:brightness(1.15)}.library-button.primary{background:#2675c9}.library-button.danger{background:#873d43}.library-status{font-size:12px;min-height:30px;margin:10px 0 6px;opacity:.9}.library-list{display:grid;gap:7px}.library-row{display:flex;align-items:center;gap:7px;padding:8px;background:rgba(255,255,255,.09);border-radius:9px}.library-info{display:flex;flex:1;min-width:0;flex-direction:column;gap:2px}.library-info strong{font-size:12px;overflow-wrap:anywhere}.library-info small{font-size:10px;opacity:.7}.library-empty{font-size:12px;opacity:.7;margin:8px 0}
 @media(max-width:520px){.library-actions{grid-template-columns:1fr}.library-row{flex-wrap:wrap}.library-info{flex-basis:100%}}
+
+/* ==========================================================================
+   Roue de commandes (wheel.js) : remplace la barre du bas.
+   La barre reste dans le DOM (ses boutons sont actionnés par la roue), mais n'est plus affichée ; ses panneaux
+   (Options, Rejoindre) s'ouvrent au centre de l'écran.
+   ========================================================================== */
+#bar{position:fixed;inset:0;left:0;right:0;top:0;bottom:0;transform:none;display:block;max-width:none;padding:0;border:0;border-radius:0;background:none;box-shadow:none;overflow:visible;pointer-events:none}
+#bar>button,#bar>.mode-tools,#bar>.toolbar-separator{display:none}
+#bar>#settingsPanel,#bar>#netPanel{position:fixed;left:50%;top:50%;right:auto;bottom:auto;transform:translate(-50%,-50%);width:min(360px,calc(100vw - 24px));max-height:min(70vh,520px);pointer-events:auto;z-index:7}
+#bar>#settingsPanel[hidden],#bar>#netPanel[hidden]{display:none}
+#charPanel,.side-panel{bottom:calc(14px + env(safe-area-inset-bottom,0px))}
+@media(max-width:820px){#charPanel,.side-panel{bottom:calc(92px + env(safe-area-inset-bottom,0px))}}
+
+/* Pastille de la roue (bas de l'écran) */
+#netStatus{position:fixed;left:50%;transform:translateX(-50%);top:calc(14px + env(safe-area-inset-top,0px));z-index:5}
+#netStatus[hidden]{display:none}
+.wheel-disc{position:absolute;inset:0;border-radius:50%;
+  background:radial-gradient(circle at 38% 30%,#fff 0,#eceff3 55%,#b9c0ca 100%);box-shadow:inset 0 -4px 0 rgba(0,0,0,.14)}
+body.plate-ready .wheel-disc{border-radius:0;box-shadow:none;background:var(--plate-img) center/100% 100% no-repeat}
+.wheel-icon{position:absolute;left:50%;top:50%;width:54%;height:54%;transform:translate(-50%,-52%);pointer-events:none}
+.wheel-icon svg{display:block;width:100%;height:100%;overflow:visible}
+#wheelBadge{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:5;width:62px;height:62px;padding:0;border:0;border-radius:50%;
+  background:none;color:inherit;filter:drop-shadow(0 5px 4px rgba(0,0,0,.38));transition:transform .14s cubic-bezier(.2,1.5,.4,1)}
+#wheelBadge:hover{background:none;transform:translateX(-50%) scale(1.09)}
+#wheelBadge:active{transform:translateX(-50%) scale(.96)}
+#wheelBadge .wheel-icon{width:46%;height:46%;opacity:.8}
+#wheelBadge::after{content:"";position:absolute;inset:-4px;border-radius:50%;border:4px solid var(--red);box-shadow:0 0 0 2px #000;opacity:0;transform:scale(.86);transition:opacity .16s,transform .2s cubic-bezier(.2,1.5,.4,1);pointer-events:none}
+#wheelBadge.is-build::after{opacity:1;transform:none}
+body.touch:not(.touch-playing) #wheelBadge{display:none}
+body.touch #wheelBadge{bottom:calc(16px + env(safe-area-inset-bottom,0px));width:68px;height:68px}
+
+/* La roue */
+#wheel{position:fixed;inset:0;z-index:30;touch-action:none;visibility:hidden;opacity:0;transition:opacity .14s,visibility 0s .14s;-webkit-user-select:none;user-select:none;
+  background:radial-gradient(circle at var(--cx) var(--cy),rgba(6,10,18,.05) 0,rgba(6,10,18,.16) calc(var(--R)*1.5),rgba(6,10,18,.42) calc(var(--R)*3.2))}
+#wheel.open{visibility:visible;opacity:1;transition:opacity .12s}
+#wheelCore{box-sizing:border-box;position:absolute;left:var(--cx);top:var(--cy);width:calc(var(--R)*.78);height:calc(var(--R)*.78);margin:calc(var(--R)*-.39) 0 0 calc(var(--R)*-.39);border-radius:50%;
+  border:3px dashed rgba(255,255,255,.34);transform:scale(.5);opacity:0;transition:transform .22s cubic-bezier(.2,1.4,.4,1),opacity .15s,border-color .12s}
+#wheel.open #wheelCore{transform:none;opacity:1}
+#wheel.cancel #wheelCore{border-color:rgba(255,255,255,.85);border-style:solid}
+.wheel-plate{position:absolute;left:var(--cx);top:var(--cy);width:var(--size);height:var(--size);margin:calc(var(--size)/-2) 0 0 calc(var(--size)/-2);padding:0;border:0;border-radius:50%;background:none;color:inherit;
+  transform:scale(.25);opacity:0;filter:drop-shadow(0 7px 5px rgba(0,0,0,.4));transition:transform .17s cubic-bezier(.2,1.6,.4,1),opacity .12s,filter .12s;-webkit-tap-highlight-color:transparent}
+#wheel.open .wheel-plate{transform:translate(var(--tx),var(--ty)) scale(var(--s,1));opacity:1}
+#wheel.opening .wheel-plate{transition:transform .3s cubic-bezier(.2,1.5,.4,1) var(--delay),opacity .14s var(--delay)}
+#wheel .wheel-plate:hover,#wheel .wheel-plate:active{background:none}
+.wheel-plate.hover{--s:1.24;z-index:2;filter:drop-shadow(0 10px 7px rgba(0,0,0,.46)) brightness(1.04)}
+#wheel.has-hover .wheel-plate:not(.hover){filter:drop-shadow(0 7px 5px rgba(0,0,0,.4)) brightness(.84) saturate(.9)}
+.wheel-plate.active::after{content:"";position:absolute;inset:-5px;border-radius:50%;border:4px solid var(--gold);box-shadow:0 0 0 2px #000;pointer-events:none}
+.wheel-plate:focus-visible{outline:none}
+.wheel-plate:focus-visible::after{content:"";position:absolute;inset:-6px;border-radius:50%;border:4px solid #fff;box-shadow:0 0 0 2px #000}
+#wheelTitle{position:absolute;left:var(--cx);top:calc(var(--cy) - var(--R) - var(--size)*.5 - 58px);transform:translateX(-50%);min-height:46px;max-width:calc(100vw - 20px);white-space:nowrap;
+  font-family:var(--logo-font);font-size:clamp(28px,5.2vmin,44px);line-height:1.1;letter-spacing:.02em;color:var(--gold);text-shadow:var(--outline);pointer-events:none}
+#wheelTitle.pop{animation:wheelTitle .16s cubic-bezier(.2,1.6,.4,1)}
+@keyframes wheelTitle{from{transform:translateX(-50%) translateY(6px) scale(.88);opacity:.2}to{transform:translateX(-50%);opacity:1}}
+@media (prefers-reduced-motion:reduce){
+  #wheel,#wheelCore,.wheel-plate,#wheel.opening .wheel-plate,#wheelBadge,#wheelBadge::after{transition:none}
+  #wheelTitle.pop{animation:none}
+}
+
+/* Emplacements libres : la même pièce retournée, inerte */
+.wheel-plate.empty{pointer-events:none;filter:drop-shadow(0 6px 4px rgba(0,0,0,.34)) brightness(.93)}
+body.plate-ready .wheel-plate.empty .wheel-disc{background-image:var(--plate-flip-img,var(--plate-img))}
+#wheel.has-hover .wheel-plate.empty{filter:drop-shadow(0 6px 4px rgba(0,0,0,.34)) brightness(.8)}
+
+/* Aide intégrée au panneau Options */
+.help-details{margin:10px 0 12px;text-align:left}
+.help-details summary{cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;color:var(--gold);font-size:17px;letter-spacing:.04em;padding:6px 0;border-top:2px dotted rgba(255,255,255,.22)}
+.help-details summary::-webkit-details-marker{display:none}
+.help-details summary::after{content:'＋';font-size:20px;line-height:1}
+.help-details[open] summary::after{content:'−'}
+.help-details .help-content{margin-top:6px;font-size:14px;line-height:1.55}
+.help-details b{color:var(--gold);font-weight:400}
+.help-details small{color:rgba(255,255,255,.7)}
+body.touch .help-details{display:none}   /* aide clavier / souris : inutile au doigt */
+
+/* ==========================================================================
+   Menu développeur « Jonctions » (connector-debug.js)
+   ========================================================================== */
+#connDebugBtn{background:rgba(255,255,255,.1);border:2px solid rgba(255,255,255,.55);border-radius:6px;padding:6px 9px;font-size:16px;line-height:1}
+#connDebugBtn:hover,#connDebugBtn[aria-expanded="true"]{background:var(--gold);color:var(--ink);border-color:#000}
+#connDebug{position:fixed;left:calc(12px + env(safe-area-inset-left,0px));top:calc(112px + env(safe-area-inset-top,0px));
+  width:min(410px,calc(100vw - 24px));max-height:calc(100vh - 210px - env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;z-index:7;
+  background:var(--panel);color:var(--fg);border:2px solid rgba(255,255,255,.9);border-radius:12px;box-shadow:0 0 0 2px #000,0 12px 30px rgba(0,0,0,.4);font-size:13px;line-height:1.45}
+#connDebug[hidden]{display:none}
+#connDebug .cd-head{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.25)}
+#connDebug .cd-x{background:none;border:0;color:inherit;font-size:16px;cursor:pointer;padding:2px 6px}
+#connDebug .cd-body{overflow:auto;padding:6px 12px 12px;overscroll-behavior:contain}
+#connDebug .cd-sec{padding:8px 0 6px;border-bottom:1px solid rgba(255,255,255,.14)}
+#connDebug .cd-sec:last-child{border-bottom:0}
+#connDebug h3{margin:0 0 6px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--gold)}
+#connDebug .cd-checks{display:flex;flex-wrap:wrap;gap:4px 14px;margin-bottom:4px}
+#connDebug .cd-check{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+#connDebug .cd-check span{border-left:4px solid var(--c,transparent);padding-left:5px}
+#connDebug .cd-note{margin:4px 0;opacity:.75;font-size:12px}
+#connDebug .cd-warn{margin:6px 0 2px;color:#ffb74d}
+#connDebug .cd-select{width:100%;margin:2px 0 5px;padding:5px;background:rgba(255,255,255,.1);color:inherit;border:1px solid rgba(255,255,255,.35);border-radius:6px}
+#connDebug .cd-select option{color:#000}
+#connDebug .cd-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+#connDebug .cd-btn{background:rgba(255,255,255,.12);color:inherit;border:1px solid rgba(255,255,255,.4);border-radius:6px;padding:5px 9px;cursor:pointer;font-size:12px}
+#connDebug .cd-btn:hover{background:var(--gold);color:var(--ink)}
+#connDebug .cd-wide{width:100%}
+#connDebug .cd-mini{margin-left:6px;padding:1px 7px;font-size:11px;background:rgba(255,255,255,.12);color:inherit;border:1px solid rgba(255,255,255,.4);border-radius:5px;cursor:pointer}
+#connDebug ul{margin:4px 0 4px 18px;padding:0}
+#connDebug .cd-info{margin-top:4px}
+#connDebug .cd-table{max-height:230px;overflow:auto;margin-top:6px;border:1px solid rgba(255,255,255,.2);border-radius:6px}
+#connDebug table{border-collapse:collapse;width:100%;font-size:11.5px}
+#connDebug th,#connDebug td{padding:2px 6px;text-align:left;white-space:nowrap}
+#connDebug th{position:sticky;top:0;background:#14171d}
+#connDebug tr:hover td{background:rgba(255,255,255,.14)}
+#connDebug .cd-dot{display:inline-block;width:10px;height:10px;border-radius:50%;vertical-align:middle}
+#connDebug .cd-dot.ring{background:transparent!important;box-shadow:inset 0 0 0 2px currentColor}
+#connDebug .cd-badge{display:inline-block;padding:3px 9px;border-radius:999px;font-weight:700;margin-bottom:4px;color:#000}
+#connDebug .cd-badge.ok{background:#3ddc84}
+#connDebug .cd-badge.free{background:#9ad0ff}
+#connDebug .cd-badge.blocked{background:#2a2a2a;color:#ff8a80;border:1px solid #ff8a80}
+#connDebug .cd-badge.none{background:#ffb74d}
+@media (max-width:640px){#connDebug{top:auto;bottom:calc(76px + env(safe-area-inset-bottom,0px));max-height:55vh}}

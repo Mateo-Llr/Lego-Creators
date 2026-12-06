@@ -46,7 +46,7 @@ function ui(){
   const selectedPart=window.BrickBuilder&&BrickBuilder.selectedPart();
   pieceName.textContent=selectedPart?selectedPart.name:'Chargement des pièces…';   // le détail des connecteurs est dans la légende du menu
   if(window.BuildMenu)BuildMenu.refresh();
-  colorName.textContent=NAMES[color];colorChip.style.backgroundColor='#'+COLORS[color].toString(16).padStart(6,'0');
+  colorName.textContent=NAMES[color];colorChip.style.backgroundColor=Palette.css(COLORS[color]);
   fxToggle.checked=useFX;fxToggle.disabled=!composer;
   rotationToggle.checked=!!rot;
   colorPalette.refresh();
@@ -76,14 +76,20 @@ function setupFX(){
     }
     composer.addPass(ssao);
 
+    // Étalonnage final : épaule douce sur le canal le plus fort (la teinte est conservée, contrairement à l'ACES par canal qui
+    // désaturait), gamma, saturation, léger contraste en S, ombres froides / lumières chaudes, vignettage discret.
     composer.addPass(new THREE.ShaderPass({uniforms:{tDiffuse:{value:null}},
       vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
       fragmentShader:`uniform sampler2D tDiffuse;varying vec2 vUv;
-vec3 aces(vec3 x){return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.);}
-void main(){vec3 c=texture2D(tDiffuse,vUv).rgb*.98;c=mix(c,aces(c),.8);c=pow(c,vec3(1./2.2));
-float l=dot(c,vec3(.299,.587,.114));c=mix(vec3(l),c,1.04);
-c+=vec3(.025,.012,-.012)*smoothstep(.45,1.,l)+vec3(-.012,.0,.03)*(1.-smoothstep(0.,.45,l));
-vec2 q=vUv-.5;c*=1.-dot(q,q)*.5;gl_FragColor=vec4(clamp(c,0.,1.),1.);}`}));
+void main(){vec3 c=texture2D(tDiffuse,vUv).rgb*${LOOK.exposure.toFixed(3)};
+float m=max(c.r,max(c.g,c.b));float k=${LOOK.knee.toFixed(3)};
+if(m>k){float t=k+(1.-k)*(1.-exp(-(m-k)/(1.-k)));c*=t/m;}
+c=pow(c,vec3(1./2.2));
+float l=dot(c,vec3(.299,.587,.114));c=clamp(mix(vec3(l),c,${LOOK.saturation.toFixed(3)}),0.,1.);
+c+=(c*c*(3.-2.*c)-c)*${LOOK.contrast.toFixed(3)};
+l=dot(c,vec3(.299,.587,.114));float hi=smoothstep(.45,1.,l),lo=1.-smoothstep(0.,.45,l);
+c+=(vec3(.025,.012,-.012)*hi+vec3(-.02,-.004,.05)*lo)*${LOOK.split.toFixed(3)};
+vec2 q=vUv-.5;c*=1.-dot(q,q)*.3;gl_FragColor=vec4(clamp(c,0.,1.),1.);}`}));
 
     // Bloom conservé avec ses réglages d'origine : il n'était pas nécessaire
     // de le supprimer pour corriger le décalage de la passe SSAO.
@@ -106,19 +112,54 @@ function resize(ratioChanged){   // ratioChanged : composer.setPixelRatio redime
 addEventListener('resize',()=>resize());resize();setupFX();resize();ui();
 const WORLD_SAVE_KEY='brickworld.world.v1';
 let worldSaveReady=false,worldSaveClock=0,lastWorldSave='';
+const orphanSpecs=[];
+// Sauvegarde incrémentale. Avant : toutes les 2 s, sérialisation de TOUTES les pièces (+ parcours de la scène entière) puis
+// réécriture d'un blob localStorage de plusieurs centaines de Ko dès que le joueur avait bougé : un accroc régulier,
+// de plus en plus long à mesure que le monde se remplit. Maintenant : le blob des pièces n'est reconstruit et réécrit
+// que si les pièces (ou la graine) ont changé ; la position du joueur est écrite à part, dans une toute petite entrée.
+const WORLD_PLAYER_KEY=WORLD_SAVE_KEY+'.player';
+let savedPartsKey='',savedPlayerJson='';
 function saveWorldNow(){
   if(!worldSaveReady||!window.BrickBuilder)return;
   try{
-    const data={version:1,seed:typeof seed==='number'?seed:null,player:{x:pl.x,y:pl.y,z:pl.z,heading:pl.heading||0},parts:BrickBuilder.serialize()};
-    const json=JSON.stringify(data);if(json!==lastWorldSave){localStorage.setItem(WORLD_SAVE_KEY,json);lastWorldSave=json;}
+    const seedValue=typeof seed==='number'?seed:null;
+    const player={x:pl.x,y:pl.y,z:pl.z,heading:pl.heading||0};
+    const key=BrickBuilder.version+'|'+orphanSpecs.length+'|'+seedValue;
+    if(key!==savedPartsKey){
+      const parts=BrickBuilder.serialize().map(({moving,...spec})=>spec).concat(orphanSpecs);   // + pièces de la sauvegarde qu'on n'a pas pu charger : jamais perdues
+      const json='{"version":1,"seed":'+JSON.stringify(seedValue)+',"player":'+JSON.stringify(player)+',"parts":'+JSON.stringify(parts)+'}';
+      if(json!==lastWorldSave){localStorage.setItem(WORLD_SAVE_KEY,json);lastWorldSave=json;}
+      savedPartsKey=key;   // seulement après une écriture réussie : en cas d'échec (quota…), on réessaie au prochain tour
+    }
+    const playerJson=JSON.stringify({seed:seedValue,x:player.x,y:player.y,z:player.z,heading:player.heading});
+    if(playerJson!==savedPlayerJson){localStorage.setItem(WORLD_PLAYER_KEY,playerJson);savedPlayerJson=playerJson;}
   }catch(error){console.warn('[Sauvegarde] Monde non sauvegardé :',error);}
 }
 async function restoreWorldSave(){
   let data;try{data=JSON.parse(localStorage.getItem(WORLD_SAVE_KEY)||'null');}catch(e){return;}
   if(!data||data.version!==1)return;
+  try{   // position la plus récente (entrée séparée) : valable seulement pour le même monde
+    const latest=JSON.parse(localStorage.getItem(WORLD_PLAYER_KEY)||'null');
+    if(latest&&latest.seed===(typeof data.seed==='number'?data.seed:null)&&[latest.x,latest.y,latest.z].every(Number.isFinite))data.player={x:latest.x,y:latest.y,z:latest.z,heading:latest.heading};
+  }catch(e){}
   try{
     if(Number.isFinite(data.seed))generateWorld(data.seed);
-    if(Array.isArray(data.parts))for(const spec of data.parts)await BrickBuilder.addRemote(spec);
+    if(Array.isArray(data.parts)){
+      // Chaque pièce est chargée isolément : un fichier .dat manquant n'interrompt plus la restauration. Les pièces non
+      // chargées sont gardées (orphanSpecs) et réécrites à chaque sauvegarde, au lieu d'être effacées.
+      BrickBuilder.holdSettle(true);   // pas de chute pendant que la structure se reconstruit
+      try{
+        for(const spec of data.parts){
+          try{
+            const object=await BrickBuilder.addRemote(spec);
+            if(!object&&spec&&spec.kind==='part')orphanSpecs.push(spec);
+          }catch(error){
+            console.warn('[Sauvegarde] Pièce non chargée (conservée dans la sauvegarde) :',error&&error.message||error);
+            if(spec&&spec.kind==='part')orphanSpecs.push(spec);
+          }
+        }
+      }finally{BrickBuilder.holdSettle(false);}   // puis les pièces restées en l'air tombent
+    }
     if(data.player&&[data.player.x,data.player.y,data.player.z].every(Number.isFinite)){pl.x=data.player.x;pl.y=data.player.y;pl.z=data.player.z;if(Number.isFinite(data.player.heading))pl.heading=data.player.heading;}
     syncExtensionChunks(true);processChunkQueue(40);
     lastWorldSave=JSON.stringify(data);
@@ -130,13 +171,38 @@ if(window.BrickBuilder){
 }
 window.addEventListener('beforeunload',saveWorldNow);
 renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;   // ombres redessinées à la demande (1 image sur 2 si la machine peine)
-const PR_MAX=Math.min(devicePixelRatio,1.5),PR_MIN=Math.min(PR_MAX,1);let prNow=renderer.getPixelRatio(),prT=0,prSum=0,prN=0,shN=0,frameN=0;
-function adaptResolution(dt){   // résolution dynamique : baisse sous ~30 i/s, remonte si > ~54 i/s
-  prSum+=dt;prN++;prT+=dt;if(prT<1.2)return;
-  const avg=prSum/prN;let next=prNow;
-  if(avg>.033)next=Math.max(PR_MIN,prNow-.05);else if(avg<.0185)next=Math.min(PR_MAX,prNow+.05);
-  prT=prSum=prN=0;
-  if(Math.abs(next-prNow)>.01){prNow=next;renderer.setPixelRatio(prNow);resize(true);}
+// Qualité adaptative par PALIERS (avant : ±0,05 de résolution toutes les 1,2 s, avec une réallocation de toutes les cibles
+// du post-traitement à chaque pas, et plancher à 1,0 : une machine faible ne pouvait pas descendre plus bas).
+// Le premier palier ne touche qu'aux ombres (3072 → 2048 : presque invisible) ; ensuite la résolution baisse, jusqu'à 0,7.
+// Après une baisse, la remontée est suspendue (10 s, puis 20, 40, 80 s si ça recommence) : plus d'oscillations.
+const PR_MAX=Math.min(devicePixelRatio,1.5);
+const QUALITY=(()=>{
+  const raw=[[PR_MAX,3072],[PR_MAX,2048],[Math.min(PR_MAX,1.25),2048],[Math.min(PR_MAX,1),2048],[Math.min(PR_MAX,.85),1536],[Math.min(PR_MAX,.7),1536]];
+  const out=[];raw.forEach(l=>{const p=out[out.length-1];if(!p||p[0]!==l[0]||p[1]!==l[1])out.push(l);});
+  return out;
+})();
+const PR_MIN=QUALITY[QUALITY.length-1][0];
+let prNow=renderer.getPixelRatio(),prT=0,prSum=0,prN=0,shN=0,frameN=0,qLevel=0,qHold=0,qBackoff=10;
+function setShadowSize(n){
+  const s=sun.shadow;if(s.mapSize.x===n)return;
+  s.mapSize.set(n,n);
+  s.normalBias=.03*3072/n;   // le biais suit la taille d'un texel : pas d'acné quand la carte est plus petite
+  if(s.map){s.map.dispose();s.map=null;}
+  if(s.mapPass){s.mapPass.dispose();s.mapPass=null;}
+  renderer.shadowMap.needsUpdate=true;
+}
+function adaptResolution(dt){   // paliers de qualité : descend sous ~30 i/s, remonte si > ~54 i/s
+  qHold=Math.max(0,qHold-dt);prSum+=dt;prN++;prT+=dt;if(prT<1.2)return;
+  const avg=prSum/prN;prT=prSum=prN=0;
+  if(ST.t<4)return;                                  // chargement initial (génération des chunks) : on ne juge pas
+  let next=qLevel;
+  if(avg>.033&&qLevel<QUALITY.length-1){next=qLevel+1;qHold=qBackoff;qBackoff=Math.min(80,qBackoff*2);}
+  else if(avg<.0185&&qLevel>0&&qHold<=0)next=qLevel-1;
+  if(next===qLevel)return;
+  qLevel=next;
+  const level=QUALITY[next];
+  if(Math.abs(level[0]-prNow)>.01){prNow=level[0];renderer.setPixelRatio(prNow);resize(true);}
+  setShadowSize(level[1]);
 }
 
 // ---------- Mouvement : inertie, course, saut variable, animations procédurales ----------
@@ -153,7 +219,7 @@ const vel={x:0,z:0},lerpK=(r,dt)=>1-Math.exp(-r*dt);
 const characterDimensions=()=>window.getCharacterDimensions?window.getCharacterDimensions():{height:4.9,offset:0};
 const ST={coyote:0,buf:0,held:false,cut:false,sq:0,st:0,lean:0,roll:0,step:0,shake:0,phase:0,airK:0,wasG:true,dust:0,t:0,
   camX:pl.x,camY:pl.y+2.8+characterDimensions().offset,camZ:pl.z,fov:55,dead:false,deadTimer:0,invuln:0,deathDebris:[]};
-const flashMaterials=[],seenMaterials=new Set(),hitRedMaterial=new THREE.Color(0xff1717);
+const flashMaterials=[],seenMaterials=new Set(),hitRedMaterial=new THREE.Color(Palette.game.hitFlash);
 fig.traverse(mesh=>{
   if(!mesh.isMesh)return;
   const materials=Array.isArray(mesh.material)?mesh.material:[mesh.material];
@@ -165,7 +231,7 @@ fig.traverse(mesh=>{
 });
 // Petits éclats de brique (atterrissage, course)
 const dustGeo=new THREE.BoxGeometry(.18,.18,.18),dust=[];
-for(let i=0;i<20;i++){const m=new THREE.Mesh(dustGeo,new THREE.MeshStandardMaterial({color:lin(0xD7BA8C),roughness:.6,transparent:true}));
+for(let i=0;i<20;i++){const m=new THREE.Mesh(dustGeo,new THREE.MeshStandardMaterial({color:lin(Palette.game.dust),roughness:.6,transparent:true}));
   m.visible=false;scene.add(m);dust.push({m,life:0,max:1,vx:0,vy:0,vz:0});}
 const deathSound=new Audio('assets/break.mp3');
 deathSound.preload='auto';
@@ -263,7 +329,13 @@ renderer.domElement.addEventListener('pointerdown',e=>{
   if(typeof isFirstPerson==='function'&&isFirstPerson()){if(typeof requestFirstPersonLock==='function')requestFirstPersonLock();return;}
   doAttack();
 },{passive:true});
-function newWorld(){if(window.VehicleSystem&&VehicleSystem.isDriving())VehicleSystem.exit();if(window.BrickBuilder)BrickBuilder.clear();generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(40);vel.x=vel.z=0;ST.camX=pl.x;ST.camY=pl.y+2.8+characterDimensions().offset;ST.camZ=pl.z;}
+function newWorld(){
+  let count=window.BrickBuilder?BrickBuilder.serialize().length:0;placedBricks.forEach(list=>{count+=list.length;});
+  if(count>0&&!confirm('Créer un nouveau monde ?\nLes '+count+' pièces posées seront effacées (une copie de secours reste dans ce navigateur).'))return;
+  try{const saved=localStorage.getItem(WORLD_SAVE_KEY);if(saved)localStorage.setItem(WORLD_SAVE_KEY+'.backup',saved);}catch(error){console.warn('[Sauvegarde] Copie de secours impossible :',error);}
+  orphanSpecs.length=0;
+  if(window.VehicleSystem&&VehicleSystem.isDriving())VehicleSystem.exit();if(window.BrickBuilder)BrickBuilder.clear();generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(40);vel.x=vel.z=0;ST.camX=pl.x;ST.camY=pl.y+2.8+characterDimensions().offset;ST.camZ=pl.z;
+}
 let slow=0;const clock=new THREE.Clock();
 (function loop(){
   requestAnimationFrame(loop);const dt=Math.min(.05,clock.getDelta());ST.t+=dt;worldSaveClock+=dt;if(worldSaveClock>=2){worldSaveClock=0;saveWorldNow();}attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt);
@@ -361,15 +433,15 @@ let slow=0;const clock=new THREE.Clock();
   const lookTarget=new THREE.Vector3(tx,ty,tz).lerp(firstTarget,fp);
   cam.lookAt(lookTarget);
   // Cycle complet de 8 minutes : lumière chaude au lever/coucher, bleu nocturne.
-  const dayAngle=(ST.t/480)*Math.PI*2-Math.PI/2,day=Math.max(0,Math.sin(dayAngle));
+  const dayAngle=((ST.t+LOOK.dayStart)/480)*Math.PI*2-Math.PI/2,day=Math.max(0,Math.sin(dayAngle));
   const daylight=.10+.90*Math.pow(day,.55),night=1-day;
   sun.position.set(tx+Math.cos(dayAngle)*42,Math.max(-8,Math.sin(dayAngle)*48),tz+16);
-  sun.intensity=.08+1.48*daylight;sun.color.setHSL(.105+night*.48,.32+night*.2, .78-night*.12);
-  hemi.intensity=.12+.48*daylight;hemi.color.setHSL(.56,.42,.55+daylight*.12);
-  scene.fog.color.setRGB(.018+daylight*.82,.025+daylight*.91,.075+daylight*.96);
+  sun.intensity=.12+(LOOK.sun-.12)*daylight;sun.color.setHSL(.105+night*.48,.26+night*.2, .80-night*.12);
+  hemi.intensity=.2+(LOOK.hemi-.1)*daylight;hemi.color.setHSL(.57,.34,.66+daylight*.12);
+  scene.fog.color.copy(lin(LOOK.fogDay)).multiplyScalar(daylight).add(new THREE.Color(.018,.025,.075).multiplyScalar(1-daylight));   // brume = couleur de l'horizon (LOOK.fogDay), bleu nuit la nuit
   skyMat.uniforms.sun.value.set(Math.cos(dayAngle),Math.sin(dayAngle),.25).normalize();skyMat.uniforms.night.value=night;skyMesh.position.copy(cam.position);
-  clouds.forEach(c=>{c.position.x+=dt*.9;if(c.position.x>tx+130)c.position.x=tx-130;if(c.position.x<tx-130)c.position.x=tx+130;
-    if(c.position.z>tz+130)c.position.z=tz-130;if(c.position.z<tz-130)c.position.z=tz+130;});sun.target.position.set(tx,0,tz);
+  skyMat.uniforms.time.value=ST.t;   // dérive des nuages procéduraux (shader du ciel)
+  sun.target.position.set(tx,0,tz);
   syncWaterChunks();syncExtensionChunks();
   processChunkQueue(dt>.034?1.5:(chunkQueue.length+waterQueue.length>30?5:3));   // budget en ms : réduit si l'image est déjà lente, augmenté si beaucoup de chunks attendent
   updateGhost();
@@ -377,7 +449,7 @@ let slow=0;const clock=new THREE.Clock();
   if(window.NPCs)NPCs.update(dt);   // PNJ qui se promènent (npc.js)
   frameN++;if((frameN&3)===0)updateStudVisibility();
   adaptResolution(dt);
-  if(++shN>=(dt>.022?2:1)){shN=0;renderer.shadowMap.needsUpdate=true;}
+  if(++shN>=(dt>.040?3:dt>.022?2:1)){shN=0;renderer.shadowMap.needsUpdate=true;}
   if(composer&&useFX){
     try{composer.render(dt);}catch(e){composer=null;ui();renderer.render(scene,cam);}
     slow=dt>.045?slow+1:Math.max(0,slow-1);if(slow>150&&useFX){useFX=false;ui();}   // machine lente : on coupe les effets

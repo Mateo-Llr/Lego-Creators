@@ -75,6 +75,7 @@
         !Number.isInteger(b.color)||!Array.isArray(b.matrix)||b.matrix.length!==16||!b.matrix.every(v=>num(v)&&Math.abs(v)<=50000)||
         Math.abs(b.matrix[3])>1e-5||Math.abs(b.matrix[7])>1e-5||Math.abs(b.matrix[11])>1e-5||Math.abs(b.matrix[15]-1)>1e-5)return null;
       if(b.uid!=null&&(typeof b.uid!=='string'||!b.uid.length||b.uid.length>100))return null;
+      if(window.BrickBuilder&&typeof BrickBuilder.isRigidMatrix==='function'&&!BrickBuilder.isRigidMatrix(b.matrix))return null;   // échelle / cisaillement refusés
       return {kind:'part',uid:b.uid||null,id:b.id,color:b.color|0,matrix:b.matrix.slice()};
     }
     if(![b.w,b.d,b.h,b.x,b.y,b.z,b.color].every(num))return null;
@@ -116,7 +117,7 @@
     cur.forEach((s,id)=>{
       const previous=known.get(id);
       if(!previous){known.set(id,s);sendAll({t:'add',b:pack(s)});return;}
-      if(s.kind==='part'&&matrixKey(previous.matrix)!==matrixKey(s.matrix)){
+      if(s.kind==='part'&&!s.moving&&matrixKey(previous.matrix)!==matrixKey(s.matrix)){   // pièce en chute : on n'envoie que la pose finale
         known.set(id,s);sendAll({t:'move',b:pack(s)});
       }
     });
@@ -553,7 +554,18 @@
     if(role==='host')broadcast(Object.assign({id:myId},m));
     else if(role==='guest')safeSend(hostConn,m);
   }
+  // Limite de débit des messages de pièces, par expéditeur (seau à jetons) : un client défaillant ou malveillant
+  // ne peut plus inonder les autres. L'hôte ne relaie pas les messages refusés.
+  const BRICK_BURST=1500,BRICK_RATE=600,brickBuckets=new Map();
+  function allowBrickMessage(id){
+    const now=performance.now();let bucket=brickBuckets.get(id);
+    if(!bucket){bucket={tokens:BRICK_BURST,t:now};brickBuckets.set(id,bucket);}
+    bucket.tokens=Math.min(BRICK_BURST,bucket.tokens+(now-bucket.t)*BRICK_RATE/1000);bucket.t=now;
+    if(bucket.tokens<1)return false;
+    bucket.tokens--;return true;
+  }
   function applyMsg(m,id){   // messages communs à l'hôte et aux invités
+    if((m.t==='add'||m.t==='move'||m.t==='rm')&&!allowBrickMessage(id))return false;
     switch(m.t){
       case 'p':setState(id,m);return true;
       case 'add':{const b=cleanBrick(m.b);if(b){remoteAdd(b);needSync=true;}return true;}

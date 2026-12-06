@@ -3530,6 +3530,139 @@
         }
       ],
       "connectorMode": "replace"
+    },
+    {
+      "id": "2780",
+      "name": "Technic Pin with Friction and Slots",
+      "category": "Pièces spéciales",
+      "file": "2780.dat",
+      "library": "official"
+    },
+    {
+      "id": "11650",
+      "name": "~Car Base  4 x 10 with Mudguards",
+      "category": "Pièces spéciales",
+      "file": "11650.dat",
+      "library": "official"
+    },
+    {
+      "id": "18974",
+      "name": "Car Mudguard  4 x  2.5 x  2.333",
+      "category": "Pièces spéciales",
+      "file": "18974.dat",
+      "library": "official"
+    },
+    {
+      "id": "30147",
+      "name": "Car Grille  1 x  2 x  2 Round Top with Lights",
+      "category": "Pièces spéciales",
+      "file": "30147.dat",
+      "library": "official"
+    },
+    {
+      "id": "30626",
+      "name": "Car Spoiler  3 x  4 x  6",
+      "category": "Pièces spéciales",
+      "file": "30626.dat",
+      "library": "official"
+    },
+    {
+      "id": "12622",
+      "name": "Car Base  4 x 10 with Mudguards and Integral Plates with Wheel Pins",
+      "category": "Pièces spéciales",
+      "file": "12622.dat",
+      "library": "official"
+    },
+    {
+      "id": "6014bc01",
+      "name": "Wheel Rim 12 x 11 with Notched Hole with Tyre 12/ 40 x 11 Wide",
+      "category": "Pièces spéciales",
+      "file": "6014bc01.dat",
+      "library": "official"
+    },
+    {
+      "id": "11127",
+      "name": "Rock  1 x  1 Crystal  4 Point",
+      "category": "Pièces spéciales",
+      "file": "11127.dat",
+      "library": "official"
+    },
+    {
+      "id": "11609",
+      "name": "Plate  1 x  1 Round with Five-Pointed Star Top and Pin Hole",
+      "category": "Plaques",
+      "file": "11609.dat",
+      "library": "official"
+    },
+    {
+      "id": "11610",
+      "name": "Cone  1 x  1 Inverted with Shaft",
+      "category": "Pièces spéciales",
+      "file": "11610.dat",
+      "library": "official"
+    },
+    {
+      "id": "12825",
+      "name": "Tile  1 x  1 with Clip with Rounded Tips",
+      "category": "Tuiles",
+      "file": "12825.dat",
+      "library": "official"
+    },
+    {
+      "id": "14716",
+      "name": "Brick  1 x  1 x  3",
+      "category": "Briques",
+      "file": "14716.dat",
+      "library": "official"
+    },
+    {
+      "id": "15070",
+      "name": "Plate  1 x  1 with Tooth Perpendicular",
+      "category": "Plaques",
+      "file": "15070.dat",
+      "library": "official"
+    },
+    {
+      "id": "15470",
+      "name": "Plate  1 x  1 Round with Swirled Top",
+      "category": "Plaques",
+      "file": "15470.dat",
+      "library": "official"
+    },
+    {
+      "id": "15551",
+      "name": "Cone  1 x  1 with Stop",
+      "category": "Pièces spéciales",
+      "file": "15551.dat",
+      "library": "official"
+    },
+    {
+      "id": "2339",
+      "name": "Arch  1 x  5 x  4",
+      "category": "Pièces spéciales",
+      "file": "2339.dat",
+      "library": "official"
+    },
+    {
+      "id": "2417",
+      "name": "Plant Leaves  6 x  5",
+      "category": "Pièces spéciales",
+      "file": "2417.dat",
+      "library": "official"
+    },
+    {
+      "id": "30099",
+      "name": "Arch  1 x  5 x  4 Inverted",
+      "category": "Pièces spéciales",
+      "file": "30099.dat",
+      "library": "official"
+    },
+    {
+      "id": "6143",
+      "name": "Brick  2 x  2 Round Reinforced",
+      "category": "Briques",
+      "file": "6143.dat",
+      "library": "official"
     }
   ]
 }

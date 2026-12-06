@@ -224,7 +224,10 @@
     const showPreviewHair=hairRequested||
       (helmetRequested&&helmetFile==='none'&&previewHairStyle!=='none');
     const previewHead=HEAD_MODELS[Number.isInteger(headIndex)?headIndex:faceI];
-    const hideSeparateHair=Number.isInteger(headIndex)||!!(previewHead&&previewHead.customHead)||helmetFile!=='none';
+    // Aperçu d'un personnage complet (préréglage) : la coiffure / le casque demandés font partie de l'aperçu, même avec une tête explicite.
+    // Pour les autres aperçus (une tête seule, etc.), une tête explicite masque toujours la coiffure du joueur.
+    const ownGear=options.fullCharacter===true;
+    const hideSeparateHair=(Number.isInteger(headIndex)&&!ownGear)||!!(previewHead&&previewHead.customHead)||helmetFile!=='none';
     if(showPreviewHair&&previewHairStyle!=='none'&&!hideSeparateHair){
       const hairGroup=await window.loadCharacterHair(previewHairStyle);
       if(!hairGroup)return null;
@@ -235,7 +238,7 @@
       capRT=new THREE.WebGLRenderTarget(size,size,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat});capSize=size;
     }
     let out=null;
-    const headVisibility=[],hairVisibility=[],helmetVisibility=[],neckVisibility=[],torsoVisibility=[],figureVisibility=[];
+    const gearPending=[],gearPositions=[],headVisibility=[],hairVisibility=[],helmetVisibility=[],neckVisibility=[],torsoVisibility=[],figureVisibility=[];
     const previousNeckParent=requestedNeck&&requestedNeck.parent;
     const previewHeadModel=requestedHead||headModels.get(faceI<HEAD_MODELS.length?faceI:initialHeadIndex)||null;
     const saveTransform=object=>object?{position:object.position.clone(),quaternion:object.quaternion.clone(),scale:object.scale.clone()}:null;
@@ -254,16 +257,20 @@
         face.visible=false;backFace.visible=false;
       }
       if(Number.isInteger(headIndex)||hairRequested||helmetRequested){
+        // La coiffure / le casque se posent sur la tête affichée dans l'aperçu (et non sur celle du joueur) ; position rétablie ensuite.
+        const placeOnPreviewHead=group=>gearPending.push(group);   // posé plus bas, une fois le cou raccordé (la tête peut encore bouger)
         hairGroups.forEach((group,name)=>{
           hairVisibility.push([group,group.visible]);
-          if(!hideSeparateHair&&showPreviewHair&&name===previewHairStyle){try{snapLDrawHairToHead(group);}catch(e){}}
-          group.visible=!hideSeparateHair&&showPreviewHair&&name===previewHairStyle&&!!group.userData.loaded;
+          const show=!hideSeparateHair&&showPreviewHair&&name===previewHairStyle&&!!group.userData.loaded;
+          if(show)placeOnPreviewHead(group);
+          group.visible=show;
         });
         helmetGroups.forEach((group,file)=>{
           helmetVisibility.push([group,group.visible]);
-          if(file===helmetFile&&helmetFile!=='none')try{snapLDrawHairToHead(group);}catch(e){}
-          group.visible=!Number.isInteger(headIndex)&&!hairRequested&&helmetFile!=='none'&&
-            file===helmetFile&&!!group.userData.loaded;
+          const show=(ownGear||(!Number.isInteger(headIndex)&&!hairRequested))&&helmetFile!=='none'&&
+            file===helmetFile&&!!group.userData.loaded&&!(previewHead&&previewHead.customHead);
+          if(show)placeOnPreviewHead(group);
+          group.visible=show;
         });
       }
       if(legsRequested){
@@ -300,6 +307,11 @@
           window.connectCharacterNeckPreview(requestedNeck,previewHeadModel);
         }
       }
+      gearPending.forEach(group=>{
+        gearPositions.push([group,group.position.clone()]);
+        try{group.position.copy(window.getHairPositionForHead(previewHeadModel));}
+        catch(e){try{snapLDrawHairToHead(group);}catch(error){}}
+      });
       pushPose();
       if(requestedHead||torsoRequested||legsRequested||helmetRequested||hairRequested||neckRequested){cal=null;calibrate();}
       else if(!cal)calibrate();
@@ -318,6 +330,8 @@
         const head=requestedHead||headModels.get(faceI<HEAD_MODELS.length?faceI:initialHeadIndex);
         if(box&&!box.isEmpty()){
           if(head)box.expandByObject(head);
+          hairGroups.forEach(group=>{if(group.visible&&group.userData.loaded)box.expandByObject(group);});
+          helmetGroups.forEach(group=>{if(group.visible&&group.userData.loaded)box.expandByObject(group);});
           if(fullCharacter&&requestedLegGroup)box.expandByObject(requestedLegGroup);
           const size=box.getSize(new THREE.Vector3()),center=box.getCenter(new THREE.Vector3());
           targetY=center.y;
@@ -383,6 +397,7 @@
     finally{
       try{popPose();}catch(e){fail('pose',e);}
       headVisibility.forEach(([model,visible])=>{model.visible=visible;});
+      gearPositions.forEach(([group,position])=>group.position.copy(position));
       hairVisibility.forEach(([group,visible])=>{group.visible=visible;});
       helmetVisibility.forEach(([group,visible])=>{group.visible=visible;});
       neckVisibility.forEach(([model,visible])=>{model.visible=visible;});

@@ -5,6 +5,11 @@ window.BRICKWORLD_LEGS = Object.freeze([
     "library": "official"
   },
   {
+    "file": "3815caw.dat",
+    "name": "~Minifig Hips and Legs with Dark Grey Belt, Dark Red Loincloth, White Claws, Fur Tail Pattern (Obsolete)",
+    "library": "official"
+  },
+  {
     "file": "41879.dat",
     "name": "~Moved to 41879a",
     "library": "official"
@@ -15,6 +20,16 @@ window.BRICKWORLD_LEGS = Object.freeze([
     "library": "official"
   },
   {
+    "file": "73200b.dat",
+    "name": "Minifig Hips and Legs (Standing)",
+    "library": "official"
+  },
+  {
+    "file": "73200bp0j.dat",
+    "name": "Minifig Hips and Legs with Gold Belt, Dark Red Scales, Lion Knee Pads and Clawed Toes Pattern",
+    "library": "official"
+  },
+  {
     "file": "73200bp6g.dat",
     "name": "Minifig Hips and Legs with White and Gold Markings Pattern",
     "library": "official"
@@ -22,6 +37,11 @@ window.BRICKWORLD_LEGS = Object.freeze([
   {
     "file": "73200bp8h.dat",
     "name": "Minifig Hips and Legs with Belt and Reflective Stripes and 'EMMET' Badge Pattern",
+    "library": "official"
+  },
+  {
+    "file": "73200bpaz.dat",
+    "name": "Minifig Hips and Legs with Dark Red Loincloth, Belt with White Spikes and White Claws Pattern",
     "library": "official"
   },
   {

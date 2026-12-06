@@ -20,16 +20,6 @@ window.BRICKWORLD_CUSTOM_HEADS = Object.freeze([
     ]
   },
   {
-    "file": "12607.dat",
-    "name": "Minifig Head Ninja Turtle",
-    "library": "official",
-    "connectorPosition": [
-      0,
-      0,
-      0
-    ]
-  },
-  {
     "file": "12607p01.dat",
     "name": "Minifig Head Ninja Turtle with Leonardo Looking Up Pattern",
     "library": "official",
@@ -473,16 +463,6 @@ window.BRICKWORLD_CUSTOM_HEADS = Object.freeze([
     "file": "85947p01.dat",
     "name": "Minifig Head Alien Squidman with Black Eyes & Lines Pattern",
     "library": "official",
-    "connectorPosition": [
-      0,
-      0,
-      0
-    ]
-  },
-  {
-    "file": "87769p04.dat",
-    "name": "Minifig Head Toy Story Alien with White Eyes and Black Pupils with Glare Pattern",
-    "library": "unofficial",
     "connectorPosition": [
       0,
       0,

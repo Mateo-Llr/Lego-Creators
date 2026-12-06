@@ -10,9 +10,19 @@ window.BRICKWORLD_HEADS = Object.freeze([
     "library": "official"
   },
   {
+    "file": "12607p02.dat",
+    "name": "Minifig Head Ninja Turtle with Raphael Frown Pattern",
+    "library": "unofficial"
+  },
+  {
     "file": "12607p03.dat",
     "name": "Minifig Head Ninja Turtle with Michelangelo Grin Pattern",
     "library": "official"
+  },
+  {
+    "file": "12607p04.dat",
+    "name": "Minifig Head Ninja Turtle with Donatello Frown Pattern",
+    "library": "unofficial"
   },
   {
     "file": "12611.dat",
@@ -200,6 +210,11 @@ window.BRICKWORLD_HEADS = Object.freeze([
     "library": "unofficial"
   },
   {
+    "file": "3626bpc15.dat",
+    "name": "Minifig Head with Red Eyes with White Pupils and Missing Teeth Pattern",
+    "library": "official"
+  },
+  {
     "file": "3626bpc7c.dat",
     "name": "Minifig Head with Thick Black Eyebrows, Repaired Glasses and Nervous Smile Pattern",
     "library": "unofficial"
@@ -295,6 +310,11 @@ window.BRICKWORLD_HEADS = Object.freeze([
     "library": "unofficial"
   },
   {
+    "file": "3626cp1a.dat",
+    "name": "Minifig Head Zombie with White Eyes and Yellowed Teeth with One Missing Tooth Pattern",
+    "library": "unofficial"
+  },
+  {
     "file": "3626cp1u.dat",
     "name": "Minifig Head with Black Glasses with White Lenses, Sideburns and Moustache Neutral / Smiling 2-Sided Pattern",
     "library": "unofficial"
@@ -330,6 +350,16 @@ window.BRICKWORLD_HEADS = Object.freeze([
     "library": "official"
   },
   {
+    "file": "3626cpce8.dat",
+    "name": "Minifig Head Female with Red Eyes and Dark Bluish Grey Lips and Wrinkles, Open Smile with Missing Tooth Pattern",
+    "library": "official"
+  },
+  {
+    "file": "3626cpd67.dat",
+    "name": "Minifig Head with Large Glasses with Dark Grey Eyebrows, Moustache and Stubbles and Dark Brown Cheek Lines Pattern",
+    "library": "official"
+  },
+  {
     "file": "3626cpm5.dat",
     "name": "Minifig Head with LOTR Frowning / Shouting 2-Sided Pattern",
     "library": "unofficial"
@@ -357,6 +387,11 @@ window.BRICKWORLD_HEADS = Object.freeze([
   {
     "file": "87769.dat",
     "name": "Minifig Head Toy Story Alien",
+    "library": "unofficial"
+  },
+  {
+    "file": "87769p04.dat",
+    "name": "Minifig Head Toy Story Alien with White Eyes and Black Pupils with Glare Pattern",
     "library": "unofficial"
   }
 ]);

@@ -128,10 +128,10 @@ function nextFace(){
   else selectCharacterHead(next);
 }
 function nextTexture(){nextFace();}
-const plastic=c=>new THREE.MeshPhysicalMaterial({color:lin(c),roughness:.5,clearcoat:.22,clearcoatRoughness:.28,envMapIntensity:.3});
+const plastic=c=>new THREE.MeshPhysicalMaterial({color:lin(c),roughness:.5,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap});
 const fig=new THREE.Group(); scene.add(fig);
 const upperBody=new THREE.Group();upperBody.position.y=.25;fig.add(upperBody);
-const headMaterial=plastic(0xffffff);
+const headMaterial=plastic(Palette.defaults.head);
 function smoothObjNormals(geometry){
   const g=geometry.index?geometry.toNonIndexed():geometry;
   if(g!==geometry)geometry.dispose();
@@ -210,7 +210,7 @@ window.__brickLegSSAOBeforeRender=function(renderer,scene,camera,geometry,materi
   u.uLegMin.value=s.uLegMin.value;u.uLegMax.value=s.uLegMax.value;u.uLegPivot.value=s.uLegPivot.value;
   material.uniformsNeedUpdate=true;
 };
-const hipsMat=plastic(0x1E5AA8);hipsMat.onBeforeCompile=sh=>legPatch(sh,true);
+const hipsMat=plastic(Palette.defaults.body);hipsMat.onBeforeCompile=sh=>legPatch(sh,true);
 function hipsDepthMaterial(){
   const material=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});
   material.onBeforeCompile=sh=>legPatch(sh,false);
@@ -220,9 +220,9 @@ function hipsDepthMaterial(){
 upperBody.add(face,backFace);drawFace();
 const mkArm=()=>{const g=new THREE.Group();upperBody.add(g);return g;};
 const legs=[{rotation:{x:0}},{rotation:{x:0}}], arms=[mkArm(),mkArm()];
-const bodyTorsoMaterial=plastic(0x1e5aa8);
-const bodySleeveMaterial=plastic(0x1e5aa8),bodyHandMaterial=plastic(0xb40000);
-const hairMaterial=plastic(0xD7BA8C),itemMaterial=plastic(0x929292),hairGroups=new Map(),helmetGroups=new Map();
+const bodyTorsoMaterial=plastic(Palette.defaults.body);
+const bodySleeveMaterial=plastic(Palette.defaults.body),bodyHandMaterial=plastic(Palette.defaults.hand);
+const hairMaterial=plastic(Palette.defaults.hair),itemMaterial=plastic(Palette.game.itemDefault),hairGroups=new Map(),helmetGroups=new Map();
 const characterHands=[];
 const heldItems=new Map(),heldItemLoads=new Map();
 let heldItemIndex=-1,heldItemRequest=0;
@@ -1668,7 +1668,7 @@ function updateGhost(){
   const a=build&&aim();
   if(!a){if(ghost)ghost.visible=false;return;}
   const b=a.box,key=[b.w,b.d,b.h,color,a.ok].join();
-  if(key!==gKey){if(ghost)scene.remove(ghost);ghost=brickMesh(b.w,b.d,b.h,a.ok?COLORS[color]:0xff2222,true);
+  if(key!==gKey){if(ghost)scene.remove(ghost);ghost=brickMesh(b.w,b.d,b.h,a.ok?COLORS[color]:Palette.game.ghostInvalid,true);
     ghost.traverse(o=>o.castShadow=false);scene.add(ghost);gKey=key;}
   ghost.visible=true;ghost.position.set(b.x,b.y,b.z);
 }

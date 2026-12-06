@@ -50,6 +50,11 @@ window.BRICKWORLD_TORSOS = Object.freeze([
     "library": "official"
   },
   {
+    "file": "76382prg.dat",
+    "name": "Minifig Torso with Arms and Hands with SW Belt Pockets and Necklace Blissl Flute Pattern",
+    "library": "official"
+  },
+  {
     "file": "76382pta.dat",
     "name": "Minifig Torso with Arms and Hands with Tan and Dark Tan Turtle Shell and Dark Brown Belt with Two Straps Pattern",
     "library": "official"
