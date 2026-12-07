@@ -53,7 +53,15 @@ let faceI=initialHeadIndex,requestedFaceI=initialHeadIndex,characterModelsPromis
     torsoIndex=0,torsoRequest=0,selectedHelmetFile='none',selectedNeckFile='none',neckRequest=0,activeNeckModel=null;
 const headModels=new Map(),headLoads=new Map(),legModels=new Map(),legLoads=new Map(),
     bodyModels=new Map(),bodyLoads=new Map(),neckModels=new Map(),neckLoads=new Map();
-window.getCharacterDimensions=()=>({height:characterHeight,offset:characterLegOffset});
+window.getCharacterDimensions=()=>{
+  // hip : hauteur (repère de la figurine) du pivot des hanches, utile pour asseoir le personnage (voiture, siège…)
+  let hip=1.45;try{hip=(activeLegModel?activeLegModel.position.y:0)+hipsU.uLegPivot.value;}catch(_){}
+  return {height:characterHeight,offset:characterLegOffset,hip,waist:torsoBottomY};   // waist : jonction torse/hanches (repère de la figurine), null si inconnue
+};
+// Fait tourner `obj` autour d'un point (repère de son parent) au lieu de son origine : `obj.quaternion` est déjà réglé, `rest` est la
+// position de repos de l'objet. Sert aux articulations : le buste se penche et se tord depuis la taille, pas depuis un point arbitraire.
+const _pivotTmp=new THREE.Vector3();
+window.rotateAboutPivot=(obj,rest,pivot)=>{obj.position.copy(_pivotTmp.copy(rest).sub(pivot).applyQuaternion(obj.quaternion).add(pivot));};
 const fc=document.createElement('canvas');
 const faceTexture=new THREE.CanvasTexture(fc);faceTexture.encoding=THREE.sRGBEncoding;faceTexture.anisotropy=8;
 const face=new THREE.Mesh(new THREE.CylinderGeometry(.675,.675,.65,48,1,true,-.4,.8),
@@ -388,13 +396,16 @@ async function loadDatModel(asset){
     if(!dependency){
       dependency=(async()=>{
         let path=null,dependencyText=null;
-        for(const candidate of dependencyPaths(ref,asset.library)){
+        const candidates=dependencyPaths(ref,asset.library);
+        for(const candidate of candidates){
           try{dependencyText=await fetchLDrawText(candidate);}
           catch(error){if(!LDRAW_LOCAL)throw error;continue;}
           if(dependencyText!==null){path=candidate;break;}
-          // En serveur local, le dossier peut ne contenir qu'une partie de la bibliothèque.
-          // On récupère alors la vraie pièce depuis LDraw.org (jamais une géométrie de substitution).
-          if(LDRAW_LOCAL){
+        }
+        // Chercher dans tous les canaux locaux avant le fallback distant : une primitive
+        // non officielle peut exister localement même si son chemin officiel est absent.
+        if(!path&&LDRAW_LOCAL){
+          for(const candidate of candidates){
             const remoteUrls=['https://library.ldraw.org/library/'+candidate];
             if(candidate.startsWith('official/')){
               remoteUrls.push('https://erik-larsen.github.io/ldraw/'+candidate.slice('official/'.length));
@@ -1118,15 +1129,51 @@ function connectCharacterPart(parent,child,parentRole='stud'){
   BrickConnectors.connect(parent,match.parent,child,match.child);
   return match;
 }
+let HEAD_OFFSET_STANDARD_LDU=15,HEAD_OFFSET_MOLDED_LDU=-9;
+// Réglage en direct depuis la console : setHeadOffsets(15,-9) (classiques, moulées, en LDU ; + = vers le haut).
+// Re-raccorde la tête affichée et affiche les valeurs à reporter ci-dessus.
+window.setHeadOffsets=(standard,molded)=>{
+  if(Number.isFinite(standard))HEAD_OFFSET_STANDARD_LDU=standard;
+  if(Number.isFinite(molded))HEAD_OFFSET_MOLDED_LDU=molded;
+  const head=headModels.get(faceI<HEAD_MODELS.length?faceI:initialHeadIndex);
+  if(head)connectHeadToSupport(head);
+  headModels.forEach(h=>{if(h!==head&&h.parent===upperBody)try{connectHeadToSupport(h);}catch(e){}});
+  console.log('[Têtes] décalages : classiques',HEAD_OFFSET_STANDARD_LDU,'LDU, moulées',HEAD_OFFSET_MOLDED_LDU,'LDU');
+};
 function connectHeadToSupport(head){
   if(!head)throw new Error('La tête sélectionnée est indisponible pour le raccord.');
   if(!torsoConnectorRoot)throw new Error('Le tenon du cou sur le torse est indisponible.');
   if(head.parent!==upperBody)upperBody.add(head);
-  // La tige du torse traverse l'anneau de l'accessoire : la tête se clipse toujours
-  // directement sur cette même tige, au-dessus de la carapace.
-  connectCharacterPart(torsoConnectorRoot,head);
+
+  // Le torse est retourné dans le repère du personnage (rotation X = PI).
+  // Son tenon pointe donc vers -Y dans le monde. Le socket local de la tête
+  // doit être orienté +Y pour que le sommet de la tête reste vers le haut.
+  // Un axe -Y retournait les têtes classiques sous le cou.
+  const parentConnectors=verticalConnectors(torsoConnectorRoot,'stud','output',1);
+  const childConnectors=verticalConnectors(head,'socket','input',1);
+  const match=BrickConnectors.findCompatible(parentConnectors,childConnectors);
+  if(!match)throw new Error('Aucun raccord vertical compatible entre le tenon du torse et le socket de tête.');
+
+  // L'algorithme de connexion calcule l'insertion avec le MINIMUM des deux
+  // profondeurs. Le tenon du torse ayant souvent une profondeur détectée nulle,
+  // modifier uniquement `depth` ne changeait donc pas la hauteur réelle.
+  // On raccorde d'abord les axes mécaniques, puis on applique un décalage explicite
+  // dans le repère vertical du personnage (1 LDU = LDRAW_SCALE unités du jeu).
+  BrickConnectors.connect(torsoConnectorRoot,match.parent,head,match.child);
+
+  // Les pièces standard du dossier assets/heads ont leur col légèrement trop bas
+  // par rapport au point de connexion détecté : on remonte le modèle entier.
+  // Les têtes moulées (assets/custom_heads) ont au contraire leur base plus haute :
+  // on les descend légèrement. Ces offsets sont indépendants des profondeurs
+  // déclarées par les connecteurs et fonctionnent même si celles-ci valent zéro.
+  // Réglage fin (en LDU, + = vers le haut) : classiques +15, moulées -9.
+  const verticalOffsetLDU=head.userData.moldedHead?HEAD_OFFSET_MOLDED_LDU:HEAD_OFFSET_STANDARD_LDU;
+  head.position.y+=verticalOffsetLDU*LDRAW_SCALE;
+  head.updateMatrix();
+  head.updateMatrixWorld(true);
   return head;
 }
+
 function prepareNeckwearModel(object,definition){
   object.name='LDrawNeckwear-'+definition.file;
   object.rotation.x=Math.PI;
@@ -1162,6 +1209,7 @@ function installHeadModel(model,head){
   prepareCharacterModel(model,headMaterial);
   registerColorZones(model,'head',head.file,headMaterial,{skipCodes:['0']});   // le noir (code 0) reste l'encre du visage
   model.name=head.customHead?'LDrawCustomHead':'LDrawHead';
+  model.userData.moldedHead=!!head.customHead;
   model.rotation.x=Math.PI;
   model.scale.setScalar(LDRAW_SCALE);
 
@@ -1182,111 +1230,29 @@ function installHeadModel(model,head){
         ?head.connectorPosition
         :[0,0,0];
 
-    const neckSocket=detectedConnectors.find(connector=>
-      connector.type==='socket'&&
-      connector.role==='input'&&
-      Math.hypot(
-        connector.position[0]-connectorPosition[0],
-        connector.position[2]-connectorPosition[2]
-      )<.5&&
-      Math.abs(connector.position[1]-connectorPosition[1])<.5&&
-      connector.axis[1]>.9
-    );
-
-    model.userData.legoConnectors=[neckSocket||{
-      name:'custom-head-neck-socket',
-      type:'socket',
-      role:'input',
-      position:connectorPosition,
-      axis:[0,1,0],
-      up:[0,0,1],
-      radius:6,
-      diameter:12,
-      depth:16,
-      confidence:1
-    }];
-
-    neckConnectors=model.userData.legoConnectors;
-
-  }else{
-    // Calculer les limites de la géométrie dans le repère local de la tête.
-    // La rotation du modèle ne doit pas modifier les coordonnées natives LDraw.
-    model.updateMatrixWorld(true);
-
-    const headBounds=new THREE.Box3().makeEmpty();
-    const headInverse=model.matrixWorld.clone().invert();
-
-    model.traverse(node=>{
-      if(!node.isMesh||!node.geometry)return;
-
-      if(!node.geometry.boundingBox){
-        node.geometry.computeBoundingBox();
-      }
-
-      if(!node.geometry.boundingBox)return;
-
-      const toHead=headInverse.clone().multiply(node.matrixWorld);
-
-      headBounds.union(
-        node.geometry.boundingBox.clone().applyMatrix4(toHead)
-      );
-    });
-
-    if(headBounds.isEmpty()){
-      throw new Error('Géométrie de tête vide : impossible de localiser le cou.');
-    }
-
-    const headHeight=Math.max(
-      .001,
-      headBounds.max.y-headBounds.min.y
-    );
-
-    // Dans le repère natif LDraw, le cou se trouve du côté +Y.
-    // Le connecteur doit donc être un socket d'entrée situé près de MAX.y
-    // et son axe doit déjà pointer vers +Y.
-    const neckCandidates=detectedConnectors.filter(connector=>
-      connector.type==='socket'&&
-      connector.role==='input'&&
-      connector.axis[1]>.8&&
-      connector.position[1]>=headBounds.max.y-headHeight*.42
-    );
-
-    // Priorité au connecteur le plus proche de l'extrémité +Y.
-    // La confiance ne sert qu'à départager des positions proches.
-    neckCandidates.sort((a,b)=>
-      (b.position[1]-a.position[1])||
-      ((b.confidence||0)-(a.confidence||0))
-    );
-
-    const neckSocket=neckCandidates[0]||null;
-
-    if(!neckSocket){
-      console.error(
-        '[Têtes] Aucun socket de cou détecté.',
-        head.file,
-        {
-          bounds:{
-            min:headBounds.min.toArray(),
-            max:headBounds.max.toArray()
-          },
-          detectedConnectors:detectedConnectors.map(connector=>({
-            name:connector.name,
-            type:connector.type,
-            role:connector.role,
-            position:connector.position,
-            axis:connector.axis,
-            confidence:connector.confidence
-          }))
-        }
-      );
-
-      throw new Error(
-        'Aucun connecteur de cou fiable détecté sur la tête : '+head.file
-      );
-    }
-
+    // Les connecteurs personnalisés gardent leur position déclarée, mais utilisent
+    // le même sens vertical que le standard du personnage.
+    const neckSocket={
+      name:'custom-head-neck-socket',type:'socket',role:'input',
+      position:connectorPosition,axis:[0,1,0],up:[0,0,1],
+      radius:6,diameter:12,depth:4,confidence:1
+    };
     model.userData.legoConnectors=[neckSocket];
-    neckConnectors=[neckSocket];
+    neckConnectors=model.userData.legoConnectors;
+  }else{
+    // Les têtes classiques LDraw, notamment les familles 3626 et 28621, partagent
+    // le même raccord mécanique : origine au centre du col, ouverture au plan y=0.
+    // La détection automatique par anneaux échoue fréquemment sur les variantes
+    // imprimées (géométrie découpée en sous-pièces) ou choisit un faux socket.
+    // Un connecteur canonique garantit une position et une orientation cohérentes.
+    const neckSocket={
+      name:'standard-minifig-head-neck-socket',
+      type:'socket',role:'input',
+      position:[0,0,0],axis:[0,1,0],up:[0,0,1],
+      radius:6,diameter:12,depth:4,confidence:1
+    };
+    model.userData.legoConnectors=[neckSocket];
+    neckConnectors=model.userData.legoConnectors;
   }
 
   upperBody.add(model);

@@ -10,16 +10,21 @@
       typeof p.file==='string'&&/^[a-z0-9_.-]+\.dat$/i.test(p.file)&&
       (!p.library||p.library==='official'||p.library==='unofficial');
   }
-  const TYPES=['stud','socket','bar','clip'],AXES=['min','max','center'];
+  const TYPES=['stud','socket','bar','clip','axle','axlehole','wpin','whole','tyre','rim'],AXES=['min','max','center'];
   const coord=v=>typeof v==='number'?Number.isFinite(v):AXES.includes(v);
   // Connecteurs déclarés à la main (en LDU, repère LDraw : Y vers le bas). Chaque coordonnée de position peut être
   // un nombre ou 'min' / 'max' / 'center' (boîte englobante de la pièce : 'max' en Y = le dessous).
   function cleanConnectors(list){
     if(!Array.isArray(list))return null;
     const out=list.filter(c=>c&&TYPES.includes(c.type)&&Array.isArray(c.position)&&c.position.length===3&&c.position.every(coord)&&
-      (!c.axis||(Array.isArray(c.axis)&&c.axis.length===3&&c.axis.every(Number.isFinite))))
-      .slice(0,64).map(c=>Object.freeze({type:c.type,role:c.role,position:c.position.slice(),axis:c.axis&&c.axis.slice(),
-        radius:Number.isFinite(c.radius)?c.radius:undefined,depth:Number.isFinite(c.depth)?c.depth:undefined}));
+      (!c.axis||(Array.isArray(c.axis)&&c.axis.length===3&&c.axis.every(Number.isFinite)&&Math.hypot(...c.axis)>1e-8))&&
+      (!c.up||(Array.isArray(c.up)&&c.up.length===3&&c.up.every(Number.isFinite)))&&
+      (c.radius===undefined||(Number.isFinite(c.radius)&&c.radius>0&&c.radius<=64))&&
+      (c.depth===undefined||(Number.isFinite(c.depth)&&c.depth>=0&&c.depth<=512))&&
+      (!c.role||c.role==='input'||c.role==='output'))
+      .slice(0,128).map(c=>Object.freeze({type:c.type,role:c.role,position:c.position.slice(),
+        axis:c.axis&&c.axis.slice(),up:c.up&&c.up.slice(),radius:Number.isFinite(c.radius)?c.radius:undefined,
+        depth:Number.isFinite(c.depth)?c.depth:undefined,hole:!!c.hole,rod:!!c.rod,fit:Number.isFinite(c.fit)?c.fit:undefined}));
     return out.length?Object.freeze(out):null;
   }
   async function load(){

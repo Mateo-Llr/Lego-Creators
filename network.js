@@ -730,6 +730,17 @@
     if(role){leave(false);return;}
     if(panel.hidden)openPanel();else closePanel();
   };
+  const settingsInviteBtn=$('settingsInviteBtn');
+  const settingsJoinBtn=$('settingsJoinBtn');
+  if(settingsInviteBtn)settingsInviteBtn.onclick=async()=>{
+    if(connecting)return;
+    if(!role){toast('Création de la partie…',8000);const ok=await startHost();if(!ok)return;}
+    shareLink();
+  };
+  if(settingsJoinBtn)settingsJoinBtn.onclick=()=>{
+    if(role){leave(false);return;}
+    if(panel.hidden)openPanel();else closePanel();
+  };
   goBtn.onclick=()=>{const c=codeIn.value;if(!normalizeCode(c)){toast('Colle le lien d’invitation ou le code à 6 caractères de ton ami.');return;}closePanel();joinRoom(c);codeIn.value='';};
   statusEl.onclick=async()=>{if(!role)return;const ok=await copyText(link());toast(ok?'Lien copié !':'Code de la partie : '+code);};
   nameIn.addEventListener('change',()=>{

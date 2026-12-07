@@ -1,0 +1,3010 @@
+{
+  "generatedAt": "2026-12-07T09:09:48.660Z",
+  "catalogParts": 200,
+  "presentFiles": 200,
+  "missingFiles": 0,
+  "filesWithRotatedSubparts": 139,
+  "malformedFiles": 0,
+  "parts": [
+    {
+      "id": "14769",
+      "name": "Tile 2 x 2 Round with Round Underside Stud",
+      "file": "14769.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "15570",
+      "name": "Plate 1 x 1 Round",
+      "file": "15570.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "2456",
+      "name": "Brick 2 x 6",
+      "file": "2456.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 19,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 7,
+      "malformed": []
+    },
+    {
+      "id": "3001",
+      "name": "Brick 2 x 4",
+      "file": "3001.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 2,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3002",
+      "name": "Brick 2 x 3",
+      "file": "3002.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3003",
+      "name": "Brick 2 x 2",
+      "file": "3003.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3005",
+      "name": "Brick 1 x 1",
+      "file": "3005.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3020",
+      "name": "Plate 2 x 4",
+      "file": "3020.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 13,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 5,
+      "malformed": []
+    },
+    {
+      "id": "3024",
+      "name": "Plate 1 x 1",
+      "file": "3024.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3068b",
+      "name": "Tile 2 x 2 with Groove",
+      "file": "3068b.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3070b",
+      "name": "Tile 1 x 1 with Groove",
+      "file": "3070b.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "60474",
+      "name": "Plate 4 x 4 Round with Hole and Snapstud",
+      "file": "60474.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 21,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 14,
+      "malformed": []
+    },
+    {
+      "id": "99207",
+      "name": "Bracket 1 x 2 - 2 x 2 Up",
+      "file": "99207.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 20,
+        "triangles": 2,
+        "quads": 10,
+        "lines": 3,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 20,
+      "malformed": []
+    },
+    {
+      "id": "30285c01",
+      "name": "Wheel assembly 30285c01",
+      "file": "30285c01.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "66897",
+      "name": "Wheel mounting plate 66897",
+      "file": "66897.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 25,
+        "triangles": 4,
+        "quads": 24,
+        "lines": 13,
+        "optionalLines": 4
+      },
+      "rotatedSubparts": 25,
+      "malformed": []
+    },
+    {
+      "id": "3829c01",
+      "name": "Steering wheel stand 3829c01",
+      "file": "3829c01.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "30643",
+      "name": "Car Base 4 x 10",
+      "file": "30643.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 31,
+        "triangles": 2,
+        "quads": 37,
+        "lines": 20,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 28,
+      "malformed": []
+    },
+    {
+      "id": "2780",
+      "name": "Technic Pin with Friction and Slots",
+      "file": "2780.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 2,
+      "malformed": []
+    },
+    {
+      "id": "11650",
+      "name": "~Car Base  4 x 10 with Mudguards",
+      "file": "11650.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 22,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 21,
+      "malformed": []
+    },
+    {
+      "id": "18974",
+      "name": "Car Mudguard  4 x  2.5 x  2.333",
+      "file": "18974.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 69,
+        "triangles": 97,
+        "quads": 80,
+        "lines": 73,
+        "optionalLines": 74
+      },
+      "rotatedSubparts": 69,
+      "malformed": []
+    },
+    {
+      "id": "30147",
+      "name": "Car Grille  1 x  2 x  2 Round Top with Lights",
+      "file": "30147.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 68,
+        "triangles": 0,
+        "quads": 14,
+        "lines": 44,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 67,
+      "malformed": []
+    },
+    {
+      "id": "30626",
+      "name": "Car Spoiler  3 x  4 x  6",
+      "file": "30626.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 40,
+        "triangles": 119,
+        "quads": 114,
+        "lines": 201,
+        "optionalLines": 35
+      },
+      "rotatedSubparts": 40,
+      "malformed": []
+    },
+    {
+      "id": "12622",
+      "name": "Car Base  4 x 10 with Mudguards and Integral Plates with Wheel Pins",
+      "file": "12622.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 3,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "6014bc01",
+      "name": "Wheel Rim 12 x 11 with Notched Hole with Tyre 12/ 40 x 11 Wide",
+      "file": "6014bc01.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "11127",
+      "name": "Rock  1 x  1 Crystal  4 Point",
+      "file": "11127.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 15,
+        "triangles": 16,
+        "quads": 51,
+        "lines": 76,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 14,
+      "malformed": []
+    },
+    {
+      "id": "11609",
+      "name": "Plate  1 x  1 Round with Five-Pointed Star Top and Pin Hole",
+      "file": "11609.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 7,
+        "triangles": 22,
+        "quads": 10,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 6,
+      "malformed": []
+    },
+    {
+      "id": "11610",
+      "name": "Cone  1 x  1 Inverted with Shaft",
+      "file": "11610.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 19,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 16,
+      "malformed": []
+    },
+    {
+      "id": "12825",
+      "name": "Tile  1 x  1 with Clip with Rounded Tips",
+      "file": "12825.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 4,
+        "triangles": 0,
+        "quads": 8,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 3,
+      "malformed": []
+    },
+    {
+      "id": "14716",
+      "name": "Brick  1 x  1 x  3",
+      "file": "14716.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 3,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 2,
+      "malformed": []
+    },
+    {
+      "id": "15070",
+      "name": "Plate  1 x  1 with Tooth Perpendicular",
+      "file": "15070.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 25,
+        "triangles": 44,
+        "quads": 29,
+        "lines": 8,
+        "optionalLines": 104
+      },
+      "rotatedSubparts": 25,
+      "malformed": []
+    },
+    {
+      "id": "15470",
+      "name": "Plate  1 x  1 Round with Swirled Top",
+      "file": "15470.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 21,
+        "triangles": 2,
+        "quads": 2,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 20,
+      "malformed": []
+    },
+    {
+      "id": "15551",
+      "name": "Cone  1 x  1 with Stop",
+      "file": "15551.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "2339",
+      "name": "Arch  1 x  5 x  4",
+      "file": "2339.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 23,
+        "triangles": 10,
+        "quads": 47,
+        "lines": 35,
+        "optionalLines": 14
+      },
+      "rotatedSubparts": 23,
+      "malformed": []
+    },
+    {
+      "id": "2417",
+      "name": "Plant Leaves  6 x  5",
+      "file": "2417.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 128,
+        "triangles": 10,
+        "quads": 94,
+        "lines": 192,
+        "optionalLines": 1
+      },
+      "rotatedSubparts": 114,
+      "malformed": []
+    },
+    {
+      "id": "30099",
+      "name": "Arch  1 x  5 x  4 Inverted",
+      "file": "30099.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 27,
+        "triangles": 40,
+        "quads": 28,
+        "lines": 53,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 25,
+      "malformed": []
+    },
+    {
+      "id": "6143",
+      "name": "Brick  2 x  2 Round Reinforced",
+      "file": "6143.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "11212",
+      "name": "Plate  3 x  3",
+      "file": "11212.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 4,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 3,
+      "malformed": []
+    },
+    {
+      "id": "13548",
+      "name": "Slope Brick 45  2 x  2 Double Convex with 45 Corner",
+      "file": "13548.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 1,
+        "quads": 2,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "19119c01",
+      "name": "Plant Flower Stem with Bar and  6 Stems Green with  6 Flowers",
+      "file": "19119c01.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 7,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 6,
+      "malformed": []
+    },
+    {
+      "id": "2431",
+      "name": "Tile  1 x  4 with Groove",
+      "file": "2431.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "2435",
+      "name": "Plant Tree Pyramidal  3 x  3 x  4",
+      "file": "2435.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 132,
+        "triangles": 24,
+        "quads": 148,
+        "lines": 208,
+        "optionalLines": 32
+      },
+      "rotatedSubparts": 132,
+      "malformed": []
+    },
+    {
+      "id": "3004",
+      "name": "Brick  1 x  2",
+      "file": "3004.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3006",
+      "name": "Brick  2 x 10",
+      "file": "3006.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 31,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 11,
+      "malformed": []
+    },
+    {
+      "id": "3007",
+      "name": "Brick  2 x  8",
+      "file": "3007.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3008",
+      "name": "Brick  1 x  8",
+      "file": "3008.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3009",
+      "name": "Brick  1 x  6",
+      "file": "3009.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3010",
+      "name": "Brick  1 x  4",
+      "file": "3010.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3021",
+      "name": "Plate  2 x  3",
+      "file": "3021.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 10,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 4,
+      "malformed": []
+    },
+    {
+      "id": "3022",
+      "name": "Plate  2 x  2",
+      "file": "3022.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 7,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 3,
+      "malformed": []
+    },
+    {
+      "id": "3023",
+      "name": "~Moved to 3023b",
+      "file": "3023.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "30294c01",
+      "name": "Rock  4 x  4 x  3",
+      "file": "30294c01.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3031",
+      "name": "Plate  4 x  4",
+      "file": "3031.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 27,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 11,
+      "malformed": []
+    },
+    {
+      "id": "3032",
+      "name": "Plate  4 x  6",
+      "file": "3032.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 41,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 17,
+      "malformed": []
+    },
+    {
+      "id": "3034",
+      "name": "Plate  2 x  8",
+      "file": "3034.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 25,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 9,
+      "malformed": []
+    },
+    {
+      "id": "3035",
+      "name": "Plate  4 x  8",
+      "file": "3035.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 55,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 23,
+      "malformed": []
+    },
+    {
+      "id": "3036",
+      "name": "Plate  6 x  8",
+      "file": "3036.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 85,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 37,
+      "malformed": []
+    },
+    {
+      "id": "3039",
+      "name": "Slope Brick 45  2 x  2",
+      "file": "3039.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3040b",
+      "name": "Slope Brick 45  2 x  1",
+      "file": "3040b.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3069b",
+      "name": "Tile  1 x  2 with Groove",
+      "file": "3069b.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "32607",
+      "name": "Plate  1 x  1 Round with  3 Leaves",
+      "file": "32607.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 13,
+        "triangles": 258,
+        "quads": 64,
+        "lines": 170,
+        "optionalLines": 340
+      },
+      "rotatedSubparts": 12,
+      "malformed": []
+    },
+    {
+      "id": "3460",
+      "name": "Plate  1 x  8",
+      "file": "3460.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3471",
+      "name": "Plant Tree Pyramidal  4 x  4 x  6.667 Type 1",
+      "file": "3471.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 5,
+        "triangles": 16,
+        "quads": 4,
+        "lines": 20,
+        "optionalLines": 6
+      },
+      "rotatedSubparts": 4,
+      "malformed": []
+    },
+    {
+      "id": "3622",
+      "name": "Brick  1 x  3",
+      "file": "3622.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3623",
+      "name": "Plate  1 x  3",
+      "file": "3623.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3666",
+      "name": "Plate  1 x  6",
+      "file": "3666.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3710",
+      "name": "Plate  1 x  4",
+      "file": "3710.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3795",
+      "name": "Plate  2 x  6",
+      "file": "3795.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 19,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 7,
+      "malformed": []
+    },
+    {
+      "id": "3832",
+      "name": "Plate  2 x 10",
+      "file": "3832.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 31,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 11,
+      "malformed": []
+    },
+    {
+      "id": "3958",
+      "name": "Plate  6 x  6",
+      "file": "3958.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 4,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 3,
+      "malformed": []
+    },
+    {
+      "id": "4162",
+      "name": "Tile  1 x  8",
+      "file": "4162.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "52211",
+      "name": "Plant Tree Pyramidal  4 x  4 x  6.667 Type 2",
+      "file": "52211.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 5,
+        "triangles": 4,
+        "quads": 8,
+        "lines": 12,
+        "optionalLines": 2
+      },
+      "rotatedSubparts": 4,
+      "malformed": []
+    },
+    {
+      "id": "6082",
+      "name": "Panel  4 x 10 x  6 Rock Rectangular",
+      "file": "6082.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 61,
+        "triangles": 0,
+        "quads": 216,
+        "lines": 334,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 30,
+      "malformed": []
+    },
+    {
+      "id": "6083",
+      "name": "Panel  3 x  8 x  7 Rock Triangular",
+      "file": "6083.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 91,
+        "triangles": 0,
+        "quads": 68,
+        "lines": 23,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 67,
+      "malformed": []
+    },
+    {
+      "id": "6148",
+      "name": "Plant Palm Leaf Small",
+      "file": "6148.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 27,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 2,
+        "optionalLines": 1
+      },
+      "rotatedSubparts": 24,
+      "malformed": []
+    },
+    {
+      "id": "6157",
+      "name": "Plate  2 x  2 with 2 Wheel Pins Extended without Wishbones",
+      "file": "6157.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 65,
+        "triangles": 12,
+        "quads": 66,
+        "lines": 96,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 65,
+      "malformed": []
+    },
+    {
+      "id": "6636",
+      "name": "Tile  1 x  6",
+      "file": "6636.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "10201",
+      "name": "Bracket  1 x  2 -  1 x  4 with Rounded Corners",
+      "file": "10201.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "21731",
+      "name": "Bracket  1 x  2 -  2 x  4",
+      "file": "21731.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "2412b",
+      "name": "Tile  1 x  2 Grille with Groove",
+      "file": "2412b.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 16,
+        "triangles": 0,
+        "quads": 30,
+        "lines": 32,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 16,
+      "malformed": []
+    },
+    {
+      "id": "2441",
+      "name": "Car Base  7 x  4 x  0.667",
+      "file": "2441.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 75,
+        "triangles": 4,
+        "quads": 57,
+        "lines": 62,
+        "optionalLines": 4
+      },
+      "rotatedSubparts": 75,
+      "malformed": []
+    },
+    {
+      "id": "28964",
+      "name": "Bracket  5 x  2 x  2.333 with Inside Fillets with Reinforced Bottom",
+      "file": "28964.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 5,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 16,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 4,
+      "malformed": []
+    },
+    {
+      "id": "30028b",
+      "name": "Tyre  8/ 40 x  8 Slick Smooth",
+      "file": "30028b.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 26,
+        "triangles": 0,
+        "quads": 16,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 26,
+      "malformed": []
+    },
+    {
+      "id": "3788",
+      "name": "Car Mudguard  2 x  4",
+      "file": "3788.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 26,
+        "triangles": 4,
+        "quads": 12,
+        "lines": 8,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 26,
+      "malformed": []
+    },
+    {
+      "id": "3821",
+      "name": "Door  1 x  3 x  1 Right",
+      "file": "3821.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "3822",
+      "name": "Door  1 x  3 x  1 Left",
+      "file": "3822.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "44728",
+      "name": "Bracket  1 x  2 -  2 x  2 Down",
+      "file": "44728.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 24,
+        "triangles": 0,
+        "quads": 11,
+        "lines": 8,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 24,
+      "malformed": []
+    },
+    {
+      "id": "45677",
+      "name": "Wedge  4 x  4 x  0.667 Curved",
+      "file": "45677.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 28,
+        "triangles": 60,
+        "quads": 207,
+        "lines": 346,
+        "optionalLines": 92
+      },
+      "rotatedSubparts": 28,
+      "malformed": []
+    },
+    {
+      "id": "4865a",
+      "name": "Panel  1 x  2 x  1 with Square Corners",
+      "file": "4865a.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "54200",
+      "name": "Slope Brick 31  1 x  1 x  0.667",
+      "file": "54200.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 2,
+        "quads": 2,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "57783",
+      "name": "Windscreen  3 x  4 x  1.333",
+      "file": "57783.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "60481a",
+      "name": "Slope Brick 65  2 x  1 x  2 with Symmetric Stud Holder",
+      "file": "60481a.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 2,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "74967",
+      "name": "Wheel Rim  8 x  8 Notched Hole, Reinforced Back",
+      "file": "74967.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 3,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 2,
+      "malformed": []
+    },
+    {
+      "id": "3023b",
+      "name": "Plate  1 x  2",
+      "file": "3023b.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "108",
+      "name": "~Technic Shock Absorber 10L Damped, Spring (Obsolete)",
+      "file": "108.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 0,
+        "triangles": 0,
+        "quads": 896,
+        "lines": 864,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "109",
+      "name": "~Moved to 2910",
+      "file": "109.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "17485",
+      "name": "Brick  2 x  2 Round with Pin Holes",
+      "file": "17485.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 3,
+        "triangles": 0,
+        "quads": 12,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 2,
+      "malformed": []
+    },
+    {
+      "id": "3070",
+      "name": "~Moved to 3070a",
+      "file": "3070.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3176",
+      "name": "Plate  3 x  2 with Hole",
+      "file": "3176.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "317626",
+      "name": "~_Plate  3 x  2 with Hole Black (Obsolete)",
+      "file": "317626.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3705",
+      "name": "Technic Axle  4",
+      "file": "3705.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 3,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 3,
+      "malformed": []
+    },
+    {
+      "id": "370526",
+      "name": "~_Technic Axle  4 Black (Obsolete)",
+      "file": "370526.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "371026",
+      "name": "~_Plate  1 x  4 Black (Obsolete)",
+      "file": "371026.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3749",
+      "name": "Technic Axle Pin",
+      "file": "3749.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 4,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 4,
+      "malformed": []
+    },
+    {
+      "id": "4085c",
+      "name": "Plate  1 x  1 with Clip Vertical (Thick U-Clip)",
+      "file": "4085c.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 6,
+        "triangles": 4,
+        "quads": 5,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 5,
+      "malformed": []
+    },
+    {
+      "id": "4162916",
+      "name": "~_Minifig Hips and Legs (Complete) Dark Blue (Obsolete)",
+      "file": "4162916.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "41770a",
+      "name": "Wing  2 x  4 Left without Chamfer",
+      "file": "41770a.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "41770b",
+      "name": "Wing  2 x  4 Left with Chamfer",
+      "file": "41770b.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "4180508",
+      "name": "~_Wing  2 x  3 Right Black (Obsolete)",
+      "file": "4180508.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "4180536",
+      "name": "~_Wing  2 x  3 Left Black (Obsolete)",
+      "file": "4180536.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "6141",
+      "name": "Plate  1 x  1 Round",
+      "file": "6141.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 7,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 6,
+      "malformed": []
+    },
+    {
+      "id": "65249",
+      "name": "Technic Axle Pin Long without Friction with  2L Axle",
+      "file": "65249.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 7,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 7,
+      "malformed": []
+    },
+    {
+      "id": "69945p01",
+      "name": "Animal Hermit Crab with 45 Degree Bar on Back with Black Eyes Pattern",
+      "file": "69945p01.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 3,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "73825",
+      "name": "Bracket  1 x  1 -  2 x  1 Up",
+      "file": "73825.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 17,
+        "triangles": 0,
+        "quads": 10,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 17,
+      "malformed": []
+    },
+    {
+      "id": "85861",
+      "name": "Plate  1 x  1 Round with Open Stud",
+      "file": "85861.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 12,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 11,
+      "malformed": []
+    },
+    {
+      "id": "87087",
+      "name": "Brick  1 x  1 with Stud on 1 Side",
+      "file": "87087.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 9,
+        "triangles": 0,
+        "quads": 12,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 9,
+      "malformed": []
+    },
+    {
+      "id": "89678",
+      "name": "Technic Pin  1/2 with Friction",
+      "file": "89678.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 10,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 10,
+      "malformed": []
+    },
+    {
+      "id": "90509p01",
+      "name": "Minifig Ski 6L with Snowflakes Pattern",
+      "file": "90509p01.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 355,
+        "quads": 1329,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "99781",
+      "name": "Bracket  1 x  2 -  1 x  2 Down",
+      "file": "99781.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 16,
+        "triangles": 0,
+        "quads": 10,
+        "lines": 10,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 15,
+      "malformed": []
+    },
+    {
+      "id": "11211",
+      "name": "Brick  1 x  2 with Two Studs on One Side",
+      "file": "11211.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 16,
+        "triangles": 20,
+        "quads": 16,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 16,
+      "malformed": []
+    },
+    {
+      "id": "2450",
+      "name": "Plate  3 x  3 without Corner",
+      "file": "2450.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 20,
+        "triangles": 2,
+        "quads": 8,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 19,
+      "malformed": []
+    },
+    {
+      "id": "29119",
+      "name": "Slope Brick Curved  2 x  1 with Cutout Right",
+      "file": "29119.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "29120",
+      "name": "Slope Brick Curved  2 x  1 with Cutout Left",
+      "file": "29120.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 16,
+        "triangles": 12,
+        "quads": 31,
+        "lines": 42,
+        "optionalLines": 5
+      },
+      "rotatedSubparts": 16,
+      "malformed": []
+    },
+    {
+      "id": "30029",
+      "name": "Car Base 10 x  4 x  2/3 with 4 x 2 Centre Well",
+      "file": "30029.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 78,
+        "triangles": 0,
+        "quads": 54,
+        "lines": 42,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 78,
+      "malformed": []
+    },
+    {
+      "id": "33909",
+      "name": "Plate  2 x  2 with 2 Studs on One Edge",
+      "file": "33909.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 4,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 4,
+      "malformed": []
+    },
+    {
+      "id": "34103",
+      "name": "Plate  1 x  3 with  2 Studs Offset",
+      "file": "34103.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "35480",
+      "name": "Plate  1 x  2 with Round Ends and 2 Open Studs",
+      "file": "35480.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 31,
+        "triangles": 8,
+        "quads": 8,
+        "lines": 2,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 31,
+      "malformed": []
+    },
+    {
+      "id": "3665a",
+      "name": "Slope Brick 45  2 x  1 Inverted without Inner Stopper Ring",
+      "file": "3665a.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "3794a",
+      "name": "Plate  1 x  2 without Groove with 1 Centre Stud",
+      "file": "3794a.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 4,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 3,
+      "malformed": []
+    },
+    {
+      "id": "48183",
+      "name": "Wing  3 x  4 with  1 x  2 Cutout with Stud Notches",
+      "file": "48183.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 21,
+        "triangles": 4,
+        "quads": 68,
+        "lines": 109,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 20,
+      "malformed": []
+    },
+    {
+      "id": "48336",
+      "name": "Plate  1 x  2 with Handle Type 2",
+      "file": "48336.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 8,
+        "triangles": 4,
+        "quads": 5,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 7,
+      "malformed": []
+    },
+    {
+      "id": "49668",
+      "name": "Plate  1 x  1 with Tooth In-line",
+      "file": "49668.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 5,
+        "triangles": 12,
+        "quads": 3,
+        "lines": 12,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 4,
+      "malformed": []
+    },
+    {
+      "id": "5404",
+      "name": "Slope Brick 18  2 x  1 x  0.667",
+      "file": "5404.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 2,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "6806",
+      "name": "Arch  2 x  6 x  0.833 Inverted",
+      "file": "6806.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 14,
+        "triangles": 14,
+        "quads": 17,
+        "lines": 22,
+        "optionalLines": 7
+      },
+      "rotatedSubparts": 14,
+      "malformed": []
+    },
+    {
+      "id": "77844",
+      "name": "Plate  3 x  3 Corner",
+      "file": "77844.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 11,
+        "triangles": 1,
+        "quads": 11,
+        "lines": 2,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 9,
+      "malformed": []
+    },
+    {
+      "id": "1748",
+      "name": "Tile  1 x  2 Half Round",
+      "file": "1748.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "20482",
+      "name": "Tile  1 x  1 Round with Pin and Pin Hole",
+      "file": "20482.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 11,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 11,
+      "malformed": []
+    },
+    {
+      "id": "30925",
+      "name": "Plate  1 x  2 with Spoiler  1 x  4",
+      "file": "30925.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 20,
+        "triangles": 16,
+        "quads": 14,
+        "lines": 11,
+        "optionalLines": 4
+      },
+      "rotatedSubparts": 20,
+      "malformed": []
+    },
+    {
+      "id": "32064c",
+      "name": "Technic Brick  1 x  2 with Axlehole with Open Sides and Bottom Stud",
+      "file": "32064c.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 20,
+        "triangles": 0,
+        "quads": 28,
+        "lines": 38,
+        "optionalLines": 4
+      },
+      "rotatedSubparts": 18,
+      "malformed": []
+    },
+    {
+      "id": "3386",
+      "name": "Plate  1 x  1 x  0.667 Half Round with Open Side Stud",
+      "file": "3386.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 16,
+        "triangles": 0,
+        "quads": 13,
+        "lines": 2,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 16,
+      "malformed": []
+    },
+    {
+      "id": "36840",
+      "name": "Bracket  1 x  1 -  1 x  1 Up",
+      "file": "36840.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 17,
+        "triangles": 0,
+        "quads": 10,
+        "lines": 1,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 17,
+      "malformed": []
+    },
+    {
+      "id": "36841",
+      "name": "Bracket  1 x  1 -  1 x  1 Down",
+      "file": "36841.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 14,
+        "triangles": 0,
+        "quads": 11,
+        "lines": 4,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 14,
+      "malformed": []
+    },
+    {
+      "id": "44861",
+      "name": "Plate  1 x  2 with Single Clip on Top (Thick C-Clip)",
+      "file": "44861.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 9,
+        "triangles": 0,
+        "quads": 12,
+        "lines": 4,
+        "optionalLines": 4
+      },
+      "rotatedSubparts": 8,
+      "malformed": []
+    },
+    {
+      "id": "47457",
+      "name": "Slope Brick Curved  2 x  2 x   2/3 Triple with Two Top Studs",
+      "file": "47457.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 43,
+        "triangles": 40,
+        "quads": 44,
+        "lines": 58,
+        "optionalLines": 40
+      },
+      "rotatedSubparts": 41,
+      "malformed": []
+    },
+    {
+      "id": "5520",
+      "name": "Tile  2 x  2 with Rounded End",
+      "file": "5520.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "65509",
+      "name": "Plate  2 x  4 with Groove with  2 Studs",
+      "file": "65509.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 3,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "6801",
+      "name": "Slope Brick Curved  6 x  1 x  1",
+      "file": "6801.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "6813",
+      "name": "Suspension with Fender and Axlehole",
+      "file": "6813.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 27,
+        "triangles": 6,
+        "quads": 12,
+        "lines": 4,
+        "optionalLines": 6
+      },
+      "rotatedSubparts": 25,
+      "malformed": []
+    },
+    {
+      "id": "79389",
+      "name": "Bracket  1 x  1 -  2 x  1 Down",
+      "file": "79389.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 14,
+        "triangles": 0,
+        "quads": 11,
+        "lines": 4,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 13,
+      "malformed": []
+    },
+    {
+      "id": "85984",
+      "name": "Slope Brick 31  1 x  2 x  0.667",
+      "file": "85984.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 2,
+        "quads": 2,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "86996",
+      "name": "Plate  1 x  1 x  0.667",
+      "file": "86996.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 8,
+        "triangles": 0,
+        "quads": 12,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 7,
+      "malformed": []
+    },
+    {
+      "id": "87079",
+      "name": "Tile  2 x  4",
+      "file": "87079.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "92593",
+      "name": "Plate  1 x  4 with Two Studs",
+      "file": "92593.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 7,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 5,
+      "malformed": []
+    },
+    {
+      "id": "99780",
+      "name": "Bracket  1 x  2 -  1 x  2 Up",
+      "file": "99780.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 19,
+        "triangles": 2,
+        "quads": 10,
+        "lines": 3,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 19,
+      "malformed": []
+    },
+    {
+      "id": "1745",
+      "name": "Plate  1 x  2 Half Round with 1 Centre Stud",
+      "file": "1745.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 3,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 2,
+      "malformed": []
+    },
+    {
+      "id": "24299",
+      "name": "Wing  2 x  2 Left",
+      "file": "24299.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 1,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "24307",
+      "name": "Wing  2 x  2 Right",
+      "file": "24307.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 1,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 2,
+      "malformed": []
+    },
+    {
+      "id": "43722a",
+      "name": "Wing  2 x  3 Right without Chamfer",
+      "file": "43722a.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "43723b",
+      "name": "Wing  2 x  3 Left with Chamfer",
+      "file": "43723b.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 1,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 2,
+      "malformed": []
+    },
+    {
+      "id": "85943",
+      "name": "Technic Brick  1 x  2 with Two Liftarms",
+      "file": "85943.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 39,
+        "triangles": 13,
+        "quads": 38,
+        "lines": 31,
+        "optionalLines": 4
+      },
+      "rotatedSubparts": 39,
+      "malformed": []
+    },
+    {
+      "id": "15462",
+      "name": "Technic Axle  5 with Stop",
+      "file": "15462.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 6,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 6,
+      "malformed": []
+    },
+    {
+      "id": "32123a",
+      "name": "Technic Bush  1/2 Smooth with Axle Hole Reduced",
+      "file": "32123a.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 13,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 13,
+      "malformed": []
+    },
+    {
+      "id": "32123b",
+      "name": "Technic Bush 1/2 Smooth with Axle Hole Semi-Reduced",
+      "file": "32123b.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 17,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 17,
+      "malformed": []
+    },
+    {
+      "id": "2445",
+      "name": "Plate  2 x 12",
+      "file": "2445.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 37,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 13,
+      "malformed": []
+    },
+    {
+      "id": "10247",
+      "name": "Plate  2 x  2 with Hole and Complete Underside Rib",
+      "file": "10247.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 16,
+        "triangles": 6,
+        "quads": 20,
+        "lines": 8,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 15,
+      "malformed": []
+    },
+    {
+      "id": "30157a",
+      "name": "Plate  2 x  4 with Rounded Pins",
+      "file": "30157a.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 3,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "41769a",
+      "name": "Wing  2 x  4 Right without Chamfer",
+      "file": "41769a.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 2,
+      "malformed": []
+    },
+    {
+      "id": "16091",
+      "name": "Car Steering Wheel 2L Reinforced",
+      "file": "16091.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 4,
+        "triangles": 6,
+        "quads": 0,
+        "lines": 24,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 3,
+      "malformed": []
+    },
+    {
+      "id": "2817",
+      "name": "Plate  2 x  2 with Holes",
+      "file": "2817.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 28,
+        "triangles": 0,
+        "quads": 31,
+        "lines": 16,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 27,
+      "malformed": []
+    },
+    {
+      "id": "30391",
+      "name": "Tyre 14/ 50 x 17",
+      "file": "30391.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 9,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 8,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 7,
+      "malformed": []
+    },
+    {
+      "id": "3062b",
+      "name": "Brick  1 x  1 Round with Hollow Stud",
+      "file": "3062b.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "32140",
+      "name": "Technic Beam  2 x  4 Liftarm Bent 90",
+      "file": "32140.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 37,
+        "triangles": 0,
+        "quads": 8,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 31,
+      "malformed": []
+    },
+    {
+      "id": "32530",
+      "name": "Technic Tile  1 x  2 with Two Holes",
+      "file": "32530.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 19,
+        "triangles": 4,
+        "quads": 15,
+        "lines": 2,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 19,
+      "malformed": []
+    },
+    {
+      "id": "4032a",
+      "name": "Plate  2 x  2 Round with Axlehole",
+      "file": "4032a.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 16,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 9,
+      "malformed": []
+    },
+    {
+      "id": "41747",
+      "name": "Wedge  2 x  6 Double Right",
+      "file": "41747.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 4,
+        "triangles": 4,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 4,
+      "malformed": []
+    },
+    {
+      "id": "41748",
+      "name": "Wedge  2 x  6 Double Left",
+      "file": "41748.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 4,
+        "triangles": 4,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 3,
+      "malformed": []
+    },
+    {
+      "id": "42610",
+      "name": "Wheel Rim  8 x 11.2 with Centre Groove",
+      "file": "42610.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 42,
+        "triangles": 0,
+        "quads": 24,
+        "lines": 80,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 42,
+      "malformed": []
+    },
+    {
+      "id": "4286",
+      "name": "Slope Brick 33  3 x  1",
+      "file": "4286.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 2,
+        "quads": 3,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "55981",
+      "name": "Wheel Rim 14 x 18 with Holes on Both Sides (Needs Work)",
+      "file": "55981.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 69,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 67,
+      "malformed": []
+    },
+    {
+      "id": "60478",
+      "name": "Plate  1 x  2 with Handle on End",
+      "file": "60478.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 8,
+        "triangles": 4,
+        "quads": 5,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 8,
+      "malformed": []
+    },
+    {
+      "id": "6091",
+      "name": "Brick  2 x  1 x  1.333 with Curved Top",
+      "file": "6091.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 14,
+        "triangles": 6,
+        "quads": 12,
+        "lines": 9,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 14,
+      "malformed": []
+    },
+    {
+      "id": "61678",
+      "name": "Slope Brick Curved  4 x  1",
+      "file": "61678.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "6187",
+      "name": "Bar  1 x  4 x  2",
+      "file": "6187.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 16,
+        "triangles": 0,
+        "quads": 4,
+        "lines": 2,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 16,
+      "malformed": []
+    },
+    {
+      "id": "63868",
+      "name": "Plate  1 x  2 with Clip Horizontal on End (Thick C-Clip)",
+      "file": "63868.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 7,
+        "triangles": 4,
+        "quads": 5,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 7,
+      "malformed": []
+    },
+    {
+      "id": "6558",
+      "name": "Technic Pin Long with Friction and Slot",
+      "file": "6558.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 3,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 3,
+      "malformed": []
+    },
+    {
+      "id": "78256",
+      "name": "Plate  1 x  2 with Clip Vertical on End",
+      "file": "78256.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 7,
+        "triangles": 4,
+        "quads": 5,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 7,
+      "malformed": []
+    },
+    {
+      "id": "6632",
+      "name": "Technic Beam  3 x  0.5 Liftarm",
+      "file": "6632.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 21,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 19,
+      "malformed": []
+    },
+    {
+      "id": "96910",
+      "name": "Tile  1 x  2 Chamfered with  2 Top Indentations",
+      "file": "96910.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 52,
+        "triangles": 16,
+        "quads": 25,
+        "lines": 4,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 52,
+      "malformed": []
+    },
+    {
+      "id": "79491",
+      "name": "Plate  2 x  2 with Corner Round",
+      "file": "79491.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 32,
+        "triangles": 5,
+        "quads": 13,
+        "lines": 4,
+        "optionalLines": 2
+      },
+      "rotatedSubparts": 32,
+      "malformed": []
+    },
+    {
+      "id": "35787",
+      "name": "Tile  2 x  2 Triangular",
+      "file": "35787.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 1,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "5091",
+      "name": "Tile  1 x  2 Cut Left 45 Degree",
+      "file": "5091.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 1,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "5092",
+      "name": "Tile  1 x  2 Cut Right 45 Degree",
+      "file": "5092.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 1,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "50950",
+      "name": "Slope Brick Curved  3 x  1",
+      "file": "50950.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "5414",
+      "name": "Slope Brick Curved  4 x  1 with Cutout Right",
+      "file": "5414.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 11,
+        "quads": 3,
+        "lines": 0,
+        "optionalLines": 7
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "5415",
+      "name": "Slope Brick Curved  4 x  1 with Cutout Left",
+      "file": "5415.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "66857",
+      "name": "Tile  2 x  4 with Rounded Ends",
+      "file": "66857.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 3,
+        "triangles": 0,
+        "quads": 1,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 2,
+      "malformed": []
+    },
+    {
+      "id": "6929",
+      "name": "Slope Brick Curved  4 x  2 with Cutout Right",
+      "file": "6929.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 1,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "6930",
+      "name": "Slope Brick Curved  4 x  2 with Cutout Left",
+      "file": "6930.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 3,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 0,
+      "malformed": []
+    },
+    {
+      "id": "93273",
+      "name": "Slope Brick Curved  4 x  1 Double",
+      "file": "93273.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 2,
+        "triangles": 0,
+        "quads": 0,
+        "lines": 0,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 1,
+      "malformed": []
+    },
+    {
+      "id": "23950",
+      "name": "Panel  1 x  3 x  1 with Rounded Corners",
+      "file": "23950.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 10,
+        "triangles": 4,
+        "quads": 11,
+        "lines": 9,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 10,
+      "malformed": []
+    },
+    {
+      "id": "30044",
+      "name": "Window  1 x  2 x  2.667 with Rounded Top",
+      "file": "30044.dat",
+      "status": "ok",
+      "counts": {
+        "subparts": 39,
+        "triangles": 0,
+        "quads": 29,
+        "lines": 12,
+        "optionalLines": 0
+      },
+      "rotatedSubparts": 38,
+      "malformed": []
+    }
+  ]
+}

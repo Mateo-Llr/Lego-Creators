@@ -51,6 +51,11 @@ function ui(){
   rotationToggle.checked=!!rot;
   colorPalette.refresh();
 }
+var gradePass=null;
+const DAYFX={envT:99,white:new THREE.Color(.92,.86,.74),dusk:new THREE.Color(1,.52,.26),moon:new THREE.Color(.50,.64,1),
+  skyDusk:new THREE.Color(1,.74,.72),skyNight:new THREE.Color(.20,.28,.56),ground:new THREE.Color(0x9bb26a),groundDusk:new THREE.Color(.62,.44,.34),
+  fillDusk:new THREE.Color(.70,.55,.95),fogWarm:new THREE.Color(0xFFB27F),fogNight:new THREE.Color(0x080D24).convertSRGBToLinear(),
+  a:new THREE.Vector3(),b:new THREE.Vector3(),c:new THREE.Vector3(),d:new THREE.Vector3(),e:new THREE.Vector3(),f:new THREE.Vector3()};
 function setupFX(){
   try{
     if(!(THREE.EffectComposer&&THREE.RenderPass&&THREE.SSAOPass&&THREE.ShaderPass&&THREE.UnrealBloomPass&&THREE.FXAAShader))return;
@@ -78,10 +83,16 @@ function setupFX(){
 
     // Étalonnage final : épaule douce sur le canal le plus fort (la teinte est conservée, contrairement à l'ACES par canal qui
     // désaturait), gamma, saturation, léger contraste en S, ombres froides / lumières chaudes, vignettage discret.
-    composer.addPass(new THREE.ShaderPass({uniforms:{tDiffuse:{value:null}},
+    gradePass=new THREE.ShaderPass({uniforms:{tDiffuse:{value:null},night:{value:0},warm:{value:0},glow:{value:0},aspect:{value:1},sunUV:{value:new THREE.Vector2(.5,.5)}},
       vertexShader:'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-      fragmentShader:`uniform sampler2D tDiffuse;varying vec2 vUv;
+      fragmentShader:`uniform sampler2D tDiffuse;uniform float night,warm,glow,aspect;uniform vec2 sunUV;varying vec2 vUv;
+float hh(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
 void main(){vec3 c=texture2D(tDiffuse,vUv).rgb*${LOOK.exposure.toFixed(3)};
+vec2 sd=(vUv-sunUV)*vec2(aspect,1.);float sr=length(sd);
+c+=vec3(1.,.70,.40)*(exp(-sr*sr*22.)*.20+exp(-sr*2.6)*.07)*glow;           // éblouissement chaud autour du soleil
+c*=mix(vec3(1.),vec3(1.06,.97,.87),warm);                                    // heure dorée : lumières plus chaudes
+float ln=dot(c,vec3(.2126,.7152,.0722));
+c=mix(c,vec3(ln)*vec3(.60,.80,1.28),night*.55);c*=1.+night*.5;               // nuit : teinte lunaire bleutée, un peu relevée
 float m=max(c.r,max(c.g,c.b));float k=${LOOK.knee.toFixed(3)};
 if(m>k){float t=k+(1.-k)*(1.-exp(-(m-k)/(1.-k)));c*=t/m;}
 c=pow(c,vec3(1./2.2));
@@ -89,11 +100,14 @@ float l=dot(c,vec3(.299,.587,.114));c=clamp(mix(vec3(l),c,${LOOK.saturation.toFi
 c+=(c*c*(3.-2.*c)-c)*${LOOK.contrast.toFixed(3)};
 l=dot(c,vec3(.299,.587,.114));float hi=smoothstep(.45,1.,l),lo=1.-smoothstep(0.,.45,l);
 c+=(vec3(.025,.012,-.012)*hi+vec3(-.02,-.004,.05)*lo)*${LOOK.split.toFixed(3)};
-vec2 q=vUv-.5;c*=1.-dot(q,q)*.14;gl_FragColor=vec4(clamp(c,0.,1.),1.);}`}));
+vec2 q=vUv-.5;c*=1.-dot(q,q)*.16;
+c+=(hh(gl_FragCoord.xy)-.5)/255.;                                            // tramage : plus de bandes dans les dégradés du ciel
+gl_FragColor=vec4(clamp(c,0.,1.),1.);}`});
+    composer.addPass(gradePass);
 
     // Bloom conservé avec ses réglages d'origine : il n'était pas nécessaire
     // de le supprimer pour corriger le décalage de la passe SSAO.
-    composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight),.12,.42,1.12));
+    composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(Math.ceil(innerWidth/2),Math.ceil(innerHeight/2)),.17,.55,.86));
     fxaa=new THREE.ShaderPass(THREE.FXAAShader);
     composer.addPass(fxaa);
   }catch(e){
@@ -183,41 +197,22 @@ if(window.BrickBuilder){
 }
 window.addEventListener('beforeunload',saveWorldNow);
 renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;   // ombres redessinées à la demande (1 image sur 2 si la machine peine)
-// Qualité adaptative par PALIERS (avant : ±0,05 de résolution toutes les 1,2 s, avec une réallocation de toutes les cibles
-// du post-traitement à chaque pas, et plancher à 1,0 : une machine faible ne pouvait pas descendre plus bas).
-// Le premier palier ne touche qu'aux ombres (3072 → 2048 : presque invisible) ; ensuite la résolution baisse, jusqu'à 0,7.
-// Après une baisse, la remontée est suspendue (10 s, puis 20, 40, 80 s si ça recommence) : plus d'oscillations.
-const PR_MAX=Math.min(devicePixelRatio,1.5);
-const QUALITY=(()=>{
-  const raw=[[PR_MAX,3072],[PR_MAX,2048],[Math.min(PR_MAX,1.25),2048],[Math.min(PR_MAX,1),2048],[Math.min(PR_MAX,.85),1536],[Math.min(PR_MAX,.7),1536]];
-  const out=[];raw.forEach(l=>{const p=out[out.length-1];if(!p||p[0]!==l[0]||p[1]!==l[1])out.push(l);});
-  return out;
-})();
-const PR_MIN=QUALITY[QUALITY.length-1][0];
-let prNow=renderer.getPixelRatio(),prT=0,prSum=0,prN=0,shN=0,frameN=0,qLevel=0,qHold=0,qBackoff=10;
-function setShadowSize(n){
-  const s=sun.shadow;if(s.mapSize.x===n)return;
-  s.mapSize.set(n,n);
-  s.normalBias=.03*3072/n;   // le biais suit la taille d'un texel : pas d'acné quand la carte est plus petite
-  if(s.map){s.map.dispose();s.map=null;}
-  if(s.mapPass){s.mapPass.dispose();s.mapPass=null;}
-  renderer.shadowMap.needsUpdate=true;
-}
-function adaptResolution(dt){   // paliers de qualité : descend sous ~30 i/s, remonte si > ~54 i/s
-  qHold=Math.max(0,qHold-dt);prSum+=dt;prN++;prT+=dt;if(prT<1.2)return;
-  const avg=prSum/prN;prT=prSum=prN=0;
-  if(ST.t<4)return;                                  // chargement initial (génération des chunks) : on ne juge pas
-  let next=qLevel;
-  if(avg>.033&&qLevel<QUALITY.length-1){next=qLevel+1;qHold=qBackoff;qBackoff=Math.min(80,qBackoff*2);}
-  else if(avg<.0185&&qLevel>0&&qHold<=0)next=qLevel-1;
-  if(next===qLevel)return;
-  qLevel=next;
-  const level=QUALITY[next];
-  if(Math.abs(level[0]-prNow)>.01){prNow=level[0];renderer.setPixelRatio(prNow);resize(true);}
-  setShadowSize(level[1]);
-}
+// Qualité FIXE (pas d'adaptatif qui floute l'écran)
+  const PR_MAX=Math.min(devicePixelRatio,1.2);
+  renderer.setPixelRatio(PR_MAX);
+  const SHADOW_SIZE=2048;
+  function setShadowSize(n){
+    const s=sun.shadow;if(s.mapSize.x===n)return;
+    s.mapSize.set(n,n);
+    s.normalBias=.03*1536/n;
+    if(s.map){s.map.dispose();s.map=null;}
+    if(s.mapPass){s.mapPass.dispose();s.mapPass=null;}
+    renderer.shadowMap.needsUpdate=true;
+  }
+  setShadowSize(SHADOW_SIZE);
+  let frameN=0,shN=0;
 
-// ---------- Mouvement : inertie, course, saut variable, animations procédurales ----------
+  // ---------- Mouvement : inertie, course, saut variable, animations procédurales ----------
 // Le monde n'est plus généré qu'avec de vraies pièces LDraw (world-parts.js) : on attend leur chargement avant la première génération.
 const partsReady=window.WorldParts?WorldParts.ready():Promise.reject(new Error('world-parts.js non chargé'));
 function startRandomWorld(){generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(60);}
@@ -322,7 +317,7 @@ let playerHitFlash=0,playerKnockX=0,playerKnockZ=0;
 window.applyPlayerHit=(x,z)=>{if(ST.dead||ST.invuln>0)return;playerHitFlash=.34;const dx=pl.x-x,dz=pl.z-z,len=Math.hypot(dx,dz)||1;playerKnockX=dx/len*7;playerKnockZ=dz/len*7;if(typeof window.setHearts==='function'&&typeof window.__localHearts==='number')window.setHearts(window.__localHearts-1);};
 function doAttack(){
   if(ST.dead||build||attackCooldown>0)return;
-  attackCooldown=.48;attackTime=.28;
+  attackCooldown=.28;attackTime=.28;
   // Animation de bras en arc, superposée à la marche pendant quelques images.
   const fx=fig.rotation.y,ax=pl.x+Math.sin(fx)*1.45,az=pl.z+Math.cos(fx)*1.45;
   let hit=false;
@@ -345,14 +340,51 @@ function newWorld(){
   orphanSpecs.length=0;
   if(window.VehicleSystem&&VehicleSystem.isDriving())VehicleSystem.exit();if(window.BrickBuilder)BrickBuilder.clear();generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(40);vel.x=vel.z=0;ST.camX=pl.x;ST.camY=pl.y+2.8+characterDimensions().offset;ST.camZ=pl.z;
 }
+// ---------- Caméra : bornes d'inclinaison et collision avec le décor ----------
+// CAM_PITCH_MIN < 0 : la caméra peut descendre sous la hauteur de la tête et regarder vers le haut.
+// cameraClearDistance() lance un rayon de la tête du personnage vers la position voulue de la caméra et renvoie la distance
+// libre : relief (colonnes de plaques) et briques (murs, arbres, toits) sont testés ; la caméra est ramenée juste devant l'obstacle.
+const CAM_PITCH_MIN=-.5,CAM_PITCH_MAX=1.4,CAM_MARGIN=.4,CAM_MIN_LEN=.5;
+function cameraClearDistance(ox,oy,oz,dx,dy,dz,maxLen){
+  let free=maxLen;
+  // relief : échantillonnage tous les 0,35 tenon le long du rayon
+  const step=.35;
+  for(let s=step;s<=maxLen;s+=step){
+    const x=ox+dx*s,y=oy+dy*s,z=oz+dz*s,L=cellL(Math.floor(x+HALF),Math.floor(z+HALF));
+    if(L>=1&&y<L*P+CAM_MARGIN*.7){free=Math.max(0,s-step);break;}
+  }
+  // briques : rayon contre les boîtes agrandies de la marge (la boîte qui contient déjà la tête est ignorée)
+  const ex=ox+dx*free,ez=oz+dz*free,m=CAM_MARGIN+.1;
+  const list=bricksNear(Math.min(ox,ex)-m-4,Math.min(oz,ez)-m-4,Math.max(ox,ex)+m+4,Math.max(oz,ez)+m+4);
+  for(let i=0;i<list.length;i++){
+    const b=list[i];if(b.moving)continue;
+    const hx=b.w/2,hz=b.d/2,y0=b.y,y1=b.y+b.h;
+    if(ox>b.x-hx&&ox<b.x+hx&&oy>y0&&oy<y1&&oz>b.z-hz&&oz<b.z+hz)continue;   // la tête est dans la pièce : on ne s'y bloque pas
+    let tmin=-Infinity,tmax=Infinity,miss=false;
+    const ax=[[ox,dx,b.x-hx-CAM_MARGIN,b.x+hx+CAM_MARGIN],[oy,dy,y0-CAM_MARGIN,y1+CAM_MARGIN],[oz,dz,b.z-hz-CAM_MARGIN,b.z+hz+CAM_MARGIN]];
+    for(let a=0;a<3;a++){
+      const o=ax[a][0],d=ax[a][1],lo=ax[a][2],hi=ax[a][3];
+      if(Math.abs(d)<1e-7){if(o<lo||o>hi){miss=true;break;}continue;}
+      let t1=(lo-o)/d,t2=(hi-o)/d;if(t1>t2){const t=t1;t1=t2;t2=t;}
+      if(t1>tmin)tmin=t1;if(t2<tmax)tmax=t2;
+      if(tmin>tmax){miss=true;break;}
+    }
+    if(miss||tmax<0)continue;
+    const hit=Math.max(0,tmin);
+    if(hit<free)free=hit;
+  }
+  return free;
+}
 let slow=0;const clock=new THREE.Clock();
 (function loop(){
   requestAnimationFrame(loop);const dt=Math.min(.05,clock.getDelta());
-  if(window.__worldLoading&&window.__loadPos){pl.x=__loadPos.x;pl.y=__loadPos.y;pl.z=__loadPos.z;pl.vy=0;vel.x=vel.z=0;}   // pièces posées pas encore reconstruites : on ne bouge ni ne tombeST.t+=dt;worldSaveClock+=dt;if(worldSaveClock>=2){worldSaveClock=0;saveWorldNow();}attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt);
+  if(window.__worldLoading&&window.__loadPos){pl.x=__loadPos.x;pl.y=__loadPos.y;pl.z=__loadPos.z;pl.vy=0;vel.x=vel.z=0;}
+ST.t+=dt;worldSaveClock+=dt;if(worldSaveClock>=2){worldSaveClock=0;saveWorldNow();}
+attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt);
   if(window.BrickBuilder&&typeof BrickBuilder.updatePhysics==='function')BrickBuilder.updatePhysics(dt);
   if(window.VehicleSystem)VehicleSystem.update(dt);
   if(k.a)yaw+=1.8*dt;if(k.e&&!(window.VehicleSystem&&VehicleSystem.isDriving()))yaw-=1.8*dt;
-  if(window.touchInput&&touchInput.look){yaw-=touchInput.lx*2.6*dt;pitch=Math.max(.05,Math.min(1.4,pitch+touchInput.ly*1.5*dt));}   // joystick droit : caméra
+  if(window.touchInput&&touchInput.look){yaw-=touchInput.lx*2.6*dt;pitch=Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,pitch+touchInput.ly*1.5*dt));}   // joystick droit : caméra
   let ix=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0), iz=(k.z||k.w||k.arrowup?1:0)-(k.s||k.arrowdown?1:0);
   if(window.VehicleSystem&&VehicleSystem.isDriving())ix=iz=0;
   const TI=window.touchInput,ta=!!(TI&&TI.active);if(ta){ix=TI.x;iz=TI.z;}if(window.VehicleSystem&&VehicleSystem.isDriving())ix=iz=0;   // joystick gauche : déplacement analogique
@@ -374,7 +406,7 @@ let slow=0;const clock=new THREE.Clock();
   if(!jd&&pl.vy>0&&!ST.cut){pl.vy*=.5;ST.cut=true;}
   if(ST.wasG&&pl.vy<=0&&g<pl.y&&pl.y-g<=STEP+.01)pl.y=g;                                          // descente de marche : on reste collé au sol
   pl.vy-=(pl.vy>0?26:40)*dt;pl.vy=Math.max(pl.vy,-34);pl.y+=pl.vy*dt;
-  const characterHeight=characterDimensions().height;
+   const _cd=characterDimensions();const characterHeight=_cd.height;
   if(pl.vy>0&&bricksNear(pl.x-R,pl.z-R,pl.x+R,pl.z+R).some(b=>pl.x+R>b.x-b.w/2&&pl.x-R<b.x+b.w/2&&pl.z+R>b.z-b.d/2&&pl.z-R<b.z+b.d/2&&b.y>=pl.y+characterHeight-.4&&b.y<pl.y+characterHeight-.1+pl.vy*dt))pl.vy=0;
   let hit=0;if(pl.y<=g){hit=-pl.vy;pl.y=g;pl.vy=0;}
   const onG=pl.y<=g+.02;
@@ -403,6 +435,7 @@ let slow=0;const clock=new THREE.Clock();
     upperBody.rotation.y=ST.twist;
     upperBody.rotation.x=ST.land*.28+Math.sin(ST.t*1.9)*.012*(1-Math.min(1,sf))+(run&&!air?.05:0)*Math.min(1,sf);
     upperBody.position.y=.25+Math.sin(ST.t*1.9)*.012*(1-Math.min(1,sf))-ST.land*.05;
+    {const wy=_cd.waist;if(typeof wy==='number'&&window.rotateAboutPivot)window.rotateAboutPivot(upperBody,new THREE.Vector3(0,upperBody.position.y,0),new THREE.Vector3(0,wy,0));}   // se penche / se tord depuis la taille
   }
   hipsU.uAL.value=legs[0].rotation.x*.62;hipsU.uAR.value=legs[1].rotation.x*.62;
   let dh=0;
@@ -414,7 +447,7 @@ let slow=0;const clock=new THREE.Clock();
   ST.sq+=(0-ST.sq)*lerpK(11,dt);ST.st+=(Math.max(-.07,Math.min(.09,pl.vy*.008))-ST.st)*lerpK(14,dt);
   const sc=ST.sq+ST.st+Math.sin(ST.t*2)*.006*(1-Math.min(1,sf));
   fig.scale.set(1-sc*.5,1+sc,1-sc*.5);
-  fig.position.set(pl.x,pl.y+characterDimensions().offset+ST.step+Math.abs(Math.sin(ST.phase))*.07*sf*(1-A),pl.z);
+  fig.position.set(pl.x,pl.y+_cd.offset+ST.step+Math.abs(Math.sin(ST.phase))*.07*sf*(1-A),pl.z);
   if(window.VehicleSystem&&VehicleSystem.isDriving())VehicleSystem.applyDriverPose();
   updateDeath(dt);
   if(!ST.dead){
@@ -432,15 +465,18 @@ let slow=0;const clock=new THREE.Clock();
     const a=Math.max(0,o.life/o.max);o.m.material.opacity=a;o.m.scale.setScalar(.6+a*.8);if(o.life<=0)o.m.visible=false;}});
   // ---- caméra souple : suivi amorti, anticipation, FOV dynamique, léger tremblement à l'atterrissage ----
   const lk=lerpK(9,dt);
-  ST.camX+=(pl.x+vel.x*.12-ST.camX)*lk;ST.camZ+=(pl.z+vel.z*.12-ST.camZ)*lk;ST.camY+=((pl.y+2.8+characterDimensions().offset)-ST.camY)*lerpK(air?4:9,dt);
-  const f=55+Math.min(1,hv/11)*7;ST.fov+=(f-ST.fov)*lerpK(4,dt);if(Math.abs(cam.fov-ST.fov)>.05){cam.fov=ST.fov;cam.updateProjectionMatrix();}
+  const lead=window.VehicleSystem&&VehicleSystem.cameraLead?VehicleSystem.cameraLead():null;   // en voiture : anticipation selon la vitesse
+  ST.camX+=(pl.x+(vel.x+(lead?lead.x:0))*.12-ST.camX)*lk;ST.camZ+=(pl.z+(vel.z+(lead?lead.z:0))*.12-ST.camZ)*lk;ST.camY+=((pl.y+2.8+_cd.offset)-ST.camY)*lerpK(air?4:9,dt);
+  const f=55+Math.min(1,hv/11)*7+(lead?lead.fov:0);ST.fov+=(f-ST.fov)*lerpK(4,dt);if(Math.abs(cam.fov-ST.fov)>.05){cam.fov=ST.fov;cam.updateProjectionMatrix();}
   ST.shake*=Math.exp(-9*dt);const sh=Math.sin(ST.t*70)*ST.shake;
   const tx=ST.camX,ty=ST.camY,tz=ST.camZ;
-  const orbitPos=new THREE.Vector3(
-    tx+Math.sin(yaw)*Math.cos(pitch)*dist,
-    ty+Math.sin(pitch)*dist+sh,
-    tz+Math.cos(yaw)*Math.cos(pitch)*dist
-  );
+  pitch=Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,pitch));   // bornes d'inclinaison (souris, tactile, manette)
+  const cdx=Math.sin(yaw)*Math.cos(pitch),cdy=Math.sin(pitch),cdz=Math.cos(yaw)*Math.cos(pitch);
+  // distance libre jusqu'au premier obstacle : la caméra se rapproche aussitôt, puis revient en douceur quand la voie est libre
+  const wantLen=Math.max(Math.min(dist,CAM_MIN_LEN),Math.min(dist,cameraClearDistance(tx,ty,tz,cdx,cdy,cdz,dist)));
+  if(ST.camLen===undefined||wantLen<ST.camLen)ST.camLen=wantLen;else ST.camLen+=(wantLen-ST.camLen)*lerpK(3,dt);
+  ST.camLen=Math.min(ST.camLen,dist);
+  const orbitPos=new THREE.Vector3(tx+cdx*ST.camLen,ty+cdy*ST.camLen+sh,tz+cdz*ST.camLen);
   // À courte distance, la caméra glisse naturellement vers les yeux du personnage.
   // Le zoom reste continu : en dézoomant, on retrouve exactement la caméra orbitale.
   const fpT=Math.max(0,Math.min(1,(2.35-dist)/1.45));
@@ -453,23 +489,59 @@ let slow=0;const clock=new THREE.Clock();
   cam.position.copy(orbitPos.lerp(firstPos,fp));
   const lookTarget=new THREE.Vector3(tx,ty,tz).lerp(firstTarget,fp);
   cam.lookAt(lookTarget);
-  // Cycle complet de 8 minutes : lumière chaude au lever/coucher, bleu nocturne.
-  const dayAngle=((ST.t+LOOK.dayStart)/480)*Math.PI*2-Math.PI/2,day=Math.max(0,Math.sin(dayAngle));
-  const daylight=.10+.90*Math.pow(day,.55),night=1-day;
-  sun.position.set(tx+Math.cos(dayAngle)*42,Math.max(-8,Math.sin(dayAngle)*48),tz+16);
-  sun.intensity=.12+(LOOK.sun-.12)*daylight;sun.color.setHSL(.105+night*.48,.26+night*.2, .80-night*.12);
-  hemi.intensity=.2+(LOOK.hemi-.1)*daylight;hemi.color.setHSL(.57,.34,.66+daylight*.12);
-  scene.fog.color.copy(lin(LOOK.fogDay)).multiplyScalar(daylight).add(new THREE.Color(.018,.025,.075).multiplyScalar(1-daylight));   // brume = couleur de l'horizon (LOOK.fogDay), bleu nuit la nuit
-  skyMat.uniforms.sun.value.set(Math.cos(dayAngle),Math.sin(dayAngle),.25).normalize();skyMat.uniforms.night.value=night;skyMesh.position.copy(cam.position);
+  // Cycle complet de 8 minutes : soleil blanc-chaud en journée, heure dorée (soleil orangé, brume rose),
+  // puis la lune prend le relais comme source d'ombres, ciel étoilé, reflets du plastique recalculés.
+  const dayAngle=((ST.t+LOOK.dayStart)/480)*Math.PI*2-Math.PI/2,sinA=Math.sin(dayAngle),cosA=Math.cos(dayAngle);
+  const ss=(e0,e1,x)=>{const t=Math.max(0,Math.min(1,(x-e0)/(e1-e0)));return t*t*(3-2*t);};
+  const day=Math.max(0,sinA),daylight=.10+.90*Math.pow(day,.55);
+  const nightK=1-ss(-.18,.12,sinA);                      // vraie obscurité (0 = jour, 1 = nuit profonde)
+  const warm=Math.exp(-Math.pow((sinA-.05)/.2,2));       // intensité de l'heure dorée
+  let lx,ly,lz;
+  if(sinA>.02){                                          // soleil
+    const f=Math.pow(ss(.02,.28,sinA),.7);
+    lx=cosA*42;ly=Math.max(7,sinA*48);lz=16;
+    sun.intensity=LOOK.sun*f;
+    sun.color.copy(DAYFX.dusk).lerp(DAYFX.white,Math.pow(ss(.02,.5,sinA),.55));
+  }else{                                                 // lune : lumière froide et douce, ombres longues
+    lx=-cosA*42;ly=Math.max(12,-sinA*48);lz=16;
+    sun.intensity=.30*ss(.02,-.14,sinA);sun.color.copy(DAYFX.moon);
+  }
+  // Ombres calées sur la grille de texels de la carte d'ombres : plus de scintillement quand le joueur avance.
+  const texel=56/sun.shadow.mapSize.x,Lv=DAYFX.a.set(lx,ly,lz).normalize();
+  const rg=DAYFX.b.set(0,1,0).cross(Lv).normalize(),upv=DAYFX.c.crossVectors(Lv,rg);
+  const pa=tx*rg.x+tz*rg.z,pb=tx*upv.x+tz*upv.z;
+  const ka=Math.round(pa/texel)*texel-pa,kb=Math.round(pb/texel)*texel-pb;
+  const snx=tx+rg.x*ka+upv.x*kb,snz=tz+rg.z*ka+upv.z*kb,sny=rg.y*ka+upv.y*kb;
+  sun.target.position.set(snx,sny,snz);sun.position.set(snx+lx,sny+ly,snz+lz);
+  hemi.intensity=.2+(LOOK.hemi-.1)*daylight;
+  hemi.color.setHSL(.57,.34,.66+daylight*.12).lerp(DAYFX.skyDusk,warm*.45).lerp(DAYFX.skyNight,nightK*.8);
+  hemi.groundColor.copy(DAYFX.ground).lerp(DAYFX.groundDusk,warm*.4).multiplyScalar(1-nightK*.6);
+  fill.intensity=LOOK.fill*(1-nightK*.55);fill.color.set(0x9cc8ff).lerp(DAYFX.fillDusk,warm*.6);
+  // brume = couleur de l'horizon du ciel (chaude à l'heure dorée, bleu nuit la nuit) : aucune cassure à l'horizon
+  scene.fog.color.set(LOOK.fogDay).lerp(DAYFX.fogWarm,warm*.5).convertSRGBToLinear().lerp(DAYFX.fogNight,nightK*.94);
+  skyMat.uniforms.sun.value.set(cosA,sinA,.25).normalize();skyMat.uniforms.night.value=nightK;skyMat.uniforms.warm.value=warm;skyMesh.position.copy(cam.position);
   skyMat.uniforms.time.value=ST.t;   // dérive des nuages procéduraux (shader du ciel)
-  sun.target.position.set(tx,0,tz);
+  if(gradePass){                     // éblouissement du soleil, heure dorée et nuit dans l'étalonnage final
+    const u=gradePass.uniforms;cam.updateMatrixWorld();
+    DAYFX.d.set(cosA,sinA,.25).normalize();cam.getWorldDirection(DAYFX.e);
+    const facing=DAYFX.e.dot(DAYFX.d);
+    DAYFX.f.copy(cam.position).addScaledVector(DAYFX.d,400).project(cam);
+    u.sunUV.value.set(DAYFX.f.x*.5+.5,DAYFX.f.y*.5+.5);
+    u.glow.value=facing>0?Math.pow(facing,3)*ss(-.04,.16,sinA)*(1-nightK):0;
+    u.night.value=nightK;u.warm.value=warm;u.aspect.value=innerWidth/innerHeight;
+  }
+  if(envBox){                        // reflets du plastique : la boîte à lumière suit le soleil, la carte est recalculée toutes les ~3,5 s
+    envBox.position.set(cosA*62,Math.max(sinA,.2)*62,20);envBox.lookAt(0,0,0);
+    envBox.material.color.copy(sun.color).multiplyScalar(sinA>.02?2.4*Math.pow(ss(.02,.28,sinA),.7):0);
+    if((DAYFX.envT+=dt)>3.5){DAYFX.envT=0;refreshEnvironment();}
+  }
+
   syncWaterChunks();syncExtensionChunks();
   processChunkQueue(dt>.040?1.5:(chunkQueue.length+waterQueue.length>180?7:chunkQueue.length+waterQueue.length>60?5:3.5));   // budget adaptatif : priorité à la construction du monde sans bloquer les images
   updateGhost();
   moneyUpdate(dt);
   if(window.NPCs&&!window.__worldLoading)NPCs.update(dt);   // PNJ qui se promènent (npc.js)
   frameN++;if((frameN&3)===0)updateStudVisibility();
-  adaptResolution(dt);
   if(++shN>=(dt>.040?3:dt>.022?2:1)){shN=0;renderer.shadowMap.needsUpdate=true;}
   if(composer&&useFX){
     try{composer.render(dt);}catch(e){composer=null;ui();renderer.render(scene,cam);}

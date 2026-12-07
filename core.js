@@ -15,14 +15,14 @@ const lin=h=>new THREE.Color(h).convertSRGBToLinear();
 // fogNear / fogFar : brume atmosphérique bleutée (plus elle commence près, plus le lointain paraît profond).
 const LOOK={sun:.94,hemi:.48,fill:.24,exposure:1.035,knee:.84,saturation:1.065,contrast:.16,split:.48,
   clearcoat:.24,clearcoatRoughness:.24,envMap:.30,
-  fogNear:170,fogFar:720,
+  fogNear:140,fogFar:540,
   skyHorizon:0xA8D9FF,skyZenith:0x1F70F2,fogDay:0xAEDDFF,
   cloudCover:.52,cloudSpeed:1,          // nuages procéduraux (ciel) : couverture (0,45 = très nuageux · 0,52 = cumulus épars · 0,62 = quelques nuages), vitesse de dérive
   dayStart:215};        // la partie démarre à ce temps (s) du cycle de 480 s : 0 = minuit, 120 = aube, 240 = midi (soleil au zénith), 360 = crépuscule
 const R=.45, STEP=.45, BASE=P, HALF=48;
 
-const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance',stencil:false});   // GPU dédié si disponible ; le stencil n'est jamais utilisé
-renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+const renderer=new THREE.WebGLRenderer({antialias:false,powerPreference:'high-performance',stencil:false});   // GPU dédié si disponible ; le stencil n'est jamais utilisé
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.2));
 renderer.shadowMap.enabled=true; renderer.outputEncoding=THREE.sRGBEncoding;
 document.body.appendChild(renderer.domElement);
 renderer.shadowMap.type=THREE.PCFSoftShadowMap;
@@ -36,20 +36,21 @@ if(FREEZE_MATRICES){
   const sceneAdd=scene.add;
   scene.add=function(){sceneAdd.apply(this,arguments);for(let i=0;i<arguments.length;i++){const o=arguments[i];if(o&&o.isObject3D)o.matrixWorldNeedsUpdate=true;}return this;};   // tout objet ajouté est calculé au moins une fois
 }
-const cam=new THREE.PerspectiveCamera(55,1,.05,1400);
+const cam=new THREE.PerspectiveCamera(55,1,.05,700);
 // Ciel type LEGO Worlds : zénith bleu franc, horizon clair qui rejoint la brume, disque de soleil net + halo chaud.
 // Les couleurs viennent de LOOK (skyHorizon / skyZenith) ; la brume du terrain lointain (fogDay) doit rester proche de l'horizon.
 const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:false,
   uniforms:{sun:{value:new THREE.Vector3(24,38,16).normalize()},night:{value:0},time:{value:0},
     horizon:{value:new THREE.Color(LOOK.skyHorizon)},zenith:{value:new THREE.Color(LOOK.skyZenith)},
-    cover:{value:LOOK.cloudCover},windSpeed:{value:LOOK.cloudSpeed}},
+    cover:{value:LOOK.cloudCover},windSpeed:{value:LOOK.cloudSpeed},warm:{value:0}},
   vertexShader:'varying vec3 v;void main(){v=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-  fragmentShader:`varying vec3 v;uniform vec3 sun,horizon,zenith;uniform float night,time,cover,windSpeed;
+  fragmentShader:`varying vec3 v;uniform vec3 sun,horizon,zenith;uniform float night,time,cover,windSpeed,warm;
 // ---- bruit de valeur + mouvement brownien fractal (fbm) : aucune texture, aucun modèle 3D ----
 float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
 float vnoise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
   return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);}
 const mat2 ROT=mat2(1.6,1.2,-1.2,1.6);                       // rotation + facteur 2 entre octaves : pas d'alignement sur les axes
+float h3(vec3 p){p=fract(p*.1031);p+=dot(p,p.yzx+33.33);return fract((p.x+p.y)*p.z);}   // hachage 3D (étoiles)
 float fbm4(vec2 p){float a=.5,s=0.;for(int i=0;i<4;i++){s+=a*vnoise(p);p=ROT*p;a*=.5;}return s/.9375;}
 float fbm3(vec2 p){float a=.5,s=0.;for(int i=0;i<3;i++){s+=a*vnoise(p);p=ROT*p;a*=.5;}return s/.875;}
 // Densité du nuage au point p du plan : grandes masses + détail déformé par ces masses (bords effilochés, tourbillonnants).
@@ -62,8 +63,14 @@ float dens(vec2 p,float t,bool fine){
 void main(){
   float h=clamp(v.y,0.,1.);
   vec3 c=mix(horizon,zenith,pow(h,.45));c=mix(c,horizon*1.04,(1.-smoothstep(0.,.16,h))*.6);   // dégradé + bande claire d'horizon (fond avec la brume)
+  // heure dorée : bande chaude côté soleil, voile rosé du côté opposé, zénith plus profond
+  vec3 sh=normalize(vec3(sun.x,0.,sun.z)+vec3(1e-4,0.,0.)),vh=normalize(vec3(v.x,0.,v.z)+vec3(1e-4,0.,0.));
+  float az=max(dot(vh,sh),0.),band=1.-smoothstep(0.,.55,h);
+  c=mix(c,vec3(1.,.56,.32),warm*band*(.16+.74*pow(az,3.)));
+  c=mix(c,vec3(.93,.60,.74),warm*band*.14*(1.-az));
+  c*=1.-warm*.14*smoothstep(.25,1.,h);
   float d=max(dot(v,sun),0.);
-  vec3 glow=vec3(1.,.82,.52)*(pow(d,1400.)*2.4+pow(d,70.)*.32+pow(d,7.)*.10);                   // disque, halo, lueur chaude
+  vec3 glow=vec3(1.,.82,.52)*(pow(d,1400.)*2.4+pow(d,70.)*(.32+warm*.5)+pow(d,24.)*warm*.30+pow(d,7.)*(.10+warm*.30));                   // disque, halo, lueur chaude
   float cloudA=0.;vec3 cloudC=vec3(1.);
   if(v.y>.015){                                                  // sous l'horizon : le terrain recouvre, aucun calcul
     vec2 p=v.xz/(v.y+.16)*2.2;                                   // projection sur un plan de nuages : perspective et horizon naturels
@@ -87,22 +94,43 @@ void main(){
   c+=glow*(1.-cloudA*.9);                                        // les nuages voilent le soleil
   c=mix(c,cloudC,cloudA);
   c=mix(c,vec3(.03,.05,.14),night*.94);
+  if(night>.04&&v.y>0.){                                          // nuit : étoiles scintillantes, lune et son halo
+    vec3 g=v*135.,cell=floor(g);
+    float r=h3(cell),dist=length(g-(cell+.2+.6*vec3(h3(cell+13.1),h3(cell+27.7),h3(cell+41.3))));
+    float tw=.72+.28*sin(time*2.3+r*80.);
+    float star=step(.991,r)*smoothstep(.32,0.,dist)*tw*(.45+.55*h3(cell+7.7));
+    float dm=dot(v,-sun);
+    float moon=smoothstep(.99925,.99955,dm),halo=pow(max(dm,0.),220.)*.38+pow(max(dm,0.),16.)*.07;
+    vec3 sky2=vec3(.88,.93,1.)*star*1.3+vec3(.95,.96,1.)*moon*1.7+vec3(.5,.62,1.)*halo;
+    c+=sky2*night*smoothstep(.01,.22,v.y)*(1.-cloudA*.92);
+  }
   gl_FragColor=vec4(pow(c,vec3(2.2)),1.);
   #include <encodings_fragment>
 }`});
 const skyMesh=new THREE.Mesh(new THREE.SphereGeometry(300,32,16),skyMat);skyMesh.frustumCulled=false;skyMesh.renderOrder=-1000;   // dessiné en premier : ne masque jamais le terrain lointain
 scene.add(skyMesh);
-try{ // reflets doux du ciel sur le plastique
-  const pm=new THREE.PMREMGenerator(renderer),es=new THREE.Scene();es.add(new THREE.Mesh(new THREE.SphereGeometry(100,32,16),skyMat));
-  const sb=new THREE.Mesh(new THREE.PlaneGeometry(70,34),new THREE.MeshBasicMaterial({color:new THREE.Color(2.2,2,1.8),side:THREE.DoubleSide}));
-  sb.position.set(32,62,20);sb.lookAt(0,0,0);es.add(sb);                 // boîte à lumière : reflets nets sur le plastique
+// Reflets du ciel sur le plastique : la carte d'environnement est REGÉNÉRÉE régulièrement par app.js
+// (refreshEnvironment) pour suivre le soleil, l'heure dorée et la nuit ; avant, elle restait figée sur le midi.
+let envPM=null,envScene=null,envBox=null,envRT=null;
+try{
+  envPM=new THREE.PMREMGenerator(renderer);envScene=new THREE.Scene();
+  envScene.add(new THREE.Mesh(new THREE.SphereGeometry(100,32,16),skyMat));
+  envBox=new THREE.Mesh(new THREE.PlaneGeometry(70,34),new THREE.MeshBasicMaterial({color:new THREE.Color(2.2,2,1.8),side:THREE.DoubleSide}));
+  envBox.position.set(32,62,20);envBox.lookAt(0,0,0);envScene.add(envBox);          // boîte à lumière : reflets nets sur le plastique
   const gd=new THREE.Mesh(new THREE.CircleGeometry(300,24),new THREE.MeshBasicMaterial({color:G.groundBounce}));
-  gd.rotation.x=-Math.PI/2;gd.position.y=-25;es.add(gd);                 // rebond vert de l'herbe
-  scene.environment=pm.fromScene(es,.02).texture;
-}catch(e){}
+  gd.rotation.x=-Math.PI/2;gd.position.y=-25;envScene.add(gd);                       // rebond vert de l'herbe
+  refreshEnvironment();
+}catch(e){console.warn('[Rendu] environnement indisponible :',e);}
+function refreshEnvironment(){
+  if(!envPM)return;
+  try{
+    const rt=envPM.fromScene(envScene,.02),old=envRT;
+    envRT=rt;scene.environment=rt.texture;if(old)old.dispose();
+  }catch(e){}
+}
 const hemi=new THREE.HemisphereLight(0xcfe6ff,0x9bb26a,LOOK.hemi+.1);scene.add(hemi);
 const sun=new THREE.DirectionalLight(0xffeccc,LOOK.sun); sun.position.set(24,38,16); sun.castShadow=true;
-sun.shadow.mapSize.set(3072,3072); sun.shadow.bias=-.00025; sun.shadow.normalBias=.025; sun.shadow.radius=4;
+sun.shadow.mapSize.set(1536,1536); sun.shadow.bias=-.00025; sun.shadow.normalBias=.025; sun.shadow.radius=4;
 Object.assign(sun.shadow.camera,{left:-28,right:28,top:28,bottom:-28,near:1,far:120});
 scene.add(sun,sun.target);
 const fill=new THREE.DirectionalLight(0x9cc8ff,LOOK.fill);fill.position.set(-20,14,-18);scene.add(fill); // lumière de contre-jour froide
@@ -130,12 +158,15 @@ function brickGeo(w,d,h){   // géométrie LDraw de la pièce w×d×h, ou null s
   return null;
 }
 const liteMats={};
-function brickMesh(w,d,h,color,ghost,lite){
-  const g=new THREE.Group(),geo=brickGeo(w,d,h);
+function liteMat(color){return liteMats[color]||(liteMats[color]=Object.assign(new THREE.MeshStandardMaterial({color:lin(color),roughness:.48,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));}
+const richChunkMats={};
+function richChunkMat(color){return richChunkMats[color]||(richChunkMats[color]=Object.assign(new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.43,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));}
+const ZERO_M=new THREE.Matrix4().makeScale(0,0,0);
+function brickMesh(w,d,h,color,ghost,lite,tile=false){
+  const g=new THREE.Group(),geo=tile?(geoCache['TILE:'+w+'x'+d]||brickGeo(w,d,h)):brickGeo(w,d,h);
   if(!geo)return g;   // pièce LDraw absente : groupe vide (la collision reste valable)
   if(lite){   // décor du monde : matériau partagé, plus léger
-    const m=liteMats[color]||(liteMats[color]=Object.assign(new THREE.MeshStandardMaterial({color:lin(color),roughness:.48,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));
-    const b=new THREE.Mesh(geo,m);b.castShadow=b.receiveShadow=true;b.matrixAutoUpdate=false;g.add(b);
+    const b=new THREE.Mesh(geo,liteMat(color));b.castShadow=b.receiveShadow=true;b.matrixAutoUpdate=false;g.add(b);
     return g;
   }
   const m=new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.43,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap,transparent:!!ghost,opacity:ghost?.55:1});
@@ -163,13 +194,36 @@ function bricksNear(x0,z0,x1,z1){   // pièces dont une cellule touche le rectan
   }
   return out;
 }
+// Regroupe les pièces en attente d'un chunk en InstancedMesh (une géométrie + un matériau = un draw call).
+function flushChunkBatches(chunk){
+  const pend=chunk.pending;if(!pend||!pend.length)return;chunk.pending=[];
+  const groups=new Map(),m=new THREE.Matrix4();
+  for(const p of pend){if(p.dead)continue;const key=p.geo.uuid+'|'+p.mat.uuid;let g=groups.get(key);if(!g)groups.set(key,g={geo:p.geo,mat:p.mat,items:[]});g.items.push(p);}
+  groups.forEach(g=>{
+    const inst=new THREE.InstancedMesh(g.geo,g.mat,g.items.length);inst.matrixAutoUpdate=false;
+    g.items.forEach((p,i)=>{m.makeTranslation(p.x,p.y,p.z);inst.setMatrixAt(i,m);p.inst=inst;p.index=i;});
+    inst.instanceMatrix.needsUpdate=true;inst.castShadow=chunk.tier<=1;inst.receiveShadow=chunk.tier<=2;
+    if(inst.computeBoundingSphere)inst.computeBoundingSphere();else inst.frustumCulled=false;   // l'ancienne version ne sait pas borner les instances
+    scene.add(inst);chunk.batches.push(inst);
+  });
+}
+
 const placedBricks=new Map();let placedVersion=0;   // placedVersion : incrémenté à chaque pose / retrait (évite des scans inutiles côté réseau)
 let activeChunkBuild=null,liteBricks=false;
 function chunkKeyForWorld(x,z){return Math.floor((x+HALF)/CHUNK_SIZE)+','+Math.floor((z+HALF)/CHUNK_SIZE);}
-function addBrick(w,d,h,cx,y,cz,color,persisted=null){
-  const g=brickMesh(w,d,h,color,false,liteBricks||!!activeChunkBuild); g.position.set(cx,y,cz); scene.add(g);
-  if(FREEZE_MATRICES){g.updateMatrix();g.children.forEach(c=>{c.updateMatrix();c.matrixAutoUpdate=false;});g.updateMatrixWorld(true);g.matrixAutoUpdate=false;}   // brique statique
-  const b={g,x:cx,y,z:cz,w,d,h,color,persisted}; g.userData.brick=b; b.idx=bricks.push(b)-1; gridAdd(b);
+function addBrick(w,d,h,cx,y,cz,color,persisted=null,tile=false,skipGrid=false){
+  // Décor d'un chunk (arbres, cactus, rochers, maisons) : AUCUN mesh par brique. La pièce est mise en attente et flushChunkBatches()
+  // les regroupe en quelques InstancedMesh (avant : un objet + un draw call par brique, des centaines par chunk dans les déserts / forêts).
+  let g,pend=null;
+  if(activeChunkBuild&&!persisted&&activeChunkBuild.pending){
+    g=new THREE.Group();g.position.set(cx,y,cz);g.matrixAutoUpdate=false;g.updateMatrix();   // groupe vide, hors scène (collisions et suppression inchangées)
+    const geo=tile?(geoCache['TILE:'+w+'x'+d]||brickGeo(w,d,h)):brickGeo(w,d,h);
+    if(geo){const mat=activeChunkBuild.richCity?richChunkMat(color):liteMat(color);pend={geo,mat,x:cx,y,z:cz,dead:false,inst:null,index:0};activeChunkBuild.pending.push(pend);}
+  }else{
+    g=brickMesh(w,d,h,color,false,liteBricks||!!activeChunkBuild,tile); g.position.set(cx,y,cz); scene.add(g);
+    if(FREEZE_MATRICES){g.updateMatrix();g.children.forEach(c=>{c.updateMatrix();c.matrixAutoUpdate=false;});g.updateMatrixWorld(true);g.matrixAutoUpdate=false;}   // brique statique
+  }
+  const b={g,x:cx,y,z:cz,w,d,h,color,persisted,noGrid:skipGrid,pend}; g.userData.brick=b; b.idx=bricks.push(b)-1; if(!skipGrid)gridAdd(b);
   if(activeChunkBuild){b.chunkOwner=activeChunkBuild;activeChunkBuild.bricks.push(b);}
   if(persisted)persisted.object=b;
   return b;
@@ -177,18 +231,16 @@ function addBrick(w,d,h,cx,y,cz,color,persisted=null){
 // ================= Monde procédural (graine aléatoire à chaque partie, touche N = nouveau monde) =================
 const GN=HALF*2,Lv=new Int8Array(GN*GN),Ty=new Uint8Array(GN*GN),occ=new Uint8Array(GN*GN);
 let seed=0,rs=0;
-// Streaming : 6 niveaux de détail concentriques (distances en chunks, mesurées depuis la position réelle du joueur)
-const CHUNK_SIZE=32,CS=CHUNK_SIZE,RENDER_RADIUS=22,LOD_HYST=.45;
-// 6 niveaux : une large zone en vraies colonnes LEGO, puis des maillages de plus en plus légers.
-// Tous les chunks (zone de départ comprise) suivent ces niveaux, centrés sur le joueur : plus rien n'est détaillé de loin.
-// Les niveaux lointains utilisent au maximum une grille 2×2 par chunk (step 32) :
-// le coût géométrique reste presque constant même quand l'horizon s'agrandit.
+// Streaming : 6 niveaux de détail concentriques, tous composés de pièces LDraw (distances en chunks).
+const CHUNK_SIZE=32,CS=CHUNK_SIZE,RENDER_RADIUS=18,LOD_HYST=.6;
+// Les niveaux lointains conservent les pièces LDraw, mais échantillonnent le relief plus grossièrement.
+// Les géométries LDraw transformées sont fusionnées en un seul mesh statique par chunk distant.
 const LOD_TIERS=[
-  {name:'detail',max:2.25,step:1},
-  {name:'mid',max:4.5,step:2},
-  {name:'far',max:7,step:4},
-  {name:'distant',max:10,step:8},
-  {name:'horizon',max:14,step:16},
+  {name:'detail',max:3.5,step:1},       // vraies pièces LDraw + bâtiments détaillés
+  {name:'mid',max:6.5,step:2},          // terrain LDraw fusionné + bâtiments encore détaillés
+  {name:'far',max:9.5,step:4},           // terrain et bâtiments en silhouettes low-poly
+  {name:'distant',max:12.5,step:8},
+  {name:'horizon',max:15.5,step:16},
   {name:'ultra',max:RENDER_RADIUS,step:32}
 ];
 const DETAIL_RADIUS=LOD_TIERS[0].max;
@@ -248,6 +300,14 @@ const rawExtensionLevel=(ix,iz)=>{
   const riverCut=1-smooth01(1.35,5.2,riverDistance);
   height*=land;
   height*=1-riverCut*.997;
+  // Le coeur des villes est aplani dans le champ de hauteur lui-même : les routes en tuiles lisses
+  // reposent sur une assise continue, sans île artificielle ni plateforme flottante.
+  const city=cityInfo(wx,wz);
+  if(city&&land>.72&&climate.mountainRegion<.70&&riverCut<.22){
+    const dist=Math.hypot(wx-city.cx,wz-city.cz);
+    const blend=1-smooth01(city.radius*.94,city.radius*1.02,dist);
+    height=height*(1-blend)+8*blend;
+  }
   return Math.max(0,Math.min(104,Math.round(height)));
 };
 const NEIGHBORS=[[-1,0],[1,0],[0,-1],[0,1]];
@@ -321,6 +381,8 @@ function updateStudVisibility(){   // appelée toutes les quelques images : un c
   waterBlocks.forEach(m=>{const c=m.geometry.boundingSphere.center,dx=c.x-pl.x,dz=c.z-pl.z;m.visible=dx*dx+dz*dz<lim2;});
 }
 const terrainMat=new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.62,clearcoat:.08,clearcoatRoughness:.38,envMapIntensity:LOOK.envMap*.8});
+const terrainMergedMat=new THREE.MeshPhysicalMaterial({color:0xffffff,vertexColors:true,roughness:.62,clearcoat:.08,clearcoatRoughness:.38,envMapIntensity:LOOK.envMap*.8});
+const terrainLowMat=new THREE.MeshLambertMaterial({color:0xffffff,vertexColors:true,side:THREE.DoubleSide});
 const LIN_CACHE={};
 function linRGB(hex){let c=LIN_CACHE[hex];if(!c){const o=lin(hex);c=LIN_CACHE[hex]=[o.r,o.g,o.b];}return c;}
 // Surface LEGO : le dessus de chaque niveau est toujours coiffé de vraies plates LDraw,
@@ -347,35 +409,43 @@ function getSurfaceShapes(){
   const plates=SURFACE_SHAPES_PLATE.filter(s=>hasBrickGeo(s[0],s[1],s[2]));
   const tiles=SURFACE_SHAPES_TILE.filter(s=>geoCache['TILE:'+s[0]+'x'+s[1]]);
   if(!plates.some(s=>s[0]===1&&s[1]===1))return null;   // la plate 1x1 (3024) est indispensable : pas de cache, on réessaie plus tard
-  return surfaceShapes={plates,tiles};
+  const roadTiles=[[2,2,P],[2,1,P],[1,2,P],[1,1,P]].filter(s=>geoCache['TILE:'+s[0]+'x'+s[1]]);   // routes : tuiles lisses jointives, sans tenons
+  return surfaceShapes={plates,tiles,roadTiles};
 }
-function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt){
+function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt,mergeAll=false){
   const avail=getSurfaceShapes();
   if(!avail){if(!getSurfaceShapes.warned){getSurfaceShapes.warned=true;console.warn('[Monde] plate 3024 absente : terrain non construit.');}return;}
   const used=new Uint8Array(CS*CS),groups=new Map();
+  // Type de chaque case calculé UNE fois (avant : le pavage rappelait typeAt des dizaines de fois par case).
+  const tp=new Uint8Array(CS*CS);
+  for(let i=0;i<CS*CS;i++)if(lv[i]>=1)tp[i]=typeAt(sx+(i%CS),sz+((i/CS)|0),lv[i]);
+  // Volume englobant du chunk : le terrain n'est plus dessiné (ni dans la carte d'ombres) quand il est hors du champ de vision.
+  let maxL=0;for(let i=0;i<CS*CS;i++)if(lv[i]>maxL)maxL=lv[i];
+  const hy=maxL*P/2+.6,sphere=new THREE.Sphere(new THREE.Vector3(sx-HALF+CS/2,hy,sz-HALF+CS/2),Math.hypot(CS/2,CS/2,hy)+1);
   const lvAt=(i,j)=>(i>=0&&j>=0&&i<CS&&j<CS)?lv[j*CS+i]:cellL(sx+i,sz+j);
   const hasBrick=hasBrickGeo(1,1,H);
   const addTo=(key,x,y,z,rgb)=>{let l=groups.get(key);if(!l)groups.set(key,l=[]);l.push({x,y,z,rgb});};
   const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),quat=new THREE.Quaternion(),scale=new THREE.Vector3(1,1,1);
   for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
     const idx=z*CS+x,L=lv[idx];if(L<1||used[idx])continue;
-    const ix=sx+x,iz=sz+z,type=typeAt(ix,iz,L);
-    // Répartition stable par coordonnées : environ un tiers de zones lisses.
+    const ix=sx+x,iz=sz+z,type=tp[idx];
+    // Répartition stable par coordonnées : environ un tiers de zones lisses. Les routes de ville (types >= 11) sont toujours en tuiles lisses.
     const mix=((ix*374761393+iz*668265263+L*1442695041)>>>0)%100;
-    const useTile=mix<34&&avail.tiles.length>0;
-    const shapes=useTile?avail.tiles:avail.plates;
+    const road=type>=11&&avail.roadTiles.length>0;
+    const useTile=road||(mix<34&&avail.tiles.length>0);
+    const shapes=road?avail.roadTiles:(useTile?avail.tiles:avail.plates);
     let chosen=null;
     for(const shape of shapes){
       const [w,d,h]=shape;if(x+w>CS||z+d>CS)continue;
       let ok=true;
       for(let dz=0;dz<d&&ok;dz++)for(let dx=0;dx<w;dx++){
         const j=(z+dz)*CS+x+dx;
-        if(used[j]||lv[j]!==L||typeAt(sx+x+dx,sz+z+dz,L)!==type){ok=false;break;}
+        if(used[j]||lv[j]!==L||tp[j]!==type){ok=false;break;}
       }
       if(ok){chosen=shape;break;}
     }
     let isTile=useTile;
-    if(!chosen){chosen=[1,1,P];isTile=false;}   // plate 1x1 (3024)
+    if(!chosen){chosen=[1,1,P];isTile=road;}   // plate 1x1 (3024), ou tuile 1x1 pour une route
     const [w,d,h]=chosen;
     for(let dz=0;dz<d;dz++)for(let dx=0;dx<w;dx++)used[(z+dz)*CS+x+dx]=1;
     const hex=colorAt(ix+Math.floor(w/2),iz+Math.floor(d/2),L),rgb=linRGB(hex);
@@ -399,44 +469,44 @@ function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt){
     }
     addTo(isTile?'TILE:'+w+'x'+d:w+'x'+d+'x'+h,sx+x-HALF+w/2,L*P-h,sz+z-HALF+d/2,rgb);
   }
-  groups.forEach((items,key)=>{
-    const source=geoCache[key];if(!source)return;   // ne peut pas arriver : les empreintes sont filtrées (getSurfaceShapes)
-    const geo=source.clone();geo.computeBoundingSphere();
-    const mesh=new THREE.InstancedMesh(geo,terrainMat,items.length);mesh.matrixAutoUpdate=false;
+  if(mergeAll){
+    // Fusion CPU des vraies géométries LDraw transformées : un seul draw call par chunk distant.
+    const pa=[],na=[],ca=[];
+    groups.forEach((items,key)=>{
+      const source=geoCache[key];if(!source)return;
+      items.forEach(v=>{
+        let g=source.clone();if(g.index)g=g.toNonIndexed();
+        position.set(v.x,v.y,v.z);matrix.compose(position,quat,scale);g.applyMatrix4(matrix);
+        const p=g.attributes.position.array,n=g.attributes.normal.array;
+        for(let i=0;i<p.length;i++)pa.push(p[i]);
+        for(let i=0;i<n.length;i++)na.push(n[i]);
+        for(let i=0;i<p.length/3;i++){ca.push(v.rgb[0],v.rgb[1],v.rgb[2]);}
+        g.dispose();
+      });
+    });
+    if(pa.length){
+      const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pa,3));
+      geo.setAttribute('normal',new THREE.Float32BufferAttribute(na,3));geo.setAttribute('color',new THREE.Float32BufferAttribute(ca,3));geo.boundingSphere=sphere.clone();
+      const mesh=new THREE.Mesh(geo,terrainMergedMat);mesh.matrixAutoUpdate=false;mesh.frustumCulled=true;
+      const dist=Math.hypot(cx+.5-(pl.x+HALF)/CS,cz+.5-(pl.z+HALF)/CS);
+      mesh.castShadow=dist<=2;mesh.receiveShadow=dist<=5;scene.add(mesh);meshes.push(mesh);
+    }
+  }else groups.forEach((items,key)=>{
+    const source=geoCache[key];if(!source)return;
+    const geo=source.clone();geo.boundingSphere=sphere.clone();
+    const mesh=new THREE.InstancedMesh(geo,terrainMat,items.length);mesh.matrixAutoUpdate=false;mesh.boundingSphere=sphere.clone();
     const cols=new Float32Array(items.length*3);
     items.forEach((v,k)=>{position.set(v.x,v.y,v.z);matrix.compose(position,quat,scale);mesh.setMatrixAt(k,matrix);cols.set(v.rgb,k*3);});
     mesh.instanceColor=new THREE.InstancedBufferAttribute(cols,3);mesh.instanceMatrix.needsUpdate=true;
-    mesh.castShadow=true;mesh.receiveShadow=true;mesh.frustumCulled=false;scene.add(mesh);meshes.push(mesh);
+    mesh.castShadow=true;mesh.receiveShadow=true;mesh.frustumCulled=true;scene.add(mesh);meshes.push(mesh);
   });
 }
 function disposeMesh(m){studMeshes.delete(m);waterBlocks.delete(m);scene.remove(m);m.geometry.dispose();if(m.dispose)m.dispose();}   // m.dispose() libère aussi les buffers d'instances (fuite GPU avant)
-const extTerrainMat=new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.62,clearcoat:.08,clearcoatRoughness:.38,envMapIntensity:LOOK.envMap*.8});
-// Terrain lointain : MÊME matériau que le terrain détaillé (rugosité, vernis, reflets), pour qu'aucune frontière ne se voie.
-// Un motif de tenons procédural (même grille que les vraies plates) est fondu avec la distance : on retrouve la texture
-// « LEGO » de la zone chargée au milieu de distance, puis une couleur moyenne unie quand les tenons deviennent sous-pixel.
-const FAR_STUD_AMP=.16;
-const farTerrainMat=new THREE.MeshPhysicalMaterial({vertexColors:true,roughness:.62,clearcoat:.08,clearcoatRoughness:.38,envMapIntensity:LOOK.envMap*.8});
-farTerrainMat.extensions={derivatives:true};
-farTerrainMat.onBeforeCompile=sh=>{
-  sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 vFarW;')
-    .replace('#include <begin_vertex>','#include <begin_vertex>\nvFarW=(modelMatrix*vec4(transformed,1.)).xyz;');
-  sh.fragmentShader=sh.fragmentShader.replace('#include <common>','#include <common>\nvarying vec3 vFarW;')
-    .replace('#include <color_fragment>',`#include <color_fragment>
-  {
-    vec2 sf=fract(vFarW.xz)-.5;                                   // les tenons sont centrés sur les demi-entiers
-    float gap=smoothstep(.30,.50,length(sf));                     // 0 sur le tenon, 1 entre les tenons
-    float fw=fwidth(vFarW.x)+fwidth(vFarW.z);
-    float fade=1.-smoothstep(.35,1.1,fw);                         // motif fondu quand un tenon fait moins de ~1 pixel
-    diffuseColor.rgb*=1.+${FAR_STUD_AMP.toFixed(3)}*fade*(.5-gap);
-  }`);
-};
 const waterTileMat=new THREE.MeshPhysicalMaterial({color:lin(G.water),roughness:.48,clearcoat:.18,clearcoatRoughness:.3,envMapIntensity:.25});
-const waterChunks=new Map(),WATER_RADIUS=5;   // tuiles détaillées dans la zone visible ; le plan couvre l'horizon
-const waterPlane=new THREE.Mesh(new THREE.PlaneGeometry(2200,2200),waterTileMat);
-waterPlane.rotation.x=-Math.PI/2;waterPlane.position.y=P/2-.012;waterPlane.frustumCulled=false;scene.add(waterPlane);
-function updateWaterPlane(){waterPlane.position.x=Math.round(pl.x/8)*8;waterPlane.position.z=Math.round(pl.z/8)*8;}
+const waterChunks=new Map(),WATER_RADIUS=RENDER_RADIUS;   // eau visible uniquement avec des pièces LDraw, jusqu'à la limite de rendu
 function terrainType(ix,iz,L){
   if(L<1)return 0;
+  if(L===CITY_LEVEL){const k=cityRoadKind(ix,iz,L);if(k)return 10+k;}   // 11 bitume · 12 trottoir · 13 ligne jaune · 14 passage piéton
   const wx=ix-HALF+.5,wz=iz-HALF+.5,c=climateAt(wx,wz);
   const desert=c.dryRegion>.54&&c.moisture<.53&&c.warmth>.40;
   const alpine=c.mountainRegion>.64;
@@ -450,6 +520,7 @@ function terrainType(ix,iz,L){
 }
 function terrainHex(ix,iz,L){
   const t=terrainType(ix,iz,L),wx=ix-HALF+.5,wz=iz-HALF+.5;
+  if(t>=11)return CITY_PAINT[t-11];
   if(t===3)return G.snow;
   if(t===2)return fbm(wx*.09,wz*.09,seed+811)>.52?G.rockDark:G.rockLight;
   if(t===1){const dune=fbm(wx*.045,wz*.045,seed+821);return dune>.68?G.sandDark:dune<.34?G.sandRed:G.sand;}
@@ -484,35 +555,38 @@ function chunkLevels(cx,cz){
   return a;
 }
 function clearWaterChunk(chunk){chunk.meshes.forEach(disposeMesh);}
-function makeWaterChunk(cx,cz){   // dalles LDraw 1x1 (3070b) + vrais tenons (3024) ; à défaut, plates 3024 complètes
-  const lv=chunkLevels(cx,cz);let count=0;
-  for(let i=0;i<CS*CS;i++)if(lv[i]<1)count++;
-  if(!count)return null;
-  const tile=geoCache['TILE:1x1'],plate=geoCache['1x1x'+P],withStuds=!!(tile&&terrainStudGeo),base=tile||plate;
-  if(!base)return null;   // pièces LDraw non chargées
-  const bs=new THREE.Sphere(new THREE.Vector3(cx*CS-HALF+CS/2,0,cz*CS-HALF+CS/2),24);
-  const make=(src)=>{
-    const g=src.clone();g.boundingSphere=bs.clone();
-    const m=new THREE.InstancedMesh(g,waterTileMat,count);
-    m.matrixAutoUpdate=false;m.instanceMatrix.setUsage(THREE.StaticDrawUsage);m.receiveShadow=true;return m;
-  };
-  const blocks=make(base),studs=withStuds?make(terrainStudGeo):null;
-  const ma=blocks.instanceMatrix.array,sa=studs&&studs.instanceMatrix.array,sx=cx*CS,sz=cz*CS;let k=0;
+function makeWaterChunk(cx,cz){   // océan en vraies tuiles LDraw lisses, pavées en grands formats
+  const lv=chunkLevels(cx,cz),used=new Uint8Array(CS*CS),groups=new Map();
+  const shapes=[[8,1],[6,1],[4,1],[2,2],[2,1],[1,1]].filter(([w,d])=>geoCache['TILE:'+w+'x'+d]);
+  if(!shapes.length)return null;
+  const sx=cx*CS,sz=cz*CS;
   for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
-    if(lv[z*CS+x]>=1)continue;
-    const wx=sx+x-HALF+.5,wz=sz+z-HALF+.5,o=k*16;
-    ma[o]=1;ma[o+5]=1;ma[o+10]=1;ma[o+12]=wx;ma[o+13]=-P/2;ma[o+14]=wz;ma[o+15]=1;   // dessus de la dalle à P/2 (plan d'eau)
-    if(sa){sa[o]=1;sa[o+5]=1;sa[o+10]=1;sa[o+12]=wx;sa[o+13]=P/2+SH/2;sa[o+14]=wz;sa[o+15]=1;}
-    k++;
+    const idx=z*CS+x;if(lv[idx]>=1||used[idx])continue;
+    let chosen=null;
+    for(const [w,d] of shapes){
+      if(x+w>CS||z+d>CS)continue;let ok=true;
+      for(let dz=0;dz<d&&ok;dz++)for(let dx=0;dx<w;dx++)if(used[(z+dz)*CS+x+dx]||lv[(z+dz)*CS+x+dx]>=1){ok=false;break;}
+      if(ok){chosen=[w,d];break;}
+    }
+    if(!chosen)continue;
+    const [w,d]=chosen,key='TILE:'+w+'x'+d;let list=groups.get(key);if(!list)groups.set(key,list=[]);
+    list.push({x:sx+x-HALF+w/2,z:sz+z-HALF+d/2});
+    for(let dz=0;dz<d;dz++)for(let dx=0;dx<w;dx++)used[(z+dz)*CS+x+dx]=1;
   }
-  blocks.instanceMatrix.needsUpdate=true;
-  const meshes=[blocks];scene.add(blocks);waterBlocks.add(blocks);
-  if(studs){studs.instanceMatrix.needsUpdate=true;scene.add(studs);studMeshes.add(studs);meshes.push(studs);}
-  return{meshes};
+  const meshes=[],matrix=new THREE.Matrix4();
+  groups.forEach((items,key)=>{
+    const geo=geoCache[key];if(!geo)return;
+    const inst=new THREE.InstancedMesh(geo,waterTileMat,items.length);inst.matrixAutoUpdate=false;
+    items.forEach((v,i)=>{matrix.makeTranslation(v.x,-P/2,v.z);inst.setMatrixAt(i,matrix);});
+    inst.instanceMatrix.needsUpdate=true;inst.castShadow=false;inst.receiveShadow=false;
+    // Three.js r128 ne fournit pas InstancedMesh.computeBoundingSphere().
+    // Le chunk d'eau est borné par WATER_RADIUS : on désactive son culling plutôt que d'appeler une méthode absente.
+    inst.frustumCulled=false;scene.add(inst);meshes.push(inst);
+  });
+  return meshes.length?{meshes}:null;
 }
 function syncWaterChunks(force){
   if(!worldReady)return;
-  updateWaterPlane();
   if(force){waterChunks.forEach(clearWaterChunk);waterChunks.clear();waterQueue=[];waterCenter.x=NaN;}
   if(!updateCenter(waterCenter,force,.5))return;
   const fx=waterCenter.fx,fz=waterCenter.fz,span=Math.ceil(WATER_RADIUS)+1,desired=new Set(),jobs=[];
@@ -525,25 +599,64 @@ function syncWaterChunks(force){
   waterChunks.forEach((chunk,key)=>{if(!desired.has(key)){clearWaterChunk(chunk);waterChunks.delete(key);}});   // les chunks sans eau sont aussi mémorisés (avant : recalculés à chaque changement)
   waterQueue=jobs.sort((a,b)=>a.d-b.d);
 }
-const FAR_NORMAL_K=.4;   // les plates sont plates : la pente lointaine est atténuée pour rester proche de l'éclairage du terrain détaillé
-// Niveau d'une cellule pour le terrain lointain : au-delà de step 8, relief brut (sans lissage voisin ni cache de chunk),
-// bien moins coûteux quand des centaines de chunks lointains sont créés.
-function farLevel(ix,iz,step){
-  if(ix>=0&&iz>=0&&ix<GN&&iz<GN)return Lv[iz*GN+ix];
-  return step>=8?rawExtensionLevel(ix,iz):cellL(ix,iz);
-}
-function farColor(ix,iz,step,out){   // moyenne (en linéaire) des vraies couleurs du terrain sur la zone couverte par le sommet
-  const n=step<=2?1:step<=8?2:3,sand=linRGB(G.sand);let r=0,g=0,b=0;
-  for(let sz=0;sz<n;sz++)for(let sx=0;sx<n;sx++){
-    const jx=Math.round(ix-step/2+(sx+.5)*step/n),jz=Math.round(iz-step/2+(sz+.5)*step/n),L=farLevel(jx,jz,step);
-    const c=L<1?sand:linRGB(terrainHex(jx,jz,L));
-    r+=c[0];g+=c[1];b+=c[2];
-  }
-  const k=G.farTone/(n*n);out[0]=r*k;out[1]=g*k;out[2]=b*k;
-}
 function makeDetailedChunk(cx,cz,chunk){   // pièces LDraw réelles en surface, remplissage instancié en dessous
   const sx=cx*CS,sz=cz*CS,lv=chunkLevels(cx,cz);
   makeTerrainSurface(lv,sx,sz,cx,cz,chunk.meshes,terrainHex,terrainType);
+}
+// LOD du terrain distant : la géométrie reste exclusivement composée de pièces LDraw.
+// On réduit la résolution du relief (échantillonnage par cellules), jamais la géométrie des pièces.
+// LOD lointain : au-delà de l'anneau intermédiaire, un maillage low-poly remplace
+// les milliers de faces LDraw. Les immeubles deviennent des volumes pleins simples.
+function makeLowPolyChunk(cx,cz,chunk,step){
+  const sx=cx*CS,sz=cz*CS,lv=chunkLevels(cx,cz),positions=[],colors=[],indices=[];
+  const pushQuad=(a,b,c,d,rgb)=>{
+    const n=positions.length/3;
+    for(const v of [a,b,c,d]){positions.push(v[0],v[1],v[2]);colors.push(rgb[0],rgb[1],rgb[2]);}
+    indices.push(n,n+1,n+2,n,n+2,n+3);
+  };
+  const levelAt=(x,z)=>cellL(sx+x,sz+z);
+  for(let z=0;z<CS;z+=step)for(let x=0;x<CS;x+=step){
+    const w=Math.min(step,CS-x),d=Math.min(step,CS-z),L=lv[Math.min(CS-1,z+(d>>1))*CS+Math.min(CS-1,x+(w>>1))];
+    if(L<1)continue;
+    const x0=sx+x-HALF,z0=sz+z-HALF,x1=x0+w,z1=z0+d;
+    const y00=levelAt(x,z)*P,y10=levelAt(x+w,z)*P,y11=levelAt(x+w,z+d)*P,y01=levelAt(x,z+d)*P;
+    const rgb=linRGB(terrainHex(sx+x+(w>>1),sz+z+(d>>1),L));
+    pushQuad([x0,y00,z0],[x1,y10,z0],[x1,y11,z1],[x0,y01,z1],rgb);
+  }
+  // Silhouettes des villes : un volume par bâtiment, fusionné dans le buffer du chunk.
+  const city=chunkCities(cx,cz),base=CITY_LEVEL*P;
+  const box=(x0,z0,w,d,height,wallHex,roofHex)=>{
+    const x1=x0+w,z1=z0+d,y0=base,y1=base+height,wall=linRGB(wallHex),roof=linRGB(roofHex);
+    pushQuad([x0,y0,z0],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0],wall);
+    pushQuad([x1,y0,z0],[x1,y0,z1],[x1,y1,z1],[x1,y1,z0],wall);
+    pushQuad([x1,y0,z1],[x0,y0,z1],[x0,y1,z1],[x1,y1,z1],wall);
+    pushQuad([x0,y0,z1],[x0,y0,z0],[x0,y1,z0],[x0,y1,z1],wall);
+    pushQuad([x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1],roof);
+  };
+  for(const c of city){
+    const bi0=Math.floor((sx-(c.cx+HALF))/CITY_PITCH)-1,bi1=Math.floor((sx+CS-(c.cx+HALF))/CITY_PITCH)+1;
+    const bj0=Math.floor((sz-(c.cz+HALF))/CITY_PITCH)-1,bj1=Math.floor((sz+CS-(c.cz+HALF))/CITY_PITCH)+1;
+    for(let bj=bj0;bj<=bj1;bj++)for(let bi=bi0;bi<=bi1;bi++)for(const lot of cityLots(c,bi,bj)){
+      const mx=lot.x0+lot.w/2,mz=lot.z0+lot.d/2;
+      if(mx<sx||mx>=sx+CS||mz<sz||mz>=sz+CS)continue;
+      box(lot.x0-HALF,lot.z0-HALF,lot.w,lot.d,lot.courses*H,lot.wall,lot.roof);
+    }
+  }
+  if(!positions.length)return;
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+  geo.setIndex(indices);geo.computeVertexNormals();geo.computeBoundingSphere();
+  const mesh=new THREE.Mesh(geo,terrainLowMat);mesh.matrixAutoUpdate=false;
+  mesh.castShadow=false;mesh.receiveShadow=false;mesh.frustumCulled=true;
+  scene.add(mesh);chunk.meshes.push(mesh);
+}
+function makeFarBrickChunk(cx,cz,chunk,step){
+  const sx=cx*CS,sz=cz*CS,lv=chunkLevels(cx,cz);
+  if(step>=4){makeLowPolyChunk(cx,cz,chunk,step);return;}
+  // Jusqu'à 6,5 chunks, conserver le relief et ses vraies pièces LDraw.
+  // L'anneau intermédiaire fusionne les pièces en un mesh sans réduire leur géométrie.
+  makeTerrainSurface(lv,sx,sz,cx,cz,chunk.meshes,terrainHex,terrainType,step>=2);
 }
 
 // Décor généré avec le monde (maisons, rochers, arbres, fleurs de la zone de départ) : mémorisé par chunk, puis reconstruit
@@ -553,14 +666,255 @@ function buildStartDecor(cx,cz){
   const list=startDecor.get(cx+','+cz);if(!list)return;
   list.forEach(specs=>tryBuild(specs.map(a=>a.slice())));
 }
-function decorateChunk(cx,cz,chunk){   // arbres et cactus (tâche séparée : étale le coût sur plusieurs images)
-  if(isStartingChunk(cx,cz)){buildStartDecor(cx,cz);return;}   // zone de départ : décor mémorisé par generateWorld
+
+// ---------- Villes procédurales LEGO ----------
+// Conception (optimisée) :
+//  · Les ROUTES font partie du terrain : une case de ville est « bitume / trottoir / ligne / passage piéton » dans terrainType()
+//    et terrainHex(), donc le pavage de surface les pose en vraies tuiles LDraw lisses (3068b…), exactement au niveau du sol :
+//    plus de dalles flottantes, de trous, ni d'objet par tuile.
+//  · Le réseau viaire conserve une trame stable pour le streaming, mais ses axes sont légèrement ondulés et
+//    décalés de façon déterministe : les rues ne donnent plus l'impression d'un damier mécanique.
+//  · Les îlots alternent maisons, petits collectifs, cours, jardins et bâtiments plus hauts selon le quartier.
+//  · Les BÂTIMENTS d'un chunk sont fusionnés en UN SEUL mesh (parois, toits, antennes). Le motif de briques, les fenêtres et les
+//    tenons des toits sont dessinés par un shader qui s'estompe avec la distance. Un bâtiment = 1 boîte de collision
+//    dans la grille spatiale (aucun objet par brique : une tour de 50 étages représentait ~500 briques à tenons).
+const CITY_SPACING=560,CITY_PITCH=52,CITY_LEVEL=8;
+const CITY_TROT=4, CITY_CH=8;        // trottoir chaque côté et demi-chaussée (en cases)
+const CITY_HW=CITY_TROT+CITY_CH;     // demi-largeur de rue = 12
+const CITY_WALK=CITY_HW+CITY_TROT;   // passage piéton juste au-delà du trottoir = 16
+const palHex=(name,fallback)=>{try{const v=Palette.hex(name);return v==null||Number.isNaN(v)?fallback:v;}catch(e){return fallback;}};
+const CITY_ASPHALT=palHex('Dark Bluish Gray',0x6D6E5C),CITY_SIDEWALK=palHex('Light Bluish Gray',0xA0A5A9);
+const CITY_YELLOW=palHex('Yellow',0xF2CD37),CITY_WHITE=palHex('White',0xF2F3F2);
+const CITY_PAINT=[CITY_ASPHALT,CITY_SIDEWALK,CITY_YELLOW,CITY_WHITE];   // classes de route 1..4
+const CITY_TOWER_WALLS=[palHex('Light Bluish Gray',0xA0A5A9),palHex('White',0xF2F3F2),palHex('Dark Bluish Gray',0x6D6E5C),palHex('Sand Blue',0x6074A1)];
+const CITY_OFFICE_WALLS=[palHex('Tan',0xE4CD9E),palHex('Light Bluish Gray',0xA0A5A9),palHex('Red',0xC91A09),palHex('White',0xF2F3F2),palHex('Dark Tan',0x958A73)];
+const CITY_HOUSE_WALLS=[palHex('Tan',0xE4CD9E),palHex('White',0xF2F3F2),palHex('Yellow',0xF2CD37),palHex('Red',0xC91A09),palHex('Sand Green',0xA0BCAC)];
+const CITY_ROOFS=[palHex('Dark Bluish Gray',0x6D6E5C),palHex('Red',0xC91A09),palHex('Dark Red',0x720E0F),palHex('Reddish Brown',0x582A12),palHex('Black',0x1B2A34)];
+
+// ---- centres de ville : mémorisés (le calcul de hachage n'est fait qu'une fois par maille et par graine) ----
+let cityMemoSeed=null;const cityMemo=new Map(),cityChunkMemo=new Map(),cityLotMemo=new Map();
+function cityMemoCheck(){if(cityMemoSeed!==seed){cityMemoSeed=seed;cityMemo.clear();cityChunkMemo.clear();cityLotMemo.clear();}}
+function cityLattice(ax,az){
+  cityMemoCheck();
+  const key=(ax+512)*1024+(az+512);let c=cityMemo.get(key);if(c!==undefined)return c;
+  if(hsh(ax,az,seed+901)>.58)c=null;
+  else c={cx:Math.round((ax*CITY_SPACING+(hsh(ax,az,seed+907)-.5)*190)/2)*2,   // centre sur une case paire : les rues et les tuiles 2x2 restent alignées
+    cz:Math.round((az*CITY_SPACING+(hsh(ax,az,seed+911)-.5)*190)/2)*2,radius:190+hsh(ax,az,seed+919)*70,gx:ax,gz:az};
+  cityMemo.set(key,c);return c;
+}
+function cityInfo(wx,wz){
+  const gx=Math.round(wx/CITY_SPACING),gz=Math.round(wz/CITY_SPACING);
+  let best=null,bestD=Infinity;
+  for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){
+    const c=cityLattice(gx+dx,gz+dz);if(!c)continue;
+    const dist=Math.hypot(wx-c.cx,wz-c.cz);
+    if(dist<c.radius&&dist<bestD){best=c;bestD=dist;}
+  }
+  return best;
+}
+function cityCentersForChunk(cx,cz){
+  const minX=cx*CS-HALF,minZ=cz*CS-HALF,maxX=minX+CS,maxZ=minZ+CS;
+  const mx=(minX+maxX)/2,mz=(minZ+maxZ)/2,out=[];
+  const ax0=Math.floor(mx/CITY_SPACING)-1,az0=Math.floor(mz/CITY_SPACING)-1;
+  for(let az=az0;az<=az0+2;az++)for(let ax=ax0;ax<=ax0+2;ax++){
+    const c=cityLattice(ax,az);if(!c)continue;
+    const qx=Math.max(minX,Math.min(maxX,c.cx)),qz=Math.max(minZ,Math.min(maxZ,c.cz));
+    if(Math.hypot(qx-c.cx,qz-c.cz)<=c.radius)out.push(c);
+  }
+  return out;
+}
+function chunkCities(cx,cz){   // villes qui touchent ce chunk (mémorisé)
+  cityMemoCheck();
+  const key=(cx+32768)*65536+(cz+32768);let l=cityChunkMemo.get(key);
+  if(!l){l=cityCentersForChunk(cx,cz);cityChunkMemo.set(key,l);if(cityChunkMemo.size>6000){let n=1500;for(const k of cityChunkMemo.keys()){cityChunkMemo.delete(k);if(--n<=0)break;}}}
+  return l;
+}
+// ---- grille des rues ----
+// u, v : cases relatives au centre de la ville. Une rue occupe 24 cases : trottoir 4 + chaussée 16 (2 voies) + trottoir 4.
+const cityDash=t=>(((t%8)+8)%8)<4;
+// Déformation douce du plan : faible amplitude pour garder les rues raccordées entre chunks et
+// laisser les lots constructibles de part et d'autre. Les fonctions sont continues et liées à la graine.
+function cityWarp(c,u,v){
+  const phaseX=hsh(c.gx,c.gz,seed+941)*Math.PI*2,phaseZ=hsh(c.gx,c.gz,seed+947)*Math.PI*2;
+  const bendU=Math.sin(v/118+phaseX)*1.65+Math.sin(v/57+phaseZ)*.65;
+  const bendV=Math.sin(u/131+phaseZ)*1.45+Math.sin(u/63+phaseX)*.55;
+  return [u+bendU,v+bendV];
+}
+function roadClass(u,v){   // 0 = îlot · 1 bitume · 2 trottoir · 3 double ligne jaune · 4 passage piéton
+  const h=CITY_PITCH/2;
+  const a=((u+h)%CITY_PITCH+CITY_PITCH)%CITY_PITCH-h,b=((v+h)%CITY_PITCH+CITY_PITCH)%CITY_PITCH-h;
+  const inA=a>=-CITY_HW&&a<CITY_HW,inB=b>=-CITY_HW&&b<CITY_HW;
+  if(!inA&&!inB)return 0;
+  const asA=inA&&a>=-CITY_CH&&a<CITY_CH,asB=inB&&b>=-CITY_CH&&b<CITY_CH;
+  if(asA||asB){
+    if(asA&&!inB){
+      if(((b>=CITY_HW&&b<CITY_WALK)||(b>=-CITY_WALK&&b<-CITY_HW))&&(a&1)===0)return 4;
+      if(Math.abs(a)===1&&cityDash(v))return 3;
+    }
+    if(asB&&!inA){
+      if(((a>=CITY_HW&&a<CITY_WALK)||(a>=-CITY_WALK&&a<-CITY_HW))&&(b&1)===0)return 4;
+      if(Math.abs(b)===1&&cityDash(u))return 3;
+    }
+    return 1;
+  }
+  return 2;
+}
+function cityRoadKind(ix,iz,L){   // classe de route de la case (ix,iz) de niveau L, 0 si ce n'est pas une rue
+  if(L!==CITY_LEVEL)return 0;                                    // rejet immédiat : seule la plateforme de ville (niveau 8) est pavée
+  const list=chunkCities(ix>>5,iz>>5);if(!list.length)return 0;
+  const wx=ix-HALF+.5,wz=iz-HALF+.5;let c=null,bd=Infinity;
+  for(let i=0;i<list.length;i++){const k=list[i],d=Math.hypot(wx-k.cx,wz-k.cz);if(d<k.radius&&d<bd){bd=d;c=k;}}
+  if(!c||bd>c.radius*.94)return 0;
+  const warped=cityWarp(c,ix-(c.cx+HALF),iz-(c.cz+HALF));
+  return roadClass(warped[0],warped[1]);
+}
+function cityRoadAt(wx,wz){const ix=Math.floor(wx+HALF),iz=Math.floor(wz+HALF);return cityRoadKind(ix,iz,cellL(ix,iz))>0;}
+
+// ---- lots : disposition déterministe des bâtiments d'un îlot (28 x 28 cases) ----
+function groundIsCityLevel(x0,z0,w,d){
+  for(let z=z0;z<z0+d;z++)for(let x=x0;x<x0+w;x++)if(cellL(x,z)!==CITY_LEVEL)return false;
+  return true;
+}
+function genLots(c,bi,bj){
+  const out=[],t=Math.hypot(bi*CITY_PITCH+20,bj*CITY_PITCH+20)/c.radius;
+  if(t>.9)return out;
+  const R=k=>hsh(bi*73856093^(c.gx*19349663),bj*83492791^(c.gz*2654435),seed+1100+k);
+  const ox=c.cx+HALF+bi*CITY_PITCH+CITY_HW,oz=c.cz+HALF+bj*CITY_PITCH+CITY_HW,p=R(1);   // ox, oz : coin de l'îlot, en indice de case
+  const core=t<.38,mid=t<.7;
+  const pattern=core?(p<.32?'single':p<.56?'pair':p<.78?'quad':p<.9?'courtyard':'park'):mid?(p<.10?'single':p<.30?'pair':p<.60?'quad':p<.82?'houses':p<.93?'row':'park'):(p<.48?'houses':p<.68?'row':p<.82?'courtyard':p<.91?'pair':'park');
+  const pick=(list,r)=>list[Math.floor(r*list.length)%list.length];
+  const add=(x0,z0,w,d,courses,k)=>{
+    const kind=courses>=9?1:2;
+    const wall=kind===2?pick(CITY_HOUSE_WALLS,R(40+k)):courses>=18?pick(CITY_TOWER_WALLS,R(40+k)):pick(CITY_OFFICE_WALLS,R(40+k));
+    const lot={x0:ox+x0,z0:oz+z0,w,d,courses,kind,wall,roof:pick(CITY_ROOFS,R(60+k)),k:R(80+k)};
+    const mxw=lot.x0+w/2-HALF,mzw=lot.z0+d/2-HALF,ci=cityInfo(mxw,mzw);
+    if(!ci||ci.gx!==c.gx||ci.gz!==c.gz||Math.hypot(mxw-c.cx,mzw-c.cz)>c.radius*.9)return;   // appartient à une autre ville, ou trop près de la lisière
+    if(!groundIsCityLevel(lot.x0,lot.z0,w,d))return;                                          // sol non aplani (eau, rivière, relief) : pas de bâtiment
+    out.push(lot);
+  };
+  if(pattern==='single'){
+    const w=16+2*Math.floor(R(2)*4),d=16+2*Math.floor(R(3)*4);
+    add((28-w)/2,(28-d)/2,w,d,core?22+Math.floor(R(4)*36):10+Math.floor(R(4)*14),0);
+  }else if(pattern==='pair'){
+    const alongX=R(5)<.5,wA=10+2*Math.floor(R(6)*3),wB=Math.min(10+2*Math.floor(R(7)*3),26-wA);
+    const dA=18+2*Math.floor(R(8)*4),dB=18+2*Math.floor(R(9)*4),start=(28-(wA+wB+2))/2;
+    const hMax=core?30:12,hMin=core?12:7,hA=hMin+Math.floor(R(10)*hMax),hB=hMin+Math.floor(R(11)*hMax);
+    if(alongX){add(start,(28-dA)/2,wA,dA,hA,1);add(start+wA+2,(28-dB)/2,wB,dB,hB,2);}
+    else{add((28-dA)/2,start,dA,wA,hA,1);add((28-dB)/2,start+wA+2,dB,wB,hB,2);}
+  }else if(pattern==='quad'||pattern==='houses'||pattern==='row'||pattern==='courtyard'){
+    const houses=pattern==='houses'||pattern==='row',courtyard=pattern==='courtyard';
+    if(courtyard){
+      // Petit ensemble en U : trois volumes autour d'une cour/jardin centrale.
+      const hh=core?12+Math.floor(R(31)*12):6+Math.floor(R(31)*7);
+      add(3,3,8,22,hh,31);add(17,3,8,22,hh+Math.floor(R(32)*3)-1,32);add(9,3,10,7,hh+1,33);
+    }else if(pattern==='row'){
+      // Rangée de maisons mitoyennes, avec façades et hauteurs irrégulières.
+      for(let i=0;i<3;i++){if(R(34+i)<.16)continue;const w=6+2*Math.floor(R(37+i)*2),d=9+2*Math.floor(R(40+i)*2);
+        add(2+i*9+(i?1:0),2+Math.floor(R(43+i)*5),w,d,4+Math.floor(R(46+i)*5),40+i);}
+    }else{
+      for(let i=0;i<4;i++){
+        if(R(12+i)<(houses?.22:.12))continue;
+        const sx=(i&1)*14,sz=(i>>1)*14;
+        const w=houses?8+2*Math.floor(R(16+i)*3):8+2*Math.floor(R(16+i)*3),d=houses?8+2*Math.floor(R(20+i)*3):8+2*Math.floor(R(20+i)*3);
+        const courses=houses?3+Math.floor(R(24+i)*5):core?10+Math.floor(R(24+i)*22):mid?6+Math.floor(R(24+i)*14):4+Math.floor(R(24+i)*6);
+        add(sx+(14-w)/2+Math.floor(R(50+i)*3)-1,sz+(14-d)/2+Math.floor(R(54+i)*3)-1,w,d,courses,3+i);
+      }
+    }
+  }
+  return out;
+}
+function cityLots(c,bi,bj){
+  cityMemoCheck();
+  const key=c.gx+','+c.gz+','+bi+','+bj;let v=cityLotMemo.get(key);
+  if(!v){v=genLots(c,bi,bj);cityLotMemo.set(key,v);if(cityLotMemo.size>5000){let n=1200;for(const k of cityLotMemo.keys()){cityLotMemo.delete(k);if(--n<=0)break;}}}
+  return v;
+}
+
+const CITY_GLASS=palHex('Dark Blue',0x0A3463);
+function cityLens(ori){   // longueurs de briques 1xN réellement chargées (grandes d'abord)
+  return [8,6,4,3,2,1].filter(n=>ori?hasBrickGeo(1,n,H):hasBrickGeo(n,1,H));
+}
+function cityFill(a,b,shift,lens,out,color){   // remplit [a,b) de briques, joints décalés d'une rangée sur l'autre, jamais de reste isolé de 1
+  let pos=a;
+  if(shift&&b-a>=5&&lens.includes(2)){out.push([pos,2,color]);pos+=2;}
+  while(pos<b){
+    const rem=b-pos;
+    const n=lens.find(l=>l<=rem&&(rem-l!==1))??lens.find(l=>l<=rem)??1;
+    out.push([pos,n,color]);pos+=n;
+  }
+}
+function cityRow(L,c,opts,lensArr,wallC){   // une rangée d'un mur de longueur L → [[offset,len,couleur],…]
+  const out=[],shift=c&1,{door,windows}=opts;
+  const fill=(a,b,col)=>cityFill(a,b,shift,lensArr,out,col);
+  if(door){const m=L>>1;fill(0,m-2,wallC);fill(m+2,L,wallC);return out;}
+  if(windows&&L>=10){
+    fill(0,2,wallC);let k=2;
+    while(k+2<=L-2){out.push([k,2,((k-2)/2)%2===0?CITY_GLASS:wallC]);k+=2;}
+    fill(k,L,wallC);return out;
+  }
+  fill(0,L,wallC);return out;
+}
+function cityAddBrick(w,d,h,x,y,z,color,tier){addBrick(w,d,h,x,y,z,color,null,false,tier>0);}
+function cityPlates(x0,z0,w,d,y,color,tier){   // dalle de plaques 2xN (w et d pairs) : toit
+  for(let r=0;r<d/2;r++){
+    let pos=0;
+    while(pos<w){
+      const rem=w-pos,n=[10,8,6,4,2].find(l=>l<=rem&&hasBrickGeo(l,2,P))||2;
+      cityAddBrick(n,2,P,x0+pos+n/2,y,z0+r*2+1,color,tier);pos+=n;
+    }
+  }
+}
+function buildCityBrickBuilding(lot,tier=0){
+  const x0=lot.x0-HALF,z0=lot.z0-HALF,w=lot.w,d=lot.d,base=CITY_LEVEL*P,courses=lot.courses,wallC=lot.wall;
+  const lensX=cityLens(false),lensZ=cityLens(true),doorH=Math.min(5,courses-1),doorSouth=lot.k<.5;
+  const period=lot.kind===2?4:4,winLo=1,winHi=2;   // fenêtres : 2 rangées sur 4, hors rez-de-chaussée
+  for(let c=0;c<courses;c++){
+    const y=base+c*H,windows=c>0&&c<courses-1&&(c%period>=winLo&&c%period<=winHi);
+    const doorRow=c<doorH;
+    // murs nord / sud : toute la largeur ; murs ouest / est : entre les deux, pour que les angles s'imbriquent
+    [[0,z0+.5,false],[1,z0+d-.5,doorRow&&doorSouth]].forEach(([i,cz,isDoor])=>{
+      cityRow(w,c,{door:i===1?isDoor:(doorRow&&!doorSouth),windows},lensX,wallC).forEach(p=>cityAddBrick(p[1],1,H,x0+p[0]+p[1]/2,y,cz,p[2],tier));
+    });
+    [x0+.5,x0+w-.5].forEach(cx=>{
+      cityRow(d-2,c,{door:false,windows},lensZ,wallC).forEach(p=>cityAddBrick(1,p[1],H,cx,y,z0+1+p[0]+p[1]/2,p[2],tier));
+    });
+  }
+  const yr=base+courses*H,roof=lot.roof;
+  if(lot.kind===2){   // maison : toit en gradins, comme buildHouse
+    let y=yr;for(let s=0;s<3;s++){if(w-2*s<2||d-2*s<2)break;cityPlates(x0+s,z0+s,w-2*s,d-2*s,y,roof,tier);y+=P;}
+  }else{              // immeuble / tour : dalle épaisse, local technique, antenne
+    cityPlates(x0,z0,w,d,yr,roof,tier);cityPlates(x0,z0,w,d,yr+P,roof,tier);
+    const a=2*Math.floor(w/8),b=2*Math.floor(d/8);
+    if(w-2*a>=2&&d-2*b>=2){for(let k=0;k<2;k++)cityPlates(x0+a,z0+b,w-2*a,d-2*b,yr+2*P+k*P,CITY_ROOFS[0],tier);}
+    if(courses>=30&&lot.k>.4){const mx=x0+w/2,mz=z0+d/2,top=yr+4*P;for(let k=0;k<6;k++)cityAddBrick(1,1,H,mx,top+k*H,mz,CITY_ROOFS[0],tier);}
+  }
+}
+function buildCityBricks(cx,cz,tier=0){   // tous les LOD : seules les pièces et leur résolution changent
+  const list=chunkCities(cx,cz);if(!list.length)return;
+  const sx=cx*CS,sz=cz*CS;
+  for(const c of list){
+    const cix=c.cx+HALF,ciz=c.cz+HALF;
+    const bi0=Math.floor((sx-cix)/CITY_PITCH)-1,bi1=Math.floor((sx+CS-cix)/CITY_PITCH)+1,bj0=Math.floor((sz-ciz)/CITY_PITCH)-1,bj1=Math.floor((sz+CS-ciz)/CITY_PITCH)+1;
+    for(let bj=bj0;bj<=bj1;bj++)for(let bi=bi0;bi<=bi1;bi++)for(const lot of cityLots(c,bi,bj)){
+      const mx=lot.x0+lot.w/2,mz=lot.z0+lot.d/2;
+      if(mx<sx||mx>=sx+CS||mz<sz||mz>=sz+CS)continue;
+      buildCityBrickBuilding(lot,tier);
+    }
+  }
+}
+window.BrickCities=Object.freeze({inCity:(x,z)=>!!cityInfo(x,z),isRoad:cityRoadAt});
+
+function decorateChunk(cx,cz,chunk){   // arbres, décor de départ et cactus : tâche séparée du rendu du terrain
+  if(isStartingChunk(cx,cz)){
+    buildStartDecor(cx,cz);return;
+  }
   const sx=cx*CS,sz=cz*CS,lv=extLevels(cx,cz);
   for(let z=4;z<CS-4;z++)for(let x=4;x<CS-4;x++){
     const ix=sx+x,iz=sz+z,roll=hsh(ix,iz,seed+101);
     if(roll>=.04)continue;
     const L=lv[z*CS+x];if(L<1)continue;
     const type=terrainType(ix,iz,L),top=L*P,wx=ix-HALF+.5,wz=iz-HALF+.5,mo=climateAt(wx,wz).moisture;let list=null;
+    if(cityInfo(wx,wz))continue;
     if(type===0&&L>=2&&L<=9&&roll<(mo>.5?.004:mo>.38?.002:.0005)){
       const leaf=hsh(ix,iz,seed+102)<.6?G.leafLight:G.leafDark,trunk=G.trunk;
       const height=6+Math.floor(hsh(ix,iz,seed+103)*3);
@@ -572,57 +926,23 @@ function decorateChunk(cx,cz,chunk){   // arbres et cactus (tâche séparée : �
     if(list)tryBuild(list);
   }
 }
-function vertexLevel(ix,iz){return cellL(ix,iz);}
-const FAR_INDEX_CACHE={};
-function farIndices(n){   // topologie identique pour un même n : calculée une seule fois
-  if(FAR_INDEX_CACHE[n])return FAR_INDEX_CACHE[n];
-  const side=n+1,nv=side*side,per=4*n,idx=new Uint16Array(n*n*6+per*6);let p=0;
-  for(let z=0;z<n;z++)for(let x=0;x<n;x++){const a=z*side+x,b=a+1,c=a+side,d=c+1;idx[p++]=a;idx[p++]=c;idx[p++]=b;idx[p++]=b;idx[p++]=c;idx[p++]=d;}
-  const ring=[];
-  for(let x=0;x<n;x++)ring.push(x);
-  for(let z=0;z<n;z++)ring.push(z*side+n);
-  for(let x=n;x>0;x--)ring.push(n*side+x);
-  for(let z=n;z>0;z--)ring.push(z*side);
-  for(let j=0;j<per;j++){   // jupe verticale sur le pourtour : masque les fissures entre niveaux de détail
-    const a=ring[j],b=ring[(j+1)%per],a2=nv+j,b2=nv+(j+1)%per;
-    idx[p++]=a;idx[p++]=b;idx[p++]=b2;idx[p++]=a;idx[p++]=b2;idx[p++]=a2;
-  }
-  return FAR_INDEX_CACHE[n]=idx;
-}
-function makeFarChunk(cx,cz,chunk,step){
-  const sx=cx*CS,sz=cz*CS,n=CS/step,side=n+1,nv=side*side,per=4*n,total=nv+per,sk=1+step*.5;
-  const pos=new Float32Array(total*3),nor=new Float32Array(total*3),col=new Float32Array(total*3),fc=[0,0,0];
-  for(let z=0;z<=n;z++)for(let x=0;x<=n;x++){
-    const ix=sx+x*step,iz=sz+z*step,i=(z*side+x)*3,L=farLevel(ix,iz,step);
-    pos[i]=ix-HALF+.5;pos[i+1]=L*P;pos[i+2]=iz-HALF+.5;   // sommet au centre de la cellule, comme les colonnes du LOD détaillé
-    const dx=(farLevel(ix+step,iz,step)-farLevel(ix-step,iz,step))*P/(2*step)*FAR_NORMAL_K,dz=(farLevel(ix,iz+step,step)-farLevel(ix,iz-step,step))*P/(2*step)*FAR_NORMAL_K,inv=1/Math.hypot(dx,1,dz);
-    nor[i]=-dx*inv;nor[i+1]=inv;nor[i+2]=-dz*inv;   // normales calculées sur le relief : aucune couture entre chunks
-    farColor(ix,iz,step,fc);col[i]=fc[0];col[i+1]=fc[1];col[i+2]=fc[2];
-  }
-  const idx=farIndices(n);
-  // sommets de jupe = copie des sommets du pourtour, abaissés
-  let j=0;const put=src=>{const d=(nv+j)*3;pos[d]=pos[src];pos[d+1]=pos[src+1]-sk;pos[d+2]=pos[src+2];nor[d]=nor[src];nor[d+1]=nor[src+1];nor[d+2]=nor[src+2];col[d]=col[src];col[d+1]=col[src+1];col[d+2]=col[src+2];j++;};
-  for(let x=0;x<n;x++)put(x*3);
-  for(let z=0;z<n;z++)put((z*side+n)*3);
-  for(let x=n;x>0;x--)put((n*side+x)*3);
-  for(let z=n;z>0;z--)put((z*side)*3);
-  const geo=new THREE.BufferGeometry();
-  geo.setAttribute('position',new THREE.BufferAttribute(pos,3));geo.setAttribute('normal',new THREE.BufferAttribute(nor,3));geo.setAttribute('color',new THREE.BufferAttribute(col,3));
-  geo.setIndex(new THREE.BufferAttribute(idx,1));
-  geo.boundingSphere=new THREE.Sphere(new THREE.Vector3(sx-HALF+CS/2+.5,2,sz-HALF+CS/2+.5),CS*.72+sk+4);
-  const mesh=new THREE.Mesh(geo,farTerrainMat);mesh.matrixAutoUpdate=false;mesh.receiveShadow=true;mesh.castShadow=false;
-  scene.add(mesh);chunk.meshes.push(mesh);
-}
 function clearExtensionChunk(chunk){
-  chunk.dead=true;
+  chunk.dead=true;chunk.clearing=true;
+  if(chunk.batches){chunk.batches.forEach(m=>{scene.remove(m);if(m.dispose)m.dispose();});chunk.batches.length=0;}   // géométries partagées (geoCache) : jamais libérées ici
   chunk.bricks.slice().forEach(removeBrick);
   chunk.meshes.forEach(disposeMesh);chunk.meshes.length=0;
 }
 function createExtensionChunk(cx,cz,tier){
-  const T=LOD_TIERS[tier],chunk={cx,cz,tier,lod:T.name,meshes:[],bricks:[],dead:false};
+  const T=LOD_TIERS[tier],chunk={cx,cz,tier,lod:T.name,meshes:[],bricks:[],pending:[],batches:[],dead:false,clearing:false};
   if(tier===0)makeDetailedChunk(cx,cz,chunk);
-  else{
-    makeFarChunk(cx,cz,chunk,T.step);
+  else makeFarBrickChunk(cx,cz,chunk,T.step);
+  // Les bâtiments en vraies pièces restent présents jusqu'à l'anneau intermédiaire.
+  // Leur matériau plastique complet évite l'aspect mat/étrange à proximité ; au loin,
+  // makeLowPolyChunk() a déjà généré une silhouette fusionnée.
+  if(tier<=1){
+    activeChunkBuild=chunk;chunk.richCity=true;
+    try{buildCityBricks(cx,cz,tier);flushChunkBatches(chunk);}
+    finally{chunk.richCity=false;activeChunkBuild=null;}
   }
   return chunk;
 }
@@ -656,23 +976,24 @@ function syncExtensionChunks(force){
 // Exécute les tâches de streaming dans un budget de temps (ms) par image — au moins une tâche par appel.
 function processChunkQueue(ms){
   if(!worldReady)return;
-  const t0=performance.now(),limit=ms==null?3.5:ms;
-  for(let i=0;i<24&&disposeQueue.length;i++)clearExtensionChunk(disposeQueue.shift());
+  const t0=performance.now(),limit=ms==null?3.5:ms;let loadedThisFrame=0;
+  for(let i=0;i<16&&disposeQueue.length;i++)clearExtensionChunk(disposeQueue.shift());
   do{
     if(waterQueue.length){
       const j=waterQueue.shift();
       if(!waterChunks.has(j.key))waterChunks.set(j.key,makeWaterChunk(j.cx,j.cz)||{meshes:[]});
     }else if(chunkQueue.length){
-      const job=chunkQueue.shift(),old=extensionChunks.get(job.key);
-      if(old&&old.tier===job.tier)continue;
-      const chunk=createExtensionChunk(job.cx,job.cz,job.tier);
-      extensionChunks.set(job.key,chunk);if(old)clearExtensionChunk(old);
-      if(job.tier===0)decorQueue.push({key:job.key,chunk});
+const job=chunkQueue.shift(),old=extensionChunks.get(job.key);
+       if(old&&old.tier===job.tier)continue;
+       const chunk=createExtensionChunk(job.cx,job.cz,job.tier);
+       extensionChunks.set(job.key,chunk);if(old)clearExtensionChunk(old);
+       if(job.tier===0)decorQueue.push({key:job.key,chunk});
+       loadedThisFrame++;if(loadedThisFrame>=4)break;
     }else if(decorQueue.length){
       const j=decorQueue.shift();
       if(j.chunk.dead||extensionChunks.get(j.key)!==j.chunk)continue;
       activeChunkBuild=j.chunk;
-      try{decorateChunk(j.chunk.cx,j.chunk.cz,j.chunk);}finally{activeChunkBuild=null;}
+      try{decorateChunk(j.chunk.cx,j.chunk.cz,j.chunk);flushChunkBatches(j.chunk);}finally{activeChunkBuild=null;}
     }else break;
   }while(performance.now()-t0<limit);
 }
@@ -683,11 +1004,17 @@ function terrMax(x0,z0,w,d){let m=0;
   return m;}
 const fits=(w,d,h,cx,y,cz)=>y>=terrMax(cx-w/2,cz-d/2,w,d)-.001&&!bricksNear(cx-w/2,cz-d/2,cx+w/2,cz+d/2).some(b=>overlap({x:cx,y,z:cz,w,d,h},b));
 function removeBrick(b){
-  scene.remove(b.g);b.g.traverse(o=>{if(o.isMesh&&o.material&&!o.material.userData.shared)o.material.dispose();});
+  const owner=b.chunkOwner;
+  if(b.pend){   // pièce instanciée : on la rend invisible (matrice nulle) au lieu de retirer un objet de la scène
+    const p=b.pend;p.dead=true;b.pend=null;
+    if(p.inst&&!(owner&&owner.clearing)){p.inst.setMatrixAt(p.index,ZERO_M);p.inst.instanceMatrix.needsUpdate=true;}
+  }else{
+    scene.remove(b.g);b.g.traverse(o=>{if(o.isMesh&&o.material&&!o.material.userData.shared)o.material.dispose();});
+  }
   const i=bricks[b.idx]===b?b.idx:bricks.indexOf(b);
   if(i>=0){const last=bricks.pop();if(last!==b){bricks[i]=last;last.idx=i;}}   // retrait en O(1) (l'ordre n'a pas d'importance)
-  gridRemove(b);
-  if(b.chunkOwner){const j=b.chunkOwner.bricks.indexOf(b);if(j>=0)b.chunkOwner.bricks.splice(j,1);b.chunkOwner=null;}
+  if(!b.noGrid)gridRemove(b);
+  if(owner){b.chunkOwner=null;if(!owner.clearing){const j=owner.bricks.indexOf(b);if(j>=0)owner.bricks.splice(j,1);}}   // chunk en cours de libération : pas de recherche O(n) par brique
   if(b.persisted)b.persisted.object=null;
 }
 function forgetPlacedBrick(b){

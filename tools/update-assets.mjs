@@ -221,7 +221,7 @@ async function downloadPart(id) {   // { text, library } | null
 }
 async function findLocal(file) { await indexAssets(); return localIndex.get(file.toLowerCase()) || null; }
 
-async function cmdFetch({ characters = true, world = true, extra = positional, dirSpec = optValue('--dir') } = {}) {
+async function cmdFetch({ characters = false, world = true, extra = positional, dirSpec = optValue('--dir') } = {}) {
   title('Téléchargement des pièces');
   const tasks = new Map();
   const addTask = (id, dir, origin, loose = false) => {
@@ -719,7 +719,7 @@ async function main() {
   if (!existsSync(ASSETS) && COMMAND !== 'help') { console.error(`${BAD} Dossier assets/ introuvable dans ${ROOT} (utilise --root <dossier du projet>).`); process.exit(2); }
   switch (COMMAND) {
     case 'all': return cmdAll();
-    case 'fetch': return cmdFetch({ characters: !flag('--world'), world: !flag('--characters') });
+    case 'fetch': return cmdFetch({ characters: flag('--characters'), world: !flag('--characters') });
     case 'catalog': return cmdCatalog();
     case 'mirror': return cmdMirror();
     case 'check': return cmdCheck();

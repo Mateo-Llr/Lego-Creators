@@ -42,6 +42,7 @@
     '6014b*':{wheel:true},
     '30285*':{wheel:true},
     '30391*':{wheel:true},
+    '105162p*':{wheel:true},
     '4624*':{wheel:true},
     // Jante 8 x 8 : aussi large que haute, l'axe (Z dans le .dat) ne se devine pas. Son connecteur « rim » reçoit le pneu.
     '74967*':{wheel:{axis:[0,0,1]},connectors:[{type:'rim',position:['mid','mid','mid']}]},

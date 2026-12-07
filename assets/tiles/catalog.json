@@ -12548,6 +12548,818 @@
       "category": "Plaques",
       "file": "3023b.dat",
       "library": "official"
+    },
+    {
+      "id": "108",
+      "name": "~Technic Shock Absorber 10L Damped, Spring (Obsolete)",
+      "category": "Pièces spéciales",
+      "file": "108.dat",
+      "library": "official"
+    },
+    {
+      "id": "109",
+      "name": "~Moved to 2910",
+      "category": "Pièces spéciales",
+      "file": "109.dat",
+      "library": "official"
+    },
+    {
+      "id": "17485",
+      "name": "Brick  2 x  2 Round with Pin Holes",
+      "category": "Briques",
+      "file": "17485.dat",
+      "library": "official"
+    },
+    {
+      "id": "3070",
+      "name": "~Moved to 3070a",
+      "category": "Pièces spéciales",
+      "file": "3070.dat",
+      "library": "official"
+    },
+    {
+      "id": "3176",
+      "name": "Plate  3 x  2 with Hole",
+      "category": "Plaques",
+      "file": "3176.dat",
+      "library": "official"
+    },
+    {
+      "id": "317626",
+      "name": "~_Plate  3 x  2 with Hole Black (Obsolete)",
+      "category": "Pièces spéciales",
+      "file": "317626.dat",
+      "library": "official"
+    },
+    {
+      "id": "3705",
+      "name": "Technic Axle  4",
+      "category": "Pièces spéciales",
+      "file": "3705.dat",
+      "library": "official"
+    },
+    {
+      "id": "370526",
+      "name": "~_Technic Axle  4 Black (Obsolete)",
+      "category": "Pièces spéciales",
+      "file": "370526.dat",
+      "library": "official"
+    },
+    {
+      "id": "371026",
+      "name": "~_Plate  1 x  4 Black (Obsolete)",
+      "category": "Pièces spéciales",
+      "file": "371026.dat",
+      "library": "official"
+    },
+    {
+      "id": "3749",
+      "name": "Technic Axle Pin",
+      "category": "Pièces spéciales",
+      "file": "3749.dat",
+      "library": "official"
+    },
+    {
+      "id": "4085c",
+      "name": "Plate  1 x  1 with Clip Vertical (Thick U-Clip)",
+      "category": "Plaques",
+      "file": "4085c.dat",
+      "library": "official"
+    },
+    {
+      "id": "4162916",
+      "name": "~_Minifig Hips and Legs (Complete) Dark Blue (Obsolete)",
+      "category": "Pièces spéciales",
+      "file": "4162916.dat",
+      "library": "official"
+    },
+    {
+      "id": "41770a",
+      "name": "Wing  2 x  4 Left without Chamfer",
+      "category": "Pièces spéciales",
+      "file": "41770a.dat",
+      "library": "official"
+    },
+    {
+      "id": "41770b",
+      "name": "Wing  2 x  4 Left with Chamfer",
+      "category": "Pièces spéciales",
+      "file": "41770b.dat",
+      "library": "official"
+    },
+    {
+      "id": "4180508",
+      "name": "~_Wing  2 x  3 Right Black (Obsolete)",
+      "category": "Pièces spéciales",
+      "file": "4180508.dat",
+      "library": "official"
+    },
+    {
+      "id": "4180536",
+      "name": "~_Wing  2 x  3 Left Black (Obsolete)",
+      "category": "Pièces spéciales",
+      "file": "4180536.dat",
+      "library": "official"
+    },
+    {
+      "id": "6141",
+      "name": "Plate  1 x  1 Round",
+      "category": "Plaques",
+      "file": "6141.dat",
+      "library": "official"
+    },
+    {
+      "id": "65249",
+      "name": "Technic Axle Pin Long without Friction with  2L Axle",
+      "category": "Pièces spéciales",
+      "file": "65249.dat",
+      "library": "official"
+    },
+    {
+      "id": "69945p01",
+      "name": "Animal Hermit Crab with 45 Degree Bar on Back with Black Eyes Pattern",
+      "category": "Pièces spéciales",
+      "file": "69945p01.dat",
+      "library": "official"
+    },
+    {
+      "id": "73825",
+      "name": "Bracket  1 x  1 -  2 x  1 Up",
+      "category": "Supports et équerres",
+      "file": "73825.dat",
+      "library": "official"
+    },
+    {
+      "id": "85861",
+      "name": "Plate  1 x  1 Round with Open Stud",
+      "category": "Plaques",
+      "file": "85861.dat",
+      "library": "official"
+    },
+    {
+      "id": "87087",
+      "name": "Brick  1 x  1 with Stud on 1 Side",
+      "category": "Briques",
+      "file": "87087.dat",
+      "library": "official"
+    },
+    {
+      "id": "89678",
+      "name": "Technic Pin  1/2 with Friction",
+      "category": "Pièces spéciales",
+      "file": "89678.dat",
+      "library": "official"
+    },
+    {
+      "id": "90509p01",
+      "name": "Minifig Ski 6L with Snowflakes Pattern",
+      "category": "Pièces spéciales",
+      "file": "90509p01.dat",
+      "library": "official"
+    },
+    {
+      "id": "99781",
+      "name": "Bracket  1 x  2 -  1 x  2 Down",
+      "category": "Supports et équerres",
+      "file": "99781.dat",
+      "library": "official"
+    },
+    {
+      "id": "11211",
+      "name": "Brick  1 x  2 with Two Studs on One Side",
+      "category": "Briques",
+      "file": "11211.dat",
+      "library": "official"
+    },
+    {
+      "id": "2450",
+      "name": "Plate  3 x  3 without Corner",
+      "category": "Plaques",
+      "file": "2450.dat",
+      "library": "official"
+    },
+    {
+      "id": "29119",
+      "name": "Slope Brick Curved  2 x  1 with Cutout Right",
+      "category": "Briques",
+      "file": "29119.dat",
+      "library": "official"
+    },
+    {
+      "id": "29120",
+      "name": "Slope Brick Curved  2 x  1 with Cutout Left",
+      "category": "Briques",
+      "file": "29120.dat",
+      "library": "official"
+    },
+    {
+      "id": "30029",
+      "name": "Car Base 10 x  4 x  2/3 with 4 x 2 Centre Well",
+      "category": "Pièces spéciales",
+      "file": "30029.dat",
+      "library": "official"
+    },
+    {
+      "id": "33909",
+      "name": "Plate  2 x  2 with 2 Studs on One Edge",
+      "category": "Plaques",
+      "file": "33909.dat",
+      "library": "official"
+    },
+    {
+      "id": "34103",
+      "name": "Plate  1 x  3 with  2 Studs Offset",
+      "category": "Plaques",
+      "file": "34103.dat",
+      "library": "official"
+    },
+    {
+      "id": "35480",
+      "name": "Plate  1 x  2 with Round Ends and 2 Open Studs",
+      "category": "Plaques",
+      "file": "35480.dat",
+      "library": "official"
+    },
+    {
+      "id": "3665a",
+      "name": "Slope Brick 45  2 x  1 Inverted without Inner Stopper Ring",
+      "category": "Briques",
+      "file": "3665a.dat",
+      "library": "official"
+    },
+    {
+      "id": "3794a",
+      "name": "Plate  1 x  2 without Groove with 1 Centre Stud",
+      "category": "Plaques",
+      "file": "3794a.dat",
+      "library": "official"
+    },
+    {
+      "id": "48183",
+      "name": "Wing  3 x  4 with  1 x  2 Cutout with Stud Notches",
+      "category": "Pièces spéciales",
+      "file": "48183.dat",
+      "library": "official"
+    },
+    {
+      "id": "48336",
+      "name": "Plate  1 x  2 with Handle Type 2",
+      "category": "Plaques",
+      "file": "48336.dat",
+      "library": "official"
+    },
+    {
+      "id": "49668",
+      "name": "Plate  1 x  1 with Tooth In-line",
+      "category": "Plaques",
+      "file": "49668.dat",
+      "library": "official"
+    },
+    {
+      "id": "5404",
+      "name": "Slope Brick 18  2 x  1 x  0.667",
+      "category": "Briques",
+      "file": "5404.dat",
+      "library": "official"
+    },
+    {
+      "id": "6806",
+      "name": "Arch  2 x  6 x  0.833 Inverted",
+      "category": "Pièces spéciales",
+      "file": "6806.dat",
+      "library": "official"
+    },
+    {
+      "id": "77844",
+      "name": "Plate  3 x  3 Corner",
+      "category": "Plaques",
+      "file": "77844.dat",
+      "library": "official"
+    },
+    {
+      "id": "1748",
+      "name": "Tile  1 x  2 Half Round",
+      "category": "Tuiles",
+      "file": "1748.dat",
+      "library": "official"
+    },
+    {
+      "id": "20482",
+      "name": "Tile  1 x  1 Round with Pin and Pin Hole",
+      "category": "Tuiles",
+      "file": "20482.dat",
+      "library": "official"
+    },
+    {
+      "id": "30925",
+      "name": "Plate  1 x  2 with Spoiler  1 x  4",
+      "category": "Plaques",
+      "file": "30925.dat",
+      "library": "official"
+    },
+    {
+      "id": "32064c",
+      "name": "Technic Brick  1 x  2 with Axlehole with Open Sides and Bottom Stud",
+      "category": "Briques",
+      "file": "32064c.dat",
+      "library": "official"
+    },
+    {
+      "id": "3386",
+      "name": "Plate  1 x  1 x  0.667 Half Round with Open Side Stud",
+      "category": "Plaques",
+      "file": "3386.dat",
+      "library": "official"
+    },
+    {
+      "id": "36840",
+      "name": "Bracket  1 x  1 -  1 x  1 Up",
+      "category": "Supports et équerres",
+      "file": "36840.dat",
+      "library": "official"
+    },
+    {
+      "id": "36841",
+      "name": "Bracket  1 x  1 -  1 x  1 Down",
+      "category": "Supports et équerres",
+      "file": "36841.dat",
+      "library": "official"
+    },
+    {
+      "id": "44861",
+      "name": "Plate  1 x  2 with Single Clip on Top (Thick C-Clip)",
+      "category": "Plaques",
+      "file": "44861.dat",
+      "library": "official"
+    },
+    {
+      "id": "47457",
+      "name": "Slope Brick Curved  2 x  2 x   2/3 Triple with Two Top Studs",
+      "category": "Briques",
+      "file": "47457.dat",
+      "library": "official"
+    },
+    {
+      "id": "5520",
+      "name": "Tile  2 x  2 with Rounded End",
+      "category": "Tuiles",
+      "file": "5520.dat",
+      "library": "official"
+    },
+    {
+      "id": "65509",
+      "name": "Plate  2 x  4 with Groove with  2 Studs",
+      "category": "Plaques",
+      "file": "65509.dat",
+      "library": "official"
+    },
+    {
+      "id": "6801",
+      "name": "Slope Brick Curved  6 x  1 x  1",
+      "category": "Briques",
+      "file": "6801.dat",
+      "library": "unofficial"
+    },
+    {
+      "id": "6813",
+      "name": "Suspension with Fender and Axlehole",
+      "category": "Pièces spéciales",
+      "file": "6813.dat",
+      "library": "unofficial"
+    },
+    {
+      "id": "79389",
+      "name": "Bracket  1 x  1 -  2 x  1 Down",
+      "category": "Supports et équerres",
+      "file": "79389.dat",
+      "library": "official"
+    },
+    {
+      "id": "85984",
+      "name": "Slope Brick 31  1 x  2 x  0.667",
+      "category": "Briques",
+      "file": "85984.dat",
+      "library": "official"
+    },
+    {
+      "id": "86996",
+      "name": "Plate  1 x  1 x  0.667",
+      "category": "Plaques",
+      "file": "86996.dat",
+      "library": "official"
+    },
+    {
+      "id": "87079",
+      "name": "Tile  2 x  4",
+      "category": "Tuiles",
+      "file": "87079.dat",
+      "library": "official"
+    },
+    {
+      "id": "92593",
+      "name": "Plate  1 x  4 with Two Studs",
+      "category": "Plaques",
+      "file": "92593.dat",
+      "library": "official"
+    },
+    {
+      "id": "99780",
+      "name": "Bracket  1 x  2 -  1 x  2 Up",
+      "category": "Supports et équerres",
+      "file": "99780.dat",
+      "library": "official"
+    },
+    {
+      "id": "1745",
+      "name": "Plate  1 x  2 Half Round with 1 Centre Stud",
+      "category": "Plaques",
+      "file": "1745.dat",
+      "library": "official"
+    },
+    {
+      "id": "24299",
+      "name": "Wing  2 x  2 Left",
+      "category": "Pièces spéciales",
+      "file": "24299.dat",
+      "library": "official"
+    },
+    {
+      "id": "24307",
+      "name": "Wing  2 x  2 Right",
+      "category": "Pièces spéciales",
+      "file": "24307.dat",
+      "library": "official"
+    },
+    {
+      "id": "43722a",
+      "name": "Wing  2 x  3 Right without Chamfer",
+      "category": "Pièces spéciales",
+      "file": "43722a.dat",
+      "library": "official"
+    },
+    {
+      "id": "43723b",
+      "name": "Wing  2 x  3 Left with Chamfer",
+      "category": "Pièces spéciales",
+      "file": "43723b.dat",
+      "library": "official"
+    },
+    {
+      "id": "85943",
+      "name": "Technic Brick  1 x  2 with Two Liftarms",
+      "category": "Briques",
+      "file": "85943.dat",
+      "library": "official"
+    },
+    {
+      "id": "15462",
+      "name": "Technic Axle  5 with Stop",
+      "category": "Pièces spéciales",
+      "file": "15462.dat",
+      "library": "official"
+    },
+    {
+      "id": "32123a",
+      "name": "Technic Bush  1/2 Smooth with Axle Hole Reduced",
+      "category": "Pièces spéciales",
+      "file": "32123a.dat",
+      "library": "official"
+    },
+    {
+      "id": "32123b",
+      "name": "Technic Bush 1/2 Smooth with Axle Hole Semi-Reduced",
+      "category": "Pièces spéciales",
+      "file": "32123b.dat",
+      "library": "official"
+    },
+    {
+      "id": "2445",
+      "name": "Plate  2 x 12",
+      "category": "Plaques",
+      "file": "2445.dat",
+      "library": "official"
+    },
+    {
+      "id": "10247",
+      "name": "Plate  2 x  2 with Hole and Complete Underside Rib",
+      "category": "Plaques",
+      "file": "10247.dat",
+      "library": "official"
+    },
+    {
+      "id": "30157a",
+      "name": "Plate  2 x  4 with Rounded Pins",
+      "category": "Plaques",
+      "file": "30157a.dat",
+      "library": "official"
+    },
+    {
+      "id": "41769a",
+      "name": "Wing  2 x  4 Right without Chamfer",
+      "category": "Pièces spéciales",
+      "file": "41769a.dat",
+      "library": "official"
+    },
+    {
+      "id": "16091",
+      "name": "Car Steering Wheel 2L Reinforced",
+      "category": "Pièces spéciales",
+      "file": "16091.dat",
+      "library": "official"
+    },
+    {
+      "id": "2817",
+      "name": "Plate  2 x  2 with Holes",
+      "category": "Plaques",
+      "file": "2817.dat",
+      "library": "official"
+    },
+    {
+      "id": "30391",
+      "name": "Tyre 14/ 50 x 17",
+      "category": "Pièces spéciales",
+      "file": "30391.dat",
+      "library": "official"
+    },
+    {
+      "id": "3062b",
+      "name": "Brick  1 x  1 Round with Hollow Stud",
+      "category": "Briques",
+      "file": "3062b.dat",
+      "library": "official"
+    },
+    {
+      "id": "32140",
+      "name": "Technic Beam  2 x  4 Liftarm Bent 90",
+      "category": "Pièces spéciales",
+      "file": "32140.dat",
+      "library": "official"
+    },
+    {
+      "id": "32530",
+      "name": "Technic Tile  1 x  2 with Two Holes",
+      "category": "Tuiles",
+      "file": "32530.dat",
+      "library": "official"
+    },
+    {
+      "id": "4032a",
+      "name": "Plate  2 x  2 Round with Axlehole",
+      "category": "Plaques",
+      "file": "4032a.dat",
+      "library": "official"
+    },
+    {
+      "id": "41747",
+      "name": "Wedge  2 x  6 Double Right",
+      "category": "Pièces spéciales",
+      "file": "41747.dat",
+      "library": "official"
+    },
+    {
+      "id": "41748",
+      "name": "Wedge  2 x  6 Double Left",
+      "category": "Pièces spéciales",
+      "file": "41748.dat",
+      "library": "official"
+    },
+    {
+      "id": "42610",
+      "name": "Wheel Rim  8 x 11.2 with Centre Groove",
+      "category": "Pièces spéciales",
+      "file": "42610.dat",
+      "library": "official"
+    },
+    {
+      "id": "4286",
+      "name": "Slope Brick 33  3 x  1",
+      "category": "Briques",
+      "file": "4286.dat",
+      "library": "official"
+    },
+    {
+      "id": "55981",
+      "name": "Wheel Rim 14 x 18 with Holes on Both Sides (Needs Work)",
+      "category": "Pièces spéciales",
+      "file": "55981.dat",
+      "library": "official"
+    },
+    {
+      "id": "60478",
+      "name": "Plate  1 x  2 with Handle on End",
+      "category": "Plaques",
+      "file": "60478.dat",
+      "library": "official"
+    },
+    {
+      "id": "6091",
+      "name": "Brick  2 x  1 x  1.333 with Curved Top",
+      "category": "Briques",
+      "file": "6091.dat",
+      "library": "official"
+    },
+    {
+      "id": "61678",
+      "name": "Slope Brick Curved  4 x  1",
+      "category": "Briques",
+      "file": "61678.dat",
+      "library": "official"
+    },
+    {
+      "id": "6187",
+      "name": "Bar  1 x  4 x  2",
+      "category": "Pièces spéciales",
+      "file": "6187.dat",
+      "library": "official"
+    },
+    {
+      "id": "63868",
+      "name": "Plate  1 x  2 with Clip Horizontal on End (Thick C-Clip)",
+      "category": "Plaques",
+      "file": "63868.dat",
+      "library": "official"
+    },
+    {
+      "id": "6558",
+      "name": "Technic Pin Long with Friction and Slot",
+      "category": "Pièces spéciales",
+      "file": "6558.dat",
+      "library": "official"
+    },
+    {
+      "id": "78256",
+      "name": "Plate  1 x  2 with Clip Vertical on End",
+      "category": "Plaques",
+      "file": "78256.dat",
+      "library": "official"
+    },
+    {
+      "id": "6632",
+      "name": "Technic Beam  3 x  0.5 Liftarm",
+      "category": "Pièces spéciales",
+      "file": "6632.dat",
+      "library": "official"
+    },
+    {
+      "id": "96910",
+      "name": "Tile  1 x  2 Chamfered with  2 Top Indentations",
+      "category": "Tuiles",
+      "file": "96910.dat",
+      "library": "official"
+    },
+    {
+      "id": "79491",
+      "name": "Plate  2 x  2 with Corner Round",
+      "category": "Plaques",
+      "file": "79491.dat",
+      "library": "official"
+    },
+    {
+      "id": "35787",
+      "name": "Tile  2 x  2 Triangular",
+      "category": "Tuiles",
+      "file": "35787.dat",
+      "library": "official"
+    },
+    {
+      "id": "5091",
+      "name": "Tile  1 x  2 Cut Left 45 Degree",
+      "category": "Tuiles",
+      "file": "5091.dat",
+      "library": "official"
+    },
+    {
+      "id": "5092",
+      "name": "Tile  1 x  2 Cut Right 45 Degree",
+      "category": "Tuiles",
+      "file": "5092.dat",
+      "library": "official"
+    },
+    {
+      "id": "50950",
+      "name": "Slope Brick Curved  3 x  1",
+      "category": "Briques",
+      "file": "50950.dat",
+      "library": "official"
+    },
+    {
+      "id": "5414",
+      "name": "Slope Brick Curved  4 x  1 with Cutout Right",
+      "category": "Briques",
+      "file": "5414.dat",
+      "library": "unofficial"
+    },
+    {
+      "id": "5415",
+      "name": "Slope Brick Curved  4 x  1 with Cutout Left",
+      "category": "Briques",
+      "file": "5415.dat",
+      "library": "unofficial"
+    },
+    {
+      "id": "66857",
+      "name": "Tile  2 x  4 with Rounded Ends",
+      "category": "Tuiles",
+      "file": "66857.dat",
+      "library": "official"
+    },
+    {
+      "id": "6929",
+      "name": "Slope Brick Curved  4 x  2 with Cutout Right",
+      "category": "Briques",
+      "file": "6929.dat",
+      "library": "unofficial"
+    },
+    {
+      "id": "6930",
+      "name": "Slope Brick Curved  4 x  2 with Cutout Left",
+      "category": "Briques",
+      "file": "6930.dat",
+      "library": "unofficial"
+    },
+    {
+      "id": "93273",
+      "name": "Slope Brick Curved  4 x  1 Double",
+      "category": "Briques",
+      "file": "93273.dat",
+      "library": "official"
+    },
+    {
+      "id": "23950",
+      "name": "Panel  1 x  3 x  1 with Rounded Corners",
+      "category": "Pièces spéciales",
+      "file": "23950.dat",
+      "library": "official"
+    },
+    {
+      "id": "30044",
+      "name": "Window  1 x  2 x  2.667 with Rounded Top",
+      "category": "Pièces spéciales",
+      "file": "30044.dat",
+      "library": "official"
+    },
+    {
+      "id": "105162p02",
+      "name": "Wheel 13.4 x 24 with Rubber Black Integral Smooth Racing Tyre with Yellow \"PIRELLI P ZERO\" Pattern",
+      "category": "Pièces spéciales",
+      "file": "105162p02.dat",
+      "library": "official"
+    },
+    {
+      "id": "105162p03",
+      "name": "Wheel 13.4 x 24 with Rubber Black Integral Smooth Racing Tyre with Red \"PIRELLI P ZERO\" Pattern",
+      "category": "Pièces spéciales",
+      "file": "105162p03.dat",
+      "library": "official"
+    },
+    {
+      "id": "105162p04",
+      "name": "Wheel 13.4 x 24 with Rubber Black Integral Smooth Racing Tyre with White \"PIRELLI P ZERO\" Pattern",
+      "category": "Pièces spéciales",
+      "file": "105162p04.dat",
+      "library": "official"
+    },
+    {
+      "id": "11477",
+      "name": "Slope Brick Curved  2 x  1",
+      "category": "Briques",
+      "file": "11477.dat",
+      "library": "official"
+    },
+    {
+      "id": "27263",
+      "name": "Tile  2 x  2 Corner without Corner",
+      "category": "Tuiles",
+      "file": "27263.dat",
+      "library": "official"
+    },
+    {
+      "id": "5093",
+      "name": "Slope Brick Curved  2 x  2 x  0.667 with Stud Notch Right",
+      "category": "Briques",
+      "file": "5093.dat",
+      "library": "official"
+    },
+    {
+      "id": "5095",
+      "name": "Slope Brick Curved  2 x  2 x  0.667 with Stud Notch Left",
+      "category": "Briques",
+      "file": "5095.dat",
+      "library": "official"
+    },
+    {
+      "id": "65426",
+      "name": "Wing  2 x  4 Right with Truncated Tip",
+      "category": "Pièces spéciales",
+      "file": "65426.dat",
+      "library": "official"
+    },
+    {
+      "id": "65429",
+      "name": "Wing  2 x  4 Left with Truncated Tip",
+      "category": "Pièces spéciales",
+      "file": "65429.dat",
+      "library": "official"
     }
   ]
 }

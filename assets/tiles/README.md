@@ -1,27 +1,39 @@
 # Catalogue des pièces constructibles
 
-Les fichiers LDraw `.dat` à proposer dans le menu doivent être placés dans ce dossier. À la racine du projet, lancez ensuite :
+Les fichiers LDraw `.dat` se placent dans `assets/tiles/`. Le catalogue `catalog.json` référence ces fichiers ; les connecteurs personnalisés déjà définis sont conservés par le scanner.
 
-```powershell
-node tools/update-assets.mjs
+Depuis la racine du projet :
+
+```bash
+node assets/update-assets.mjs catalog
+node assets/update-assets.mjs scan
+node assets/update-assets.mjs doctor
 ```
 
-Le script ajoute automatiquement les nouvelles pièces à `catalog.json`, en utilisant le nom du fichier comme identifiant et la description LDraw comme nom. Il met aussi à jour les catalogues des têtes, coiffures, jambes, casques et torses, puis télécharge les dépendances LDraw manquantes. Les entrées déjà présentes et leurs connecteurs personnalisés sont préservés.
+`scan` vérifie les lignes LDraw, les fichiers absents et les sous-pièces ayant une matrice de rotation/inclinaison. Il écrit `assets/tiles/scan-report.json`. Ce rapport est un diagnostic géométrique : il ne déclare pas automatiquement un trou comme connecteur, car un trou visuel n'est pas nécessairement fonctionnel.
 
-Les catégories sont déduites du nom LDraw. Ajustez `catalog.json` manuellement si une pièce doit être classée autrement. `node tools/update-assets.mjs --catalogs-only` actualise les catalogues sans réseau; `--force` force le nouveau téléchargement des dépendances.
+## Connecteurs personnalisés
 
-## Connecteurs déclarés à la main (optionnel)
-
-Quand la détection automatique se trompe sur une pièce, on peut ajouter des connecteurs dans son entrée :
+Quand l'analyse automatique ne reconnaît pas un connecteur, ajoutez-le à l'entrée correspondante de `catalog.json` :
 
 ```json
-"connectors": [
-  { "type": "socket", "position": [10, "max", 10], "axis": [0, 1, 0], "depth": 4 }
-],
-"connectorMode": "add"
+{
+  "type": "socket",
+  "role": "input",
+  "position": [10, "max", 10],
+  "axis": [0.35, 0.86, 0.37],
+  "up": [0, 0, 1],
+  "radius": 6,
+  "depth": 4
+}
 ```
 
-- `type` : `stud` (tenon), `socket` (creux), `bar`, `clip`. `role` se déduit du type (stud/bar = sortant, socket/clip = entrant).
-- `position` : en LDU, repère LDraw (Y vers le bas). Chaque valeur est un nombre ou `"min"` / `"max"` / `"center"` (boîte englobante : `"max"` en Y = le dessous de la pièce).
-- `axis` : direction qui sort de la pièce. Par défaut : tenon `[0,-1,0]` (vers le haut), creux `[0,1,0]` (ouvert vers le bas).
-- `connectorMode` : `"add"` (défaut) complète la détection, `"replace"` l'ignore.
+- `type` : `stud`, `socket`, `bar`, `clip`, `axle`, `axlehole`, `wpin`, `whole`, `tyre` ou `rim`.
+- `position` : coordonnées LDU dans le repère LDraw ; une coordonnée peut être un nombre ou `"min"`, `"max"`, `"center"`.
+- `axis` : direction unitaire (ou normalisée à la lecture) du connecteur, dans le repère de la pièce. Les axes inclinés sont pris en charge.
+- `up` : direction de référence pour l'orientation autour de l'axe. Elle est automatiquement projetée dans le plan perpendiculaire à `axis`.
+- `radius` et `depth` : rayon et profondeur en LDU.
+- `hole` / `rod` : précisent la nature d'un trou traversant ou d'une tige lorsqu'elle est pertinente.
+- `connectorMode` : `"add"` (défaut) ajoute les connecteurs déclarés ; `"replace"` remplace uniquement les types déclarés, en conservant les autres familles détectées.
+
+Les connecteurs doivent décrire une possibilité d'assemblage réelle, pas simplement un cercle visible dans le maillage. Pour les trous Technic, distinguez les trous ronds et les trous d'axe en croix.

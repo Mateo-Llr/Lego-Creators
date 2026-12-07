@@ -5,12 +5,14 @@
 'use strict';
 if(typeof THREE==='undefined'||typeof scene==='undefined'||typeof ground!=='function'||typeof blocked!=='function')return;
 
-const MAX_NPC=8,SPAWN_MIN=14,SPAWN_MAX=44,LEASH=70,MIN_GAP=3;
+const MAX_NPC=8,CITY_MAX_NPC=20,SPAWN_MIN=14,SPAWN_MAX=44,LEASH=70,MIN_GAP=3;
+const populationLimit=()=>window.BrickCities&&BrickCities.inCity(pl.x,pl.z)?CITY_MAX_NPC:MAX_NPC;
 // Vitesses calquées sur le joueur (marche 6,8 · course 11) : flâner ≈ marcher, fuir ≈ courir.
 const WALK_MIN=4.6,WALK_MAX=6.6,RUN_MIN=9.4,RUN_MAX=10.8,JUMP_V=10.5;
 const mix=(a,b,k)=>a+(b-a)*k,clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const NPC_SKINS=[0xFAC80A,0xF6D7B3,0xBB805A,0xAA7D55,0x8B5A3C,0x7A4A2B];
 const NPC_HAIRS=[0x1B2A34,0x352100,0x5F3109,0xD7BA8C,0xFAC80A,0xD67923,0xB40000,0x969696,0xFFFFFF,0x720012,0x441A91,0xFF9ECD,0x1E5AA8];
+const NO_POSE={aLx:0,aLz:0,aRx:0,aRz:0,lL:0,lR:0,upX:0,upY:0,upZ:0,hdX:0,hdY:0,hdZ:0,bodyY:0,bodyPitch:0,bodyRoll:0,sq:0};
 const rand=(a,b)=>a+Math.random()*(b-a),pick=a=>a[Math.floor(Math.random()*a.length)],chance=p=>Math.random()<p;
 const K=(r,dt)=>1-Math.exp(-r*dt);
 const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
@@ -37,6 +39,8 @@ function findSpot(self,minD,force){
   for(let i=0;i<18;i++){
     const a=Math.random()*6.2832,d=rand(minD,SPAWN_MAX),x=pl.x+Math.cos(a)*d,z=pl.z+Math.sin(a)*d;
     const g=spotHeight(x,z);if(g===null)continue;
+    // Dans une ville, la majorité des habitants apparaissent sur les avenues et trottoirs LEGO.
+    if(window.BrickCities&&BrickCities.inCity(pl.x,pl.z)&&Math.random()<.78&&!BrickCities.isRoad(x,z))continue;
     if(!force&&onScreen(x,g,z))continue;
     if(list.some(o=>o!==self&&Math.hypot(o.x-x,o.z-z)<MIN_GAP))continue;
     if(pending.some(o=>Math.hypot(o.x-x,o.z-z)<MIN_GAP))continue;
@@ -44,13 +48,41 @@ function findSpot(self,minD,force){
   }
   return null;
 }
-// Tête articulée : on pose un pivot au niveau du cou et on y rattache tête + coiffure/casque (la transformation monde est conservée).
+// Jonction du cou : position monde du connecteur (douille) qui reçoit le tenon du torse, dans la tête. null si introuvable.
+function neckJunction(head){
+  try{
+    const list=(head.userData&&head.userData.legoConnectors)||[];
+    head.updateWorldMatrix(true,true);
+    const box=new THREE.Box3().setFromObject(head).expandByScalar(.4);let best=null;
+    list.forEach(c=>{
+      if(c.type!=='socket'||c.role!=='input'||!Array.isArray(c.position)||!Array.isArray(c.axis)||Math.abs(c.axis[1])<=.8)return;
+      const raw=new THREE.Vector3(c.position[0],c.position[1],c.position[2]);
+      let p=head.localToWorld(raw.clone());
+      if(!box.containsPoint(p)&&typeof LDRAW_SCALE!=='undefined')p=head.localToWorld(raw.clone().multiplyScalar(LDRAW_SCALE));
+      if(box.containsPoint(p)&&(!best||p.y<best.y))best=p;
+    });
+    return best;
+  }catch(e){return null;}
+}
+// Taille : bas du torse (pièce 973*), là où il se raccorde aux hanches ; dans le repère du parent de `upper`.
+function waistPoint(n){
+  try{
+    let torso=null;n.upper.traverse(o=>{if(!torso&&o.userData&&/^973/i.test(String(o.userData.ldrawPart||'')))torso=o;});
+    if(!torso)return null;
+    const box=new THREE.Box3().setFromObject(torso);if(box.isEmpty())return null;
+    return n.upper.parent.worldToLocal(new THREE.Vector3((box.min.x+box.max.x)/2,box.min.y,(box.min.z+box.max.z)/2));
+  }catch(e){return null;}
+}
+const _rp=new THREE.Vector3();
+// Tête articulée : on pose un pivot au niveau du cou (la jonction réelle tête/torse) et on y rattache tête + coiffure/casque (la transformation monde est conservée).
 function rigHead(n){
   try{
+    if(n.upper){n.root.updateMatrixWorld(true);n.waist=waistPoint(n);if(n.waist)n.waist.x=n.upper.position.x,n.waist.z=n.upper.position.z;n.upperRest=n.upper.position.clone();}
     if(!n.head||!n.upper)return;
     n.root.updateMatrixWorld(true);
     const box=new THREE.Box3().setFromObject(n.head);if(box.isEmpty())return;
-    const c=new THREE.Vector3((box.min.x+box.max.x)/2,box.min.y+(box.max.y-box.min.y)*.12,(box.min.z+box.max.z)/2);
+    const neck=neckJunction(n.head);
+    const c=neck||new THREE.Vector3((box.min.x+box.max.x)/2,box.min.y+(box.max.y-box.min.y)*.12,(box.min.z+box.max.z)/2);
     n.upper.worldToLocal(c);
     const pivot=new THREE.Group();pivot.rotation.order='YXZ';pivot.position.copy(c);n.upper.add(pivot);pivot.updateMatrixWorld(true);
     [n.head,n.hair,n.helmet].forEach(o=>{if(o)pivot.attach(o);});
@@ -78,7 +110,7 @@ function spawn(force){
       lean:0,roll:0,stuck:0,turnLock:0,wave:0,waveK:0,waved:false,interest:true,t:Math.random()*10,hp:3,maxHp:3,hitFlash:0,
       lookYaw:0,lookPitch:0,glanceT:rand(.3,2),glanceYaw:0,glancePitch:0,watch:0,airK:0,air:false,jumpCd:0,jumpTries:0,sq:0,st:0,
       twist:0,dodgeT:0,dodgeDir:0,hazardCd:0,dead:false,flinch:0,panicK:0,stretchK:0,stretch:0,fleeSide:1,detour:0,detourT:0,regen:0,wasG:true,dir:0});
-    n.upperBaseY=n.upper?n.upper.position.y:0;n.greetCooldown=rand(0,12);n.baseColors=n.mats.map(m=>m.color&&m.color.clone());
+    n.upperBaseY=n.upper?n.upper.position.y:0;n.brain=window.CharAnim?CharAnim.createBrain({auto:true,waitMin:1.4,waitMax:4.5,firstMin:.8,firstMax:2.6}):null;n.reactT=0;n.reactId=0;n.greetCooldown=rand(0,12);n.baseColors=n.mats.map(m=>m.color&&m.color.clone());
     n.offY=n.root.position.y;n.root.rotation.order='YXZ';   // décalage pieds/sol calculé par la figurine : on le conserve
     rigHead(n);placeAt(n,s);scene.add(n.root);list.push(n);
   }).catch(error=>console.warn('[PNJ] Chargement de la figurine LEGO impossible :',error)).finally(()=>{
@@ -109,7 +141,7 @@ function tryStep(n,nx,nz){   // glisse le long des obstacles comme le joueur
   if(canStand(n,n.x,nz)){n.z=nz;return true;}
   return false;
 }
-function startIdle(n){n.state='idle';n.timer=rand(1.5,4.5);n.interest=chance(.6);n.waved=false;n.stretch=chance(.14)?rand(1.4,2.4):0;}
+function startIdle(n){n.state='idle';n.timer=rand(2.4,6.5);n.interest=chance(.6);n.waved=false;n.stretch=0;}   // les gestes d'attente (s'étirer, regarder autour, taper du pied…) viennent de anim.js
 function startWalk(n,away){
   n.state='walk';n.timer=rand(4,10);n.pace=rand(WALK_MIN,WALK_MAX);
   n.th=away!==undefined?away:n.h+rand(-1.6,1.6);
@@ -163,7 +195,7 @@ function updateNpc(n,dt){
       if(Math.abs(toPl)>.8)n.th=Math.atan2(dxp,dzp);
       if(!n.waved&&dp<7&&n.timer<2.6){n.wave=1.0;n.waved=true;n.greetCooldown=24;}
     }else if(Math.abs(n.lookYaw)>.85)n.th=n.h+n.lookYaw*.5;   // regard très de côté : le corps suit
-    if(n.timer<=0&&n.wave<=0)startWalk(n);
+    if(n.timer<=0&&n.wave<=0&&(!n.brain||!n.brain.id||n.timer<-3))startWalk(n);   // un geste commencé se termine avant de repartir
   }else if(n.state==='walk'){
     target=n.pace;
     n.th+=rand(-1,1)*dt*.9;   // flânerie : le cap dérive doucement
@@ -177,6 +209,7 @@ function updateNpc(n,dt){
     if(n.timer<=0){if(dp>12||playerDead)startIdle(n);else n.timer=1;}
   }
   n.wave=Math.max(0,n.wave-dt);
+  if(n.reactT>0){n.reactT-=dt;if(n.reactT<=0&&n.brain&&n.state==='idle'&&n.wave<=0&&!n.dead)n.brain.play(n.reactId);}
 
   // cap : rotation douce vers le cap voulu
   const prevH=n.h;
@@ -238,6 +271,9 @@ function updateNpc(n,dt){
   const pk=n.panicK*(1-A*.4);                // panique : bras en l'air qui s'agitent
   a0x=mix(a0x,-2.2+Math.sin(n.t*15)*.55,pk);a1x=mix(a1x,-2.2-Math.sin(n.t*15)*.55,pk);a0z=mix(a0z,-.55,pk);a1z=mix(a1z,.55,pk);
   const fl=n.flinch;a0z-=fl*.6;a1z+=fl*.6;   // sursaut quand on le frappe : bras écartés
+  const AP=n.brain?n.brain.update(dt,n.sp,n.h,A,sw,n.wave>0||n.panicK>.15||fl>.2||n.hitFlash>0):(window.CharAnim?CharAnim.ZERO:NO_POSE);
+  a0x+=AP.aLx;a1x+=AP.aRx;a0z+=AP.aLz;a1z+=AP.aRz;
+  if(n.uAL){n.uAL.value+=AP.lL*.62;n.uAR.value+=AP.lR*.62;}
   if(n.arms[0]){n.arms[0].rotation.x=a0x;n.arms[0].rotation.z=a0z;}
   if(n.arms[1]){n.arms[1].rotation.x=a1x;n.arms[1].rotation.z=a1z;}
 
@@ -245,29 +281,48 @@ function updateNpc(n,dt){
   n.lean+=((n.sp*.016+run*.04)-n.lean)*K(9,dt);
   n.roll+=(clamp(-turnRate*.03*sf,-.12,.12)-n.roll)*K(8,dt);   // se couche dans les virages
   n.sq+=(0-n.sq)*K(11,dt);n.st+=(clamp(n.vy*.008,-.07,.09)-n.st)*K(14,dt);
-  const sc=n.sq+n.st+Math.sin(n.t*2)*.006*calm;
+  const sc=n.sq+n.st+Math.sin(n.t*2)*.006*calm+AP.sq;
   if(n.upper){
     n.twist=(n.twist||0)+((-sw*.16*(1-A)*Math.min(1,sf))-(n.twist||0))*K(16,dt);
-    n.upper.rotation.y=n.twist;
-    n.upper.rotation.x=-fl*.35+sk*-.12+Math.sin(n.t*1.9)*.012*calm;
+    n.upper.rotation.y=n.twist+AP.upY;
+    n.upper.rotation.x=-fl*.35+sk*-.12+Math.sin(n.t*1.9)*.012*calm+AP.upX;
+    n.upper.rotation.z=AP.upZ;
     n.upper.position.y=n.upperBaseY+Math.sin(n.t*1.9)*.012*calm;
+    if(n.waist&&n.upperRest){   // se penche et se tord depuis la taille, pas depuis l'origine du buste
+      _rp.copy(n.upperRest);_rp.y=n.upper.position.y;
+      n.upper.position.copy(_rp.sub(n.waist).applyQuaternion(n.upper.quaternion).add(n.waist));
+    }
   }
   if(n.headPivot){
-    n.headPivot.rotation.set(n.lookPitch-fl*.25-sk*.3,n.lookYaw-n.twist*.8,Math.sin(n.t*.9+n.phase)*.03*calm+(n.wave>0?.1:0));   // contre-rotation : la tête reste stable pendant la torsion
+    n.headPivot.rotation.set(n.lookPitch-fl*.25-sk*.3+AP.hdX,n.lookYaw-n.twist*.8+AP.hdY,Math.sin(n.t*.9+n.phase)*.03*calm+(n.wave>0?.1:0)+AP.hdZ);   // contre-rotation : la tête reste stable pendant la torsion
   }
 
-  n.root.rotation.set(n.lean,n.h,n.roll+Math.sin(n.phase)*.035*sf*(1-A));
+  n.root.rotation.set(n.lean+AP.bodyPitch,n.h,n.roll+Math.sin(n.phase)*.035*sf*(1-A)+AP.bodyRoll);
   n.root.scale.set(1-sc*.5,1+sc,1-sc*.5);
-  n.root.position.set(n.x,n.vis+(n.offY||0)+Math.abs(Math.sin(n.phase))*.07*sf*(1-A),n.z);
+  n.root.position.set(n.x,n.vis+(n.offY||0)+Math.abs(Math.sin(n.phase))*.07*sf*(1-A)+Math.max(0,AP.bodyY),n.z);
 }
 
+let seenPlayerEmote=null;
+function reactToPlayerEmote(){   // le joueur fait coucou / danse / applaudit : les curieux proches répondent
+  const pa=window.PlayerAnim;if(!pa)return;
+  if(seenPlayerEmote===null){seenPlayerEmote=pa.seq;return;}
+  if(pa.seq===seenPlayerEmote)return;
+  seenPlayerEmote=pa.seq;
+  const name=window.CharAnim?CharAnim.emoteName(pa.id):'';
+  const answer={wave:'wave',bow:'bow',dance:'cheer',cheer:'cheer',clap:'clap'}[name];if(!answer)return;
+  for(const n of list){
+    if(n.state!=='idle'||!n.interest||n.dead||Math.hypot(pl.x-n.x,pl.z-n.z)>11||chance(.3))continue;
+    n.reactId=CharAnim.emoteId(answer);n.reactT=rand(.5,1.6);
+  }
+}
 function update(dt){
   updateDebris(dt);if(!started||!enabled)return;
+  reactToPlayerEmote();
   if(lastSeed!==seed){clearAll();lastSeed=seed;firstBatch=true;}   // nouveau monde : nouveaux habitants
   spawnCd-=dt;
-  if(list.length+pending.length<MAX_NPC&&(firstBatch||spawnCd<=0)){
+  if(list.length+pending.length<populationLimit()&&(firstBatch||spawnCd<=0)){
     if(!spawn(firstBatch))spawnCd=.4;else spawnCd=firstBatch ? .15 : 1.2;
-    if(list.length+pending.length>=MAX_NPC)firstBatch=false;
+    if(list.length+pending.length>=populationLimit())firstBatch=false;
   }
   const hazards=collectHazards();
   if(hazards.length)for(const n of list.slice())hazardInteract(n,hazards,dt);   // véhicules & co : esquive, choc, dégâts

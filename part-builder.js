@@ -156,6 +156,8 @@ const RigidBody=(()=>{
   let lastReport=null;                              // dernier bilan de chooseCandidate() : lu par le menu « Jonctions » (connector-debug.js)
   let parts=[],selectedId=null,selected=null,ghost=null,ghostKey='',lastCandidate=null,loading=new Map();
   let pendingAssembly=null,assemblyGhosts=[];
+  let slideDrag=null;
+  let aimRay=null,aimHitDistance=Infinity;           // rayon de visée du dernier pickTarget() : sert à poser une pièce n'importe où le long d'un axe                              // glissement Technic en cours (clic molette) : voir beginSlide()
   const fallingAssemblies=new Set();
   const remotePending=new Set(),remoteRemoved=new Set(),remoteLatest=new Map();
   const PHYSICS={gravity:26,maxFall:40,connectorTolerance:.22,supportTolerance:.06,maxLift:2.4,anchorTolerance:.3};
@@ -294,13 +296,28 @@ const RigidBody=(()=>{
       return {min:box.min.toArray(),max:box.max.toArray()};
     });
 
+    // Un trou traversant (ou un axe) compte pour UN élément, pas un par extrémité : 2 trous d'axe ne s'affichent plus « 4 trous d'axe ».
+    const lineCount=list=>{
+      const lines=new Map();
+      list.forEach(c=>{
+        const a=c.axis.map(v=>Math.round(v)),k=a.map(Math.abs).join(',')+'|'+[0,1,2].filter(i=>!a[i]).map(i=>Math.round(c.position[i]*20)).join(',');
+        const e=lines.get(k)||{plus:0,minus:0};if(a[0]+a[1]+a[2]>0)e.plus++;else e.minus++;lines.set(k,e);
+      });
+      let total=0;lines.forEach(e=>{total+=Math.max(e.plus,e.minus);});return total;
+    };
     const summary={
-      studs:connectors.filter(c=>c.type==='stud'&&c.role==='output').length,
-      sockets:connectors.filter(c=>c.type==='socket'&&c.role==='input').length,
-      bars:connectors.filter(c=>c.type==='bar'&&c.role==='output').length,
-      clips:connectors.filter(c=>c.type==='clip'&&c.role==='input').length,
+      studs:connectors.filter(c=>c.type==='stud'&&c.role==='output'&&!c.rod).length,
+      sockets:connectors.filter(c=>c.type==='socket'&&c.role==='input'&&!c.hole).length,
+      offGridSockets:connectors.filter(c=>c.type==='socket'&&c.role==='input'&&c.offGrid).length,
+      // Barres et pinces en pleine pièce : un connecteur par sens (axe +/−), mais une seule barre / pince physique.
+      bars:lineCount(connectors.filter(c=>c.type==='bar'&&c.role==='output')),
+      clips:new Set(connectors.filter(c=>c.type==='clip'&&c.role==='input').map(c=>c.position.map(v=>Math.round(v*10)).join(','))).size,
       wheelPins:connectors.filter(c=>c.type==='wpin'&&c.role==='output').length,
       wheelHoles:connectors.filter(c=>c.type==='whole'&&c.role==='input').length,
+      axles:lineCount(connectors.filter(c=>c.type==='axle')),
+      axleHoles:lineCount(connectors.filter(c=>c.type==='axlehole')),
+      pinHoles:lineCount(connectors.filter(c=>c.type==='socket'&&c.hole)),
+      pins:lineCount(connectors.filter(c=>c.type==='stud'&&c.rod)),
       tyres:connectors.filter(c=>c.type==='tyre').length,
       rims:connectors.filter(c=>c.type==='rim').length,
       total:connectors.length
@@ -466,14 +483,28 @@ const RigidBody=(()=>{
       tyre:{role:'input',radius:10,axis:[0,0,1]},    // alésage d'un pneu (déclaration manuelle : position au centre de la pièce)
       rim:{role:'output',radius:10,axis:[0,0,1]}     // flasque d'une jante
     };
-    const added=declared.map((c,i)=>{
-      const d=defaults[c.type],axis=c.axis||d.axis,radius=c.radius||d.radius;
+    const added=declared.filter(c=>c&&defaults[c.type]&&Array.isArray(c.position)&&c.position.length===3).map((c,i)=>{
+      const d=defaults[c.type],rawAxis=c.axis||d.axis;
+      const axis=new THREE.Vector3(...rawAxis);
+      if(!Number.isFinite(axis.lengthSq())||axis.lengthSq()<1e-10)return null;
+      axis.normalize();
+      // Construit un repère orthonormé même pour un connecteur incliné (pas seulement X/Y/Z).
+      let up=new THREE.Vector3(...(c.up||[0,1,0]));
+      up.addScaledVector(axis,-up.dot(axis));
+      if(up.lengthSq()<1e-8){
+        up.set(1,0,0).addScaledVector(axis,-axis.x);
+        if(up.lengthSq()<1e-8)up.set(0,0,1).addScaledVector(axis,-axis.z);
+      }
+      up.normalize();
+      const radius=Number.isFinite(c.radius)&&c.radius>0?c.radius:d.radius;
       return {
         name:'catalog-'+c.type+'-'+i,face:'catalog',type:c.type,role:c.role||d.role,
-        position:c.position.map(pick),axis,up:Math.abs(axis[1])>.5?[0,0,1]:[0,1,0],
-        radius,diameter:radius*2,depth:c.depth===undefined?4:c.depth,confidence:1
+        position:c.position.map(pick),axis:axis.toArray(),up:up.toArray(),
+        radius,diameter:radius*2,depth:Number.isFinite(c.depth)?Math.max(0,c.depth):4,
+        confidence:Number.isFinite(c.confidence)?c.confidence:1,hole:!!c.hole,rod:!!c.rod,
+        fit:Number.isFinite(c.fit)?c.fit:0
       };
-    });
+    }).filter(Boolean);
     if(entry.connectorMode==='replace'){
       // "replace" remplace uniquement les familles explicitement décrites dans le catalogue.
       // Les autres familles restent détectées depuis le vrai maillage LDraw : par exemple
@@ -492,7 +523,7 @@ const RigidBody=(()=>{
   }
 
   function worldConnector(object,connector){
-    object.updateMatrixWorld(true);
+    object.updateWorldMatrix(true,true);   // ancêtres compris : une pièce d'un assemblage en chute / d'un véhicule dépend de la matrice de son parent
     const position=new THREE.Vector3(...connector.position).applyMatrix4(object.matrixWorld);
     const axis=new THREE.Vector3(...connector.axis).transformDirection(object.matrixWorld).normalize();
     return {connector,position,axis};
@@ -536,7 +567,7 @@ const RigidBody=(()=>{
     return list;
   }
   function worldBoxes(object){
-    object.updateMatrixWorld(true);
+    object.updateWorldMatrix(true,true);   // idem : sans cela, la matrice du parent (assemblage physique) pouvait avoir une image de retard
     const matrix=object.matrixWorld.clone();
     return localBoxesOf(object).map(localBox=>{
       const worldBox=localBox.clone().applyMatrix4(matrix);
@@ -553,6 +584,45 @@ const RigidBody=(()=>{
     object.updateMatrixWorld(true);
     const local=aim.clone().applyMatrix4(object.matrixWorld.clone().invert());
     return localBoxesOf(object).some(box=>box.distanceToPoint(local)<=tolerance);
+  }
+
+  // Une boîte locale transformée par une rotation quelconque a une AABB monde bien plus grande qu'elle : lire `box.max.y` / `box.min.x`
+  // donnait un « sol » trop haut (et trop large) sous une pièce inclinée. Ces deux fonctions donnent la vraie géométrie.
+  function boxIsAxisAligned(box){
+    const o=box._oriented;
+    if(!o)return true;
+    if(o.axisAligned===undefined){
+      const e=o.matrix.elements;let ok=true;
+      for(let c=0;c<3;c++)if(Math.max(Math.abs(e[c*4]),Math.abs(e[c*4+1]),Math.abs(e[c*4+2]))<.9995)ok=false;
+      o.axisAligned=ok;
+      if(!ok)o.inverse=o.matrix.clone().invert();
+    }
+    return o.axisAligned;
+  }
+  // Intervalle de hauteurs [lo, hi] occupé par la boîte sur la verticale (x, z), ou null si la verticale la rate. Boîte orientée uniquement.
+  function verticalSpan(box,x,z){
+    const o=box._oriented,e=o.inverse.elements,lb=o.localBox;
+    const a=[e[0]*x+e[8]*z+e[12],e[1]*x+e[9]*z+e[13],e[2]*x+e[10]*z+e[14]];   // point local de la verticale à y = 0
+    const b=[e[4],e[5],e[6]];                                                     // variation du point local par unité de hauteur
+    const lo=[lb.min.x,lb.min.y,lb.min.z],hi=[lb.max.x,lb.max.y,lb.max.z];
+    let y0=-Infinity,y1=Infinity;
+    for(let k=0;k<3;k++){
+      if(Math.abs(b[k])<1e-9){if(a[k]<lo[k]||a[k]>hi[k])return null;continue;}
+      let t0=(lo[k]-a[k])/b[k],t1=(hi[k]-a[k])/b[k];
+      if(t0>t1){const t=t0;t0=t1;t1=t;}
+      y0=Math.max(y0,t0);y1=Math.min(y1,t1);
+      if(y0>y1)return null;
+    }
+    return {lo:y0,hi:y1};
+  }
+  // Dessus de `box` sous la verticale (x, z) si ce dessus est ≤ limit : un nombre, -Infinity si rien, et pour une boîte alignée on garde le test AABB.
+  function boxTopAt(box,x,z,limit,tol=0){
+    if(boxIsAxisAligned(box)){
+      if(x>=box.min.x-tol&&x<=box.max.x+tol&&z>=box.min.z-tol&&z<=box.max.z+tol&&box.max.y<=limit)return box.max.y;
+      return -Infinity;
+    }
+    const span=verticalSpan(box,x,z);
+    return span&&span.hi<=limit?span.hi:-Infinity;
   }
 
   // Intersection exacte entre une boîte locale transformée (OBB) et une AABB monde.
@@ -676,8 +746,14 @@ const RigidBody=(()=>{
 
   function placedDataFor(object){
     let data=placedCollisionData.get(object);
-
-    if(!data){
+    if(!data){data=buildPlacedData(object);placedCollisionData.set(object,data);}
+    return data;
+  }
+  // Pièce en mouvement (assemblage qui tombe, véhicule) : son cache de collision est périmé dès qu'elle bouge, on le reconstruit à la demande.
+  const dataNow=object=>dynamicObjects.has(object)?buildPlacedData(object):placedDataFor(object);
+  function buildPlacedData(object){
+    let data;
+    {
       const boxes=worldBoxes(object);
       const entries=boxes.map(box=>({box,shrunk:shrink(box),oriented:box._oriented}));
       const cells=new Map();
@@ -705,9 +781,7 @@ const RigidBody=(()=>{
         cells,
         oversized
       };
-      placedCollisionData.set(object,data);
     }
-
     return data;
   }
 
@@ -748,7 +822,7 @@ const RigidBody=(()=>{
   const CONN_CELL=2;   // ≥ tolérance maximale d'un emboîtement
   const cellCoord=v=>Math.floor(v/CONN_CELL);
   function connectorRecords(object){
-    object.updateMatrixWorld(true);
+    object.updateWorldMatrix(true,true);
     return (object.userData.partConnectors||[]).map(connector=>({
       object,connector,
       position:new THREE.Vector3(...connector.position).applyMatrix4(object.matrixWorld),
@@ -774,24 +848,67 @@ const RigidBody=(()=>{
     }
     return false;
   }
+  // ---------- Technic : emboîtements coulissants (axe / pion dans un trou) ----------
+  // Un axe ou un pion (`rod`) dans un trou (`hole`) n'est pas figé à une profondeur : il coulisse le long du trou. On ne compare donc plus
+  // les extrémités (comme recordsLinked) mais les tronçons : même droite, recouvrement non nul. La longueur d'emboîtement est `depth`
+  // (axe : longueur de tout l'axe ; trou : longueur du trou).
+  const SLIDE_PARALLEL=.985,SLIDE_LATERAL=.12,SLIDE_LINK_OVERLAP=.12,SLIDE_KEEP_OVERLAP=.4;
+  const isSlidePair=(a,b)=>!!((a.rod&&b.hole)||(a.hole&&b.rod));
+  const _s1=new THREE.Vector3(),_s2=new THREE.Vector3();
+  // Tronçon de `rod` dans le repère du trou (u = profondeur depuis l'entrée du trou, vers l'intérieur), ou null si ce n'est pas la même droite.
+  function slideSpan(rod,hole){
+    if(rod.object===hole.object||!BrickConnectors.canConnect(rod.connector,hole.connector))return null;
+    const R=rod.connector.depth||0,L=hole.connector.depth||0;
+    if(!(R>0&&L>0))return null;
+    const k=rod.axis.dot(hole.axis);
+    if(Math.abs(k)<SLIDE_PARALLEL)return null;
+    _s1.subVectors(rod.position,hole.position);
+    const along=_s1.dot(hole.axis);
+    if(_s2.copy(_s1).addScaledVector(hole.axis,-along).length()>SLIDE_LATERAL)return null;
+    const u0=-along,u1=u0+R*k;
+    return {lo:Math.min(u0,u1),hi:Math.max(u0,u1),L,R};
+  }
+  const slideOverlap=span=>Math.min(span.hi,span.L)-Math.max(span.lo,0);
+  function slideEngaged(rod,hole,min=SLIDE_LINK_OVERLAP){
+    const span=slideSpan(rod,hole);
+    return !!span&&slideOverlap(span)>=Math.min(min,span.L,span.R)-1e-6;
+  }
+
   function recordsLinked(a,b,floor,pad){
     if(a.object===b.object||!BrickConnectors.canConnect(a.connector,b.connector))return false;
+    if(isSlidePair(a.connector,b.connector))return false;      // axe dans un trou : liaison coulissante (voir slideEngaged)
     if(a.axis.dot(b.axis)>-.72)return false;
     // connect() enfonce les deux connecteurs d'une profondeur commune : on tolère précisément cette profondeur.
     const insertion=Math.min(a.connector.depth||0,b.connector.depth||0);
     return a.position.distanceTo(b.position)<=Math.max(floor,insertion*1.35+pad);
   }
-  function placedRecords(object){
-    const data=placedDataFor(object);
+  function placedRecords(object,known){
+    const data=known||placedDataFor(object);
     if(!data.records){data.records=connectorRecords(object);data.grid=recordGrid(data.records);data.recordMatrix=object.matrixWorld.elements.slice();}
     return data;
   }
-  function hasPhysicalConnectorEngagement(obstacleObject,childRecords){
-    const data=placedRecords(obstacleObject);
+  function hasPhysicalConnectorEngagement(obstacleObject,childRecords,known){
+    const data=placedRecords(obstacleObject,known);
     // Un connecteur à plus de CONN_CELL de la pièce ne peut pas s'y emboîter : inutile de fouiller la grille.
     if(!data.linkBounds)data.linkBounds=data.bounds.clone().expandByScalar(CONN_CELL+.5);
     const zone=data.linkBounds;
     return childRecords.some(child=>zone.containsPoint(child.position)&&forNearbyRecords(data.grid,child.position,other=>recordsLinked(other,child,.28,.10)));
+  }
+
+  // Le sous-ensemble axe / trou d'une pièce posée est mis en cache avec ses autres données de collision.
+  function slideEngagedWith(obstacleObject,childRecords,known){
+    const data=placedRecords(obstacleObject,known);
+    if(data.slide===undefined)data.slide=data.records.filter(r=>r.connector.rod||r.connector.hole);
+    if(!data.slide.length)return false;
+    for(const c of childRecords){
+      const cr=c.connector.rod,ch=c.connector.hole;
+      if(!cr&&!ch)continue;
+      for(const o of data.slide){
+        if(cr&&o.connector.hole&&slideEngaged(c,o))return true;
+        if(ch&&o.connector.rod&&slideEngaged(o,c))return true;
+      }
+    }
+    return false;
   }
 
   let obstacleCache=null,obstacleCacheRevision=-1;
@@ -820,15 +937,41 @@ const RigidBody=(()=>{
     };
   }
 
+  // Relief sous une boîte INCLINÉE : seules comptent les cases que son empreinte au sol recouvre vraiment (l'AABB de son rectangle
+  // tourné déborde de plusieurs cases : une marche voisine soulevait ou bloquait la pièce alors qu'elle ne la touchait pas).
+  function terrainTopUnderOriented(box){
+    const o=box._oriented,lb=o.localBox,pts=[];
+    for(let i=0;i<8;i++)pts.push(new THREE.Vector3(i&1?lb.max.x:lb.min.x,i&2?lb.max.y:lb.min.y,i&4?lb.max.z:lb.min.z).applyMatrix4(o.matrix));
+    const hull=hull2D(pts);
+    if(hull.length<3)return terrainTop(box.min.x,box.min.z,box.max.x,box.max.z);
+    const i0=Math.floor(box.min.x+HALF+.001),j0=Math.floor(box.min.z+HALF+.001);
+    const i1=Math.max(i0+1,Math.ceil(box.max.x+HALF-.001)),j1=Math.max(j0+1,Math.ceil(box.max.z+HALF-.001));
+    let top=0;
+    for(let ix=i0;ix<i1;ix++)for(let iz=j0;iz<j1;iz++){
+      const level=cellL(ix,iz);
+      if(!(level>=1)||level*P<=top)continue;
+      // case [x0,x1]×[z0,z1] contre l'enveloppe convexe : axe de séparation parmi les arêtes de l'enveloppe (les axes x et z sont déjà testés par l'AABB)
+      const x0=ix-HALF+.001,x1=ix-HALF+1-.001,z0=iz-HALF+.001,z1=iz-HALF+1-.001;
+      let separated=false;
+      for(let k=0;k<hull.length&&!separated;k++){
+        const a=hull[k],b=hull[(k+1)%hull.length],nx=b.z-a.z,nz=-(b.x-a.x);   // normale extérieure (enveloppe en sens anti-horaire)
+        let best=Infinity;
+        for(const cx of [x0,x1])for(const cz of [z0,z1]){const d=(cx-a.x)*nx+(cz-a.z)*nz;if(d<best)best=d;}
+        if(best>1e-6)separated=true;
+      }
+      if(!separated)top=level*P;
+    }
+    return top;
+  }
   function terrainHeightForBox(box,cache){
     const key=[
       box.min.x,box.min.z,
       box.max.x,box.max.z
-    ].map(v=>Math.round(v*1000)).join('|');
+    ].map(v=>Math.round(v*1000)).join('|')+(boxIsAxisAligned(box)?'':'|o'+box._oriented.matrix.elements.slice(0,11).map(v=>Math.round(v*1000)).join(','));
 
     if(cache.has(key))return cache.get(key);
 
-    const height=terrainTop(box.min.x,box.min.z,box.max.x,box.max.z);
+    const height=boxIsAxisAligned(box)?terrainTop(box.min.x,box.min.z,box.max.x,box.max.z):terrainTopUnderOriented(box);
 
     cache.set(key,height);
 
@@ -932,15 +1075,24 @@ const RigidBody=(()=>{
     const tyre=!!childConnector&&childConnector.type==='tyre';
     const marginSelf=tyre?tyreClearance():EPS,marginOther=tyre?tyreClearance()*.75:.015;
 
-    // Autres pièces posées.
+    // Autres pièces posées. La pièce SUPPORT, si elle est en mouvement (assemblage qui tombe, véhicule), n'est pas dans la liste d'obstacles
+    // (collisionObstacles écarte les pièces dynamiques) : une pose qui s'enfonçait dans elle n'était donc jamais refusée. On l'ajoute, avec des
+    // boîtes recalculées à sa position actuelle.
+    let obstacles=context.obstacles;
+    if(parentObject&&parentObject.userData&&parentObject.userData.partPlacement&&dynamicObjects.has(parentObject)){
+      const cache=context.dynamicParents||(context.dynamicParents=new Map());
+      let entry=cache.get(parentObject);
+      if(!entry){entry={object:parentObject,...buildPlacedData(parentObject)};cache.set(parentObject,entry);}
+      obstacles=obstacles.concat([entry]);
+    }
     let childRecords=null;
     const shrunkCandidates=[];
-    for(const obstacle of context.obstacles){
+    for(const obstacle of obstacles){
       if(!candidateBounds.intersectsBox(obstacle.bounds))continue;
       // Un emboîtement compatible et réellement aligné est une liaison mécanique : les boîtes de collision
       // remplissent les creux, on ne rejette donc pas la pose à cause de la pièce qui la supporte.
       if(!childRecords)childRecords=connectorRecords(object);
-      if(hasPhysicalConnectorEngagement(obstacle.object,childRecords))continue;
+      if(hasPhysicalConnectorEngagement(obstacle.object,childRecords,obstacle)||slideEngagedWith(obstacle.object,childRecords,obstacle))continue;
       for(let bi=0;bi<candidateBoxes.length;bi++){
         const box=candidateBoxes[bi];
         if(!box.intersectsBox(obstacle.bounds))continue;
@@ -1082,6 +1234,7 @@ const RigidBody=(()=>{
 
   function pickTarget(){
     rc.setFromCamera(mouse,cam);
+    aimRay=null;
 
     const partHit=pickPartHit(rc);
 
@@ -1110,6 +1263,7 @@ const RigidBody=(()=>{
     }
 
     if(!hit)return null;
+    aimRay=rc.ray.clone();aimHitDistance=hit.distance;
 
     if(kind==='terrain'){
       const n=hit.face.normal;
@@ -1144,9 +1298,28 @@ const RigidBody=(()=>{
     if(hit.face){
       // Flanc vertical (hors tenon) : on pose la pièce à côté, au lieu de chercher un connecteur sur le dessus.
       const n=hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
-      if(Math.abs(n.y)<.5){
+      // « Flanc » = face verticale SANS connecteur tourné vers elle. Une pièce couchée, inclinée ou tournée par la physique présente sa face à tenons
+      // à l'horizontale : elle était prise pour un flanc, et le repli (sideTarget) posait le fantôme AU SOL, sous la pièce visée.
+      const facesConnector=connectors.some(c=>{
+        const w=new THREE.Vector3(...c.position).applyMatrix4(object.matrixWorld);
+        if(w.distanceTo(hit.point)>FLANK_RADIUS)return false;
+        return new THREE.Vector3(...c.axis).transformDirection(object.matrixWorld).normalize().dot(n)>.7;
+      });
+      if(Math.abs(n.y)<.5&&!facesConnector){
         const nearConnector=connectors.some(c=>new THREE.Vector3(...c.position).applyMatrix4(object.matrixWorld).distanceTo(hit.point)<.45);
-        if(!nearConnector)return sideTarget(hit.point,n,'terrain');
+        if(!nearConnector){
+          // Flanc visé : un creux (dessous d'une plaque) ou un tenon peut se trouver juste à côté du point touché.
+          // On garde donc la pièce comme cible ; chooseCandidate() retombe sur la pose au sol si rien de compatible n'est proche.
+          const fallback=sideTarget(hit.point,n,'terrain');
+          // Pièce en mouvement : le repli la poserait au sol, loin sous elle (les pièces dynamiques ne comptent pas comme appui). Rien de sensé à proposer.
+          if(dynamicObjects.has(object)&&fallback.hit.point.y<hit.point.y-1.5)return null;
+          const near=connectors
+            .map(c=>({connector:c,position:new THREE.Vector3(...c.position).applyMatrix4(object.matrixWorld)}))
+            .filter(r=>r.position.distanceTo(hit.point)<=FLANK_RADIUS)
+            .sort((a,b)=>a.position.distanceToSquared(hit.point)-b.position.distanceToSquared(hit.point));
+          if(!near.length)return fallback;
+          return {hit,object,connectors:near,kind:'part',point:hit.point,flank:true,sideFallback:fallback};
+        }
       }
     }
     const targetConnectors=connectors
@@ -1163,6 +1336,64 @@ const RigidBody=(()=>{
       kind:'part',
       point:hit.point
     };
+  }
+
+  // ---------- Pose exacte sur le sol ----------
+  // Les boîtes de collision tolèrent un léger enfoncement (≈ 0,04) et la physique de chute laisse la pièce un peu enfoncée au repos :
+  // on remonte donc la pièce de la profondeur exacte dont elle pénètre le relief ou une brique du monde, comme une pièce emboîtée.
+  const GROUND_SNAP_MAX=.12;   // au-delà, ce n'est plus un enfoncement mais un mur / une marche : on n'y touche pas
+  function axisAligned(object){   // rotation par quarts de tour : l'AABB d'une boîte est alors exacte
+    object.updateMatrixWorld(true);
+    const e=object.matrixWorld.elements;
+    for(let c=0;c<3;c++){
+      if(Math.max(Math.abs(e[c*4]),Math.abs(e[c*4+1]),Math.abs(e[c*4+2]))<.9995)return false;
+    }
+    return true;
+  }
+  function sinkDepth(object,cap){
+    let need=0;
+    for(const box of worldBoxes(object)){
+      const t=terrainTop(box.min.x,box.min.z,box.max.x,box.max.z)-box.min.y;
+      if(t>need&&t<=cap)need=t;
+      if(typeof bricksNear!=='function')continue;
+      const x0=box.min.x+EPS,x1=box.max.x-EPS,z0=box.min.z+EPS,z1=box.max.z-EPS;
+      if(x1<=x0||z1<=z0)continue;
+      for(const b of bricksNear(x0,z0,x1,z1)){
+        if(x1<=b.x-b.w/2||x0>=b.x+b.w/2||z1<=b.z-b.d/2||z0>=b.z+b.d/2)continue;
+        const d=b.y+b.h-box.min.y;
+        if(d>need&&d<=cap)need=d;
+      }
+    }
+    return need;
+  }
+  function settleOnGround(object){
+    if(!object||!axisAligned(object))return 0;
+    const need=sinkDepth(object,GROUND_SNAP_MAX);
+    if(need>.0005){object.position.y+=need;object.updateMatrixWorld(true);}
+    return need;
+  }
+  // Atterrissage d'un assemblage (corps rigide au repos) : les points d'appui sont testés contre le monde (relief, briques,
+  // pièces posées hors assemblage) et l'ensemble est remonté, d'un bloc, de la pénétration maximale.
+  function restExactly(members){
+    const objects=members.filter(o=>o&&o.parent===scene);
+    if(!objects.length)return;
+    const set=new Set(objects);
+    const world=makeWorld(gridOfBoxes([...placed.values()].filter(o=>o.parent===scene&&!dynamicObjects.has(o)&&!set.has(o))));
+    const points=[];
+    objects.forEach(o=>{o.updateMatrixWorld(true);samplePoints(o).forEach(p=>points.push(p.clone().applyMatrix4(o.matrixWorld)));});
+    let total=0;
+    for(let pass=0;pass<4;pass++){
+      let pen=0;
+      for(const p of points){
+        const c=world.contact(p.x,p.y+total,p.z,.1);
+        if(c&&c.ny>.5&&c.gap<0&&-c.gap>pen)pen=-c.gap;
+      }
+      if(pen<.0005)break;
+      total=Math.min(GROUND_SNAP_MAX,total+pen);
+      if(total>=GROUND_SNAP_MAX)break;
+    }
+    if(total<=.0005)return;
+    objects.forEach(o=>{o.position.y+=total;o.updateMatrixWorld(true);placedCollisionData.delete(o);});
   }
 
   // Soulève une pièce posée sur le relief pour qu'elle repose sur la case la PLUS HAUTE de son empreinte
@@ -1190,7 +1421,93 @@ const RigidBody=(()=>{
 
   // Résultat : une pose valide, ou une pose « bloquée » ({blocked:true, reason}) = emboîtement géométriquement possible mais
   // gêné par quelque chose (joueur, relief, brique, autre pièce) : le fantôme est alors affiché plus foncé et non posable.
+  // Distance (en tenons) autour d'un point visé sur un flanc dans laquelle on cherche un connecteur libre.
+  const FLANK_RADIUS=1.8;
+
+  // Visée d'un flanc de pièce : on cherche d'abord un emboîtement avec les connecteurs proches du point visé (toutes faces confondues :
+  // dessous d'une plaque, tenon voisin…). S'il n'y en a pas de compatible ou de posable, on retombe sur l'ancienne pose à côté, au sol.
   function chooseCandidate(target,ghostObject){
+    if(!selected||!target||!target.flank)return chooseCandidateCore(target,ghostObject);
+    const childConnectors=ghostObject.userData.partConnectors||[];
+    const compatible=target.connectors.some(r=>childConnectors.some(c=>BrickConnectors.canConnect(r.connector,c)));
+    if(compatible){
+      const result=chooseCandidateCore(target,ghostObject);
+      if(result&&!result.blocked&&!result.free)return result;      // vrai emboîtement trouvé
+    }
+    const fallback=chooseCandidateCore(target.sideFallback,ghostObject);
+    if(fallback&&!fallback.usedTarget)fallback.usedTarget=target.sideFallback;   // place() doit utiliser la cible réellement retenue
+    return fallback;
+  }
+
+
+  // ---------- Pose coulissante (axe / pion / trou Technic) ----------
+  // Un axe dans un trou (ou l'inverse) n'a pas de position unique : la pièce peut se poser n'importe où le long de la droite. connect() la place
+  // au bout (enfoncement fixe) ; ici on la décale le long de l'axe pour que son trou (ou son axe) soit au point de la droite le plus proche du
+  // rayon de visée, calé sur le demi-tenon (SLIDE_SNAP) à partir du milieu de la pièce visée, et gardé sur l'axe : entièrement dessus quand
+  // la plus courte tient dans la plus longue, sinon recouvrement minimal.
+  const SLIDE_SNAP=.5,SLIDE_AIM_RADIUS=.55;
+  const _rab=new THREE.Vector3(),_rp=new THREE.Vector3(),_rq=new THREE.Vector3();
+  function raySegmentDistance(ray,a,b){
+    _rab.subVectors(b,a);
+    const len2=_rab.lengthSq();let s=0,lambda=0;
+    for(let i=0;i<6;i++){
+      _rp.copy(a).addScaledVector(_rab,s);
+      lambda=Math.max(0,_rq.subVectors(_rp,ray.origin).dot(ray.direction));
+      _rq.copy(ray.origin).addScaledVector(ray.direction,lambda);
+      s=len2>1e-9?Math.max(0,Math.min(1,_rq.sub(a).dot(_rab)/len2)):0;
+    }
+    _rp.copy(a).addScaledVector(_rab,s);
+    _rq.copy(ray.origin).addScaledVector(ray.direction,lambda);
+    return {distance:_rp.distanceTo(_rq),lambda};
+  }
+  // Axes / trous (de n'importe quelle pièce posée) que le rayon de visée frôle et sur lesquels la pièce choisie peut se glisser :
+  // on peut ainsi viser le milieu d'un axe, ou l'espace entre deux poutres, sans passer par ses extrémités.
+  function slideAimRecords(childConnectors){
+    if(!aimRay||!childConnectors.some(c=>c.rod||c.hole))return [];
+    const out=[];
+    for(const object of placed.values()){
+      if(object.parent!==scene||dynamicObjects.has(object))continue;
+      const bounds=placedDataFor(object).bounds;
+      if(bounds.isEmpty()||!aimRay.intersectsBox(bounds.clone().expandByScalar(SLIDE_AIM_RADIUS)))continue;
+      cachedConnectorRecords(object).forEach(r=>{
+        const c=r.connector,depth=c.depth||0;
+        if(!(c.rod||c.hole)||!(depth>0)||!childConnectors.some(cc=>BrickConnectors.canConnect(c,cc)))return;
+        const near=raySegmentDistance(aimRay,r.position,r.position.clone().addScaledVector(r.axis,-depth));
+        if(near.distance>SLIDE_AIM_RADIUS||near.lambda>aimHitDistance+.75)return;
+        out.push({connector:c,position:r.position,axis:r.axis,object,aimDistance:near.distance});
+      });
+    }
+    return out.sort((a,b)=>a.aimDistance-b.aimDistance).slice(0,8);
+  }
+  // Décalages (le long de l'axe, depuis la pose de connect()) à essayer, le meilleur d'abord, et point visé sur la droite.
+  function slidePlan(parent,child,ghostObject,aim){
+    const n=parent.axis.clone().normalize(),Lp=parent.connector.depth||0,Lc=child.depth||0;
+    if(!(Lp>0&&Lc>0))return null;
+    ghostObject.updateMatrixWorld(true);
+    const cpos=new THREE.Vector3(...child.position).applyMatrix4(ghostObject.matrixWorld);
+    const caxis=new THREE.Vector3(...child.axis).transformDirection(ghostObject.matrixWorld);
+    const p0=parent.position.dot(n),p1=parent.position.clone().addScaledVector(parent.axis,-Lp).dot(n);
+    const pl=Math.min(p0,p1),ph=Math.max(p0,p1),pm=(pl+ph)/2;
+    const cc=(cpos.dot(n)+cpos.clone().addScaledVector(caxis,-Lc).dot(n))/2,hc=Lc/2;
+    // point de la droite le plus proche du rayon (à défaut, projection du point visé)
+    let t0=aim.dot(n);
+    if(aimRay){const s=axisParam(aimRay,parent.position,n);if(s!==null)t0=p0+s;}
+    const aimPoint=parent.position.clone().addScaledVector(n,t0-p0);
+    const ov=Math.min(SLIDE_KEEP_OVERLAP,Lc,Lp);
+    let lo=pl+ov-hc,hi=ph-ov+hc;
+    const inLo=Lc<=Lp?pl+hc:ph-hc,inHi=Lc<=Lp?ph-hc:pl+hc;      // la plus courte entièrement sur la plus longue, si possible
+    if(inLo<=inHi){lo=Math.max(lo,inLo);hi=Math.min(hi,inHi);}
+    if(lo>hi)return null;
+    const snapped=pm+Math.round((t0-pm)/SLIDE_SNAP)*SLIDE_SNAP,seen=new Set(),variants=[];
+    [snapped,snapped-SLIDE_SNAP,snapped+SLIDE_SNAP,t0].forEach((t,index)=>{
+      t=Math.max(lo,Math.min(hi,t));const key=Math.round(t*1000);
+      if(seen.has(key))return;seen.add(key);
+      variants.push({delta:t-cc,penalty:index===0?0:.35+Math.abs(t-t0)*.05});   // pas calé sur la grille : essayé seulement si le calage est impossible
+    });
+    return {n,variants,aimPoint};
+  }
+
+  function chooseCandidateCore(target,ghostObject){
     if(!selected)return null;
     const childConnectors=ghostObject.userData.partConnectors||[];
     const aim=(target.point||target.hit.point).clone();
@@ -1211,13 +1528,13 @@ const RigidBody=(()=>{
 
     let parents;
     if(onTerrain){
-      parents=[worldConnector(target.object,target.connector)];
+      parents=[{...worldConnector(target.object,target.connector),object:target.object}];
     }else{
       // Seuls les connecteurs de la face visée sont candidats. Sans ce filtre, la pose « brique branchée sous la base »
       // (dans le sol, donc toujours refusée) était plus proche du curseur que la pose « brique sur la base » et
       // épuisait la liste d'essais avant que la bonne ne soit testée.
-      const records=target.connectors.map(c=>worldConnector(target.object,c.connector));
-      const face=aimedFace(target,records,aim);
+      const records=target.connectors.map(c=>({...worldConnector(target.object,c.connector),object:target.object}));
+      const face=target.flank?null:aimedFace(target,records,aim);   // flanc : toutes les faces proches sont candidates
       let list=records;
       if(face){
         const facing=records.filter(r=>r.axis.dot(face)>.5);
@@ -1226,6 +1543,9 @@ const RigidBody=(()=>{
       }else report.notes.push('aucune face déterminée sur la cible');
       parents=list.sort((a,b)=>a.position.distanceToSquared(aim)-b.position.distanceToSquared(aim)).slice(0,32);
     }
+    // Axes / trous Technic frôlés par le rayon de visée, quelle que soit la pièce touchée (on peut viser le milieu d'un axe).
+    const slideParents=slideAimRecords(childConnectors);
+    if(slideParents.length){parents=parents.concat(slideParents);report.notes.push(slideParents.length+' axe(s) / trou(s) coulissant(s) sous le curseur');}
     report.parents=parents.length;
     const compatibleParents=parents.filter(p=>childConnectors.some(c=>BrickConnectors.canConnect(p.connector,c)));
     report.compatibleParents=compatibleParents.length;
@@ -1254,25 +1574,107 @@ const RigidBody=(()=>{
     const poses=[];
     parents.forEach(parent=>childConnectors.forEach(child=>{
       if(!BrickConnectors.canConnect(parent.connector,child))return;
-      BrickConnectors.connect(target.object,parent.connector,ghostObject,child,turn);
-      const up=UP.clone().transformDirection(ghostObject.matrixWorld);
-      poses.push({
-        parent:parent.connector,child,
-        tilt:up.y>.9?0:up.y>-.2?1:2,                                  // 0 = à l'endroit, 1 = sur le côté, 2 = à l'envers
-        distance:localCentre.clone().applyMatrix4(ghostObject.matrixWorld).distanceTo(aim)
-          -(parent.connector.confidence||0)*.01-(child.confidence||0)*.01
+      const owner=parent.object||target.object,slide=isSlidePair(parent.connector,child);
+      // Axe / trou : toutes les orientations autour de l'axe sont possibles (le choix de l'utilisateur, `turn`, départage) et la pièce coulisse.
+      (slide?[0,1,2,3]:[turn]).forEach(roll=>{
+        BrickConnectors.connect(owner,parent.connector,ghostObject,child,roll);
+        const plan=slide?slidePlan(parent,child,ghostObject,aim):null;
+        if(slide&&!plan)return;
+        const bonus=(parent.connector.confidence||0)*.01+(child.confidence||0)*.01;
+        (plan?plan.variants:[{delta:0,penalty:0}]).forEach(variant=>{
+          if(plan){ghostObject.position.addScaledVector(plan.n,variant.delta);ghostObject.updateMatrixWorld(true);}
+          const up=UP.clone().transformDirection(ghostObject.matrixWorld);
+          // 0 = pose naturelle, 1 = sur le côté, 2 = à l'envers. Support à connecteur vertical : « naturel » = à l'endroit dans le monde (inchangé).
+          // Support dont le connecteur est penché / horizontal (pièce couchée, inclinée, tournée) : « naturel » = empilement normal, c.-à-d. le haut
+          // de la pièce posée suit le sens du tenon (ou s'oppose à l'ouverture du creux). Avant, le haut du MONDE gagnait toujours et une pose SNOT
+          // absurde (tenon latéral) battait l'empilement normal.
+          let reference=UP;
+          if(!slide&&Math.abs(parent.axis.y)<.9){reference=parent.connector.role==='output'?parent.axis:parent.axis.clone().negate();}
+          const alignment=up.dot(reference),base=alignment>.9?0:alignment>-.2?1:2;
+          const posedCentre=localCentre.clone().applyMatrix4(ghostObject.matrixWorld);
+          // Le curseur désigne d'abord un CONNECTEUR de la pièce support, pas le centre de sa boîte.
+          // Classer uniquement par le centre de la pièce enfant favorisait les gros corps symétriques :
+          // un petit tenon excentré pouvait alors perdre face à un autre connecteur, donnant l'impression
+          // que l'assemblage était décalé d'une fraction de tenon. Le point d'ancrage parent devient le
+          // critère dominant ; le centre de la pièce ne sert qu'à départager les poses autour de cet ancrage.
+          const anchorDistance=parent.position.distanceTo(aim);
+          const bodyDistance=posedCentre.distanceTo(plan?plan.aimPoint:aim);
+          // Si plusieurs connecteurs de la pièce enfant peuvent s'emboîter, conserver
+          // comme critère principal le connecteur parent réellement visé. Le centre du
+          // volume ne doit jamais faire perdre un ancrage central / demi-pas au profit
+          // d'un assemblage plus « symétrique » mais décalé par rapport au curseur.
+          // Un connecteur circulaire réellement détecté hors grille est un point d'ancrage
+          // intentionnel, pas un bruit à sacrifier au motif que le corps possède aussi une
+          // trame 2x2 régulière. Petit bonus de départage : il ne remplace jamais la validité
+          // mécanique ni la collision, mais évite que la symétrie du corps masque cet embout.
+          const childAnchorBonus=child.offGrid?0.8:0;
+          poses.push({
+            parent:parent.connector,child,owner,roll,record:parent,slide:plan?{n:plan.n,delta:variant.delta,aimPoint:plan.aimPoint}:null,
+            base,
+            // Vrai pion / axe Technic (long) ; un tenon ordinaire (4 LDU) dans un trou de côté n'en est pas un : il ne doit pas supplanter la pose à plat.
+            technic:(()=>{const rc=parent.connector.rod?parent.connector:child.rod?child:null;return !!rc&&(rc.depth||0)>=(rc.radius||0)*1.5;})(),
+            tilt:plan&&turn%2?(base===1?0:1):base,
+            anchorDistance,bodyDistance,
+            // Pondération en unités du monde : une différence d'ancrage prime sur la proximité du centre du corps.
+            distance:anchorDistance*10+bodyDistance*.025+(plan?variant.penalty:0)-bonus-childAnchorBonus
+          });
+          if(plan){ghostObject.position.addScaledVector(plan.n,-variant.delta);ghostObject.updateMatrixWorld(true);}
+        });
       });
     }));
     report.poses=poses.length;
+    if(poses.length){
+      const nearestAnchor=poses.reduce((best,p)=>!best||p.anchorDistance<best.anchorDistance?p:best,null);
+      report.notes.push('ancrage prioritaire : '+nearestAnchor.parent.name+' à '+nearestAnchor.anchorDistance.toFixed(3)+' unité(s) du point visé ; le centre du corps ne sert qu’au départage');
+      const special=poses.filter(p=>p.child.offGrid).length;
+      if(special)report.notes.push(special+' pose(s) utilisent un connecteur circulaire hors grille, conservé comme ancrage valide');
+    }
     if(!poses.length){
       const context=createCollisionContext();
       return fromFree(freePose(context));
     }
 
+    const context=createCollisionContext();
+    const applyPose=pose=>{
+      BrickConnectors.connect(pose.owner,pose.parent,ghostObject,pose.child,pose.roll);
+      if(pose.slide){ghostObject.position.addScaledVector(pose.slide.n,pose.slide.delta);ghostObject.updateMatrixWorld(true);}
+    };
+
+    // 1b) Axe / trou : la pièce tourne librement autour de l'axe, au point précis où on la glisse. On n'impose plus « à l'endroit » :
+    // on essaie les 4 quarts de tour À LA POSITION VISÉE, on écarte ceux qui rentrent dans un voisin (le même quart de tour peut être
+    // libre au bord de la barre et bloqué au fond), puis R fait défiler uniquement ceux qui restent. Le premier = le plus naturel.
+    const leadPose=poses.length?poses.reduce((a,b)=>b.distance<a.distance?b:a):null;
+    if(leadPose&&leadPose.slide&&leadPose.technic){
+      const pair=poses.filter(p=>p.slide&&p.record===leadPose.record&&p.child===leadPose.child);
+      const valid=[];
+      for(let roll=0;roll<4;roll++){
+        const list=pair.filter(p=>(p.roll&3)===roll).sort((a,b)=>a.distance-b.distance);
+        let blockedBefore=false;
+        for(const pose of list){
+          applyPose(pose);rejectReason='';
+          if(collides(ghostObject,pose.owner,pose.parent,pose.child,context)){blockedBefore=true;continue;}
+          // un décalage le long de l'axe n'est accepté que s'il recouvre encore le point visé
+          if(blockedBefore&&!ghostCoversAim(ghostObject,pose.slide.aimPoint))continue;
+          valid.push(pose);break;
+        }
+      }
+      report.notes.push('quarts de tour libres autour de l\u2019axe : '+(valid.map(p=>p.roll).join(', ')||'aucun'));
+      if(valid.length){
+        const natural=valid.reduce((a,b)=>(b.base<a.base||(b.base===a.base&&b.distance<a.distance))?b:a);
+        valid.sort((a,b)=>((a.roll-natural.roll+4)&3)-((b.roll-natural.roll+4)&3));
+        const pose=valid[((turn%valid.length)+valid.length)%valid.length];
+        applyPose(pose);rejectReason='';
+        collides(ghostObject,pose.owner,pose.parent,pose.child,context);   // remet le contexte de collision sur la pose retenue
+        report.rollChoices=valid.length;
+        return finish({parent:pose.parent,child:pose.child,turn:pose.roll,rollChoices:valid.length,collisionContext:context,
+          usedTarget:pose.owner!==target.object?{...target,object:pose.owner,connector:pose.parent}:undefined},'ok');
+      }
+      // aucun quart de tour libre : on retombe sur la logique ci-dessous, qui affichera la pose bloquée la plus proche
+    }
+
     // 2) …puis n'essayer que l'orientation la plus naturelle disponible, la pose la plus proche du curseur d'abord.
     const bestTilt=Math.min(...poses.map(p=>p.tilt));
     const ordered=poses.filter(p=>p.tilt===bestTilt).sort((a,b)=>a.distance-b.distance);
-    const context=createCollisionContext();
     let firstBlocked=null;
     const poseStart=performance.now();
     let tried=0;
@@ -1280,28 +1682,30 @@ const RigidBody=(()=>{
       // Garde-fou pour les pièces complexes : on a déjà un emboîtement « bloqué » à afficher et le budget est dépassé.
       if(firstBlocked&&tried>=POSE_MIN_TRIES&&performance.now()-poseStart>POSE_BUDGET_MS){report.notes.push('essais interrompus (budget de temps) après '+tried+' poses');break;}
       tried++;
-      BrickConnectors.connect(target.object,pose.parent,ghostObject,pose.child,turn);
-      if(onTerrain&&!liftAboveTerrain(ghostObject,context)){
+      BrickConnectors.connect(pose.owner,pose.parent,ghostObject,pose.child,pose.roll);
+      if(pose.slide){ghostObject.position.addScaledVector(pose.slide.n,pose.slide.delta);ghostObject.updateMatrixWorld(true);}
+      if(onTerrain&&!pose.slide&&!liftAboveTerrain(ghostObject,context)){
         rejectReason='relief trop haut';
         if(report.tried.length<12)report.tried.push({parent:pose.parent.name,child:pose.child.name,reason:rejectReason});
-        if(!firstBlocked)firstBlocked={parent:pose.parent,child:pose.child,reason:rejectReason,pos:ghostObject.position.clone(),quat:ghostObject.quaternion.clone()};
+        if(!firstBlocked)firstBlocked={parent:pose.parent,child:pose.child,owner:pose.owner,reason:rejectReason,pos:ghostObject.position.clone(),quat:ghostObject.quaternion.clone()};
         continue;
       }
       rejectReason='';
-      if(collides(ghostObject,target.object,pose.parent,pose.child,context)){
+      if(collides(ghostObject,pose.owner,pose.parent,pose.child,context)){
         if(report.tried.length<12)report.tried.push({parent:pose.parent.name,child:pose.child.name,reason:rejectReason||'collision'});
-        if(!firstBlocked)firstBlocked={parent:pose.parent,child:pose.child,reason:rejectReason||'collision',pos:ghostObject.position.clone(),quat:ghostObject.quaternion.clone()};
+        if(!firstBlocked)firstBlocked={parent:pose.parent,child:pose.child,owner:pose.owner,reason:rejectReason||'collision',pos:ghostObject.position.clone(),quat:ghostObject.quaternion.clone()};
         continue;
       }
       // Le tenon le plus proche du curseur est refusé : on ne « saute » pas vers un autre tenon plus loin (la pièce apparaissait
       // à côté de la croix visée). Une pose de repli n'est acceptée que si la pièce recouvre encore le point visé (une grande
       // pièce décalée d'un cran, par exemple) ; sinon la pose visée reste affichée en foncé, avec sa raison.
-      if(firstBlocked&&!ghostCoversAim(ghostObject,aim)){
+      if(firstBlocked&&!ghostCoversAim(ghostObject,pose.slide?pose.slide.aimPoint:aim)){
         if(report.notes.length<20)report.notes.push('pose écartée (ne recouvre plus la cible) : '+pose.parent.name+' ↔ '+pose.child.name);
         continue;
       }
       report.notes.push(ordered.length+' pose(s) essayée(s) au total, retenue : '+pose.parent.name+' ↔ '+pose.child.name);
-      return finish({parent:pose.parent,child:pose.child,turn,collisionContext:context},'ok');
+      return finish({parent:pose.parent,child:pose.child,turn:pose.roll,collisionContext:context,
+        usedTarget:pose.owner!==target.object?{...target,object:pose.owner,connector:pose.parent}:undefined},'ok');
     }
     const free=freePose(context);
     if(free&&!free.blocked)return fromFree(free);
@@ -1309,7 +1713,8 @@ const RigidBody=(()=>{
     const blocked=firstBlocked||(free&&free.blocked?{parent:free.parent,child:free.child,reason:free.reason,free}:null);
     if(blocked&&blocked.pos){
       ghostObject.position.copy(blocked.pos);ghostObject.quaternion.copy(blocked.quat);ghostObject.scale.set(1,1,1);ghostObject.updateMatrixWorld(true);
-      return finish({parent:blocked.parent,child:blocked.child,turn,blocked:true,reason:blocked.reason,collisionContext:context},'blocked',blocked.reason);
+      return finish({parent:blocked.parent,child:blocked.child,turn,blocked:true,reason:blocked.reason,collisionContext:context,
+        usedTarget:blocked.owner&&blocked.owner!==target.object?{...target,object:blocked.owner,connector:blocked.parent}:undefined},'blocked',blocked.reason);
     }
     return fromFree(free);
   }
@@ -1332,13 +1737,20 @@ const RigidBody=(()=>{
     if(initial.isEmpty())return null;
     const size=initial.getSize(new THREE.Vector3());
     const centre=initial.getCenter(new THREE.Vector3());
-    const snap=(value,extent)=>Math.round(extent)%2?Math.floor(value)+.5:Math.round(value);
+    // Grille LEGO à demi-pas : les pièces « jumper » (ex. 1745, 1x2 à tenon central)
+    // doivent pouvoir être décalées d'un demi-tenon par rapport au corps de la pièce support.
+    // L'ancien snap dépendait de la parité de la boîte englobante et verrouillait ces pièces
+    // sur les seules coordonnées entières, même quand leur connecteur autorisait un décalage.
+    const snap=value=>Math.round(value*2)/2;
 
     // Niveau : dessus du CORPS de la pièce visée sous le point (les boîtes n'incluent pas les tenons). Viser un tenon
     // donnait aim.y = sommet du tenon, donc une pièce suspendue 1,7 mm au-dessus de la surface.
+    // (dessus exact des boîtes ORIENTÉES : le `box.max.y` de l'AABB d'un support incliné est au coin le plus haut, pas sous le point visé ;
+    //  boîtes recalculées si le support est en mouvement)
     let surface=aim.y;
-    for(const box of placedDataFor(target.object).boxes){
-      if(aim.x>=box.min.x-.01&&aim.x<=box.max.x+.01&&aim.z>=box.min.z-.01&&aim.z<=box.max.z+.01&&box.max.y<=aim.y+.05&&box.max.y>surface-.5&&(surface===aim.y||box.max.y>surface))surface=box.max.y;
+    for(const box of dataNow(target.object).boxes){
+      const top=boxTopAt(box,aim.x,aim.z,aim.y+.05,.01);
+      if(top>surface-.5&&(surface===aim.y||top>surface))surface=top;
     }
     ghostObject.position.set(
       snap(aim.x,size.x)-centre.x,
@@ -1364,7 +1776,11 @@ const RigidBody=(()=>{
     const first=boundsOf(worldBoxes(ghostObject));
     if(first.isEmpty())return null;
     const size=first.getSize(new THREE.Vector3()),centre=first.getCenter(new THREE.Vector3());
-    const snap=(value,extent)=>Math.round(extent)%2?Math.floor(value)+.5:Math.round(value);
+    // Grille LEGO à demi-pas : les pièces « jumper » (ex. 1745, 1x2 à tenon central)
+    // doivent pouvoir être décalées d'un demi-tenon par rapport au corps de la pièce support.
+    // L'ancien snap dépendait de la parité de la boîte englobante et verrouillait ces pièces
+    // sur les seules coordonnées entières, même quand leur connecteur autorisait un décalage.
+    const snap=value=>Math.round(value*2)/2;
     // Cible virtuelle (relief, dessus ou flanc d'une brique du monde) : on s'aligne sur son tenon et son niveau.
     const anchored=target&&target.object&&target.object.userData.terrainAnchor;
     const ref=anchored?target.object.position:aim;
@@ -1656,7 +2072,31 @@ const RigidBody=(()=>{
     lastCandidate=null;lastGhostState='';
   }
 
+
+  // Petit message de construction : dit pourquoi une pose est refusée (fantôme foncé ou clic sans effet). Vide = masqué.
+  let hintEl=null,hintText='',hintTimer=0;
+  let hintHoldUntil=0;   // message de confirmation (pipette) : ne pas l'effacer tout de suite au prochain recalcul du fantôme
+  function buildHint(text,duration){
+    if(!text&&performance.now()<hintHoldUntil)return;
+    if(text===hintText&&!duration)return;
+    hintText=text;clearTimeout(hintTimer);
+    if(!text){if(hintEl)hintEl.style.display='none';return;}
+    if(!hintEl){
+      hintEl=document.createElement('div');
+      hintEl.style.cssText='position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:40;max-width:80vw;padding:6px 12px;border-radius:8px;'+
+        'background:rgba(20,20,24,.82);color:#ffd9d9;font:13px/1.3 system-ui,sans-serif;pointer-events:none;text-align:center';
+      document.body.appendChild(hintEl);
+    }
+    hintEl.textContent=text;hintEl.style.display='block';
+    if(duration)hintTimer=setTimeout(()=>{hintText='';hintEl.style.display='none';},duration);
+  }
+
   function updateGhostImpl(){
+    if(eyedropper){   // pipette armée : aucun fantôme, la visée sert à choisir une pièce
+      if(!build)setEyedropper(false);
+      else{if(ghost)ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);lastCandidate=null;buildHint(EYEDROPPER_HINT);return;}
+    }
+    if(slideDrag){if(ghost)ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);lastCandidate=null;return;}   // glissement Technic en cours
     const state=[
       build,selectedId,COLORS[color],rot,placementRevision,
       mouse.x.toFixed(3),mouse.y.toFixed(3),
@@ -1664,7 +2104,10 @@ const RigidBody=(()=>{
       cam.quaternion.x.toFixed(4),cam.quaternion.y.toFixed(4),
       cam.quaternion.z.toFixed(4),cam.quaternion.w.toFixed(4),
       cam.fov,cam.aspect,
-      pl.x.toFixed(3),pl.y.toFixed(3),pl.z.toFixed(3)
+      pl.x.toFixed(3),pl.y.toFixed(3),pl.z.toFixed(3),
+      // Pièces en mouvement (assemblage qui tombe, véhicule) : la cible bouge sans que la souris ni la caméra bougent. Sans ce terme le
+      // fantôme restait figé à l'ancienne position de la cible, puis « sautait » (plus haut / ailleurs) au prochain mouvement.
+      (fallingAssemblies.size||activeDynamic.size)?Math.floor(performance.now()/GHOST_MAX_INTERVAL):0
     ].join('|');
 
     if(state===lastGhostState)return;
@@ -1679,7 +2122,7 @@ const RigidBody=(()=>{
 
     if(!build||!selected){
       if(ghost)ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);
-      lastCandidate=null;
+      lastCandidate=null;buildHint('');
       return;
     }
 
@@ -1705,7 +2148,7 @@ const RigidBody=(()=>{
 
     if(!candidate){
       ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);
-      lastCandidate=null;
+      lastCandidate=null;buildHint('');
       if(debugOn){const text='aucune pose possible (dernier refus : '+(rejectReason||'aucun')+', cible : '+target.kind+')';if(text!==lastLogged){lastLogged=text;console.info('[Construction] '+text);}}
       return;
     }
@@ -1714,16 +2157,17 @@ const RigidBody=(()=>{
     if(candidate.blocked){
       // Placement possible en théorie, empêché par un obstacle : fantôme foncé, rien n'est posable.
       tintGhost(ghost,true);
-      lastCandidate=null;
+      lastCandidate=null;buildHint('Pose impossible : '+(candidate.reason||'collision'));
       applyAssemblyGhosts();
       assemblyGhosts.forEach(entry=>tintGhost(entry.object,true));
       if(debugOn){const text='pose bloquée ('+candidate.reason+')';if(text!==lastLogged){lastLogged=text;console.info('[Construction] '+text);}}
       return;
     }
-    tintGhost(ghost,false);
+    tintGhost(ghost,false);buildHint('');
+    settleOnGround(ghost);   // jamais enfoncée dans le relief / une brique du monde : elle repose exactement dessus
     assemblyGhosts.forEach(entry=>tintGhost(entry.object,false));
     lastCandidate={
-      target,
+      target:candidate.usedTarget||target,
       candidate,
       revision:placementRevision
     };
@@ -1795,6 +2239,15 @@ const RigidBody=(()=>{
       }
       return false;
     }));
+    // Liaisons coulissantes (axe / pion dans un trou) : une pièce enfilée sur un axe reste solidaire de lui, où qu'elle ait glissé.
+    const rods=records.filter(r=>r.connector.rod),holes=records.filter(r=>r.connector.hole);
+    if(rods.length&&holes.length)for(const r of rods)for(const h of holes){
+      if(r.object===h.object)continue;
+      const reach=(r.connector.depth||0)+(h.connector.depth||0)+.3;
+      if(r.position.distanceToSquared(h.position)>reach*reach)continue;
+      const ra=find(r.object),rb=find(h.object);
+      if(ra!==rb&&slideEngaged(r,h))parent.set(ra,rb);
+    }
     const groups=new Map();
     objects.forEach(o=>{const r=find(o);if(!groups.has(r))groups.set(r,[]);groups.get(r).push(o);});
     return [...groups.values()];
@@ -1835,7 +2288,8 @@ const RigidBody=(()=>{
     }
     const bucket=grid&&grid.get(supportKey(Math.floor(x/SUPPORT_CELL),Math.floor(z/SUPPORT_CELL)));
     if(bucket)for(const box of bucket){
-      if(box.max.y<=y+SUPPORT_MARGIN&&box.max.y>floor&&x>=box.min.x&&x<=box.max.x&&z>=box.min.z&&z<=box.max.z)floor=box.max.y;
+      const top=boxTopAt(box,x,z,y+SUPPORT_MARGIN);
+      if(top>floor)floor=top;
     }
     return floor;
   }
@@ -1857,11 +2311,17 @@ const RigidBody=(()=>{
     function contact(x,y,z,margin){
       const best=RigidBody.newBest();
       if(y<=margin){best.score=y-1e-4;best.gap=y;best.nx=0;best.ny=1;best.nz=0;best.found=true;}
-      const i0=Math.floor(x-margin+HALF),i1=Math.floor(x+margin+HALF),j0=Math.floor(z-margin+HALF),j1=Math.floor(z+margin+HALF);
-      for(let i=i0;i<=i1;i++)for(let j=j0;j<=j1;j++){
-        const level=cellL(i,j);if(!(level>=1))continue;
-        tb.min.x=i-HALF;tb.min.y=-50;tb.min.z=j-HALF;tb.max.x=i+1-HALF;tb.max.y=level*P;tb.max.z=j+1-HALF;
-        RigidBody.boxContact(tb,x,y,z,margin,best);
+      // Un monde dérivé (voir vehicle.js) peut fournir terrainContact(x,y,z,marge,best) : le relief est alors une surface lissée
+      // (marches adoucies en rampes) au lieu d'une colonne par case, dont chaque marche est un mur pour les points du châssis.
+      const smooth=this&&this.terrainContact;
+      if(smooth)smooth.call(this,x,y,z,margin,best);
+      else{
+        const i0=Math.floor(x-margin+HALF),i1=Math.floor(x+margin+HALF),j0=Math.floor(z-margin+HALF),j1=Math.floor(z+margin+HALF);
+        for(let i=i0;i<=i1;i++)for(let j=j0;j<=j1;j++){
+          const level=cellL(i,j);if(!(level>=1))continue;
+          tb.min.x=i-HALF;tb.min.y=-50;tb.min.z=j-HALF;tb.max.x=i+1-HALF;tb.max.y=level*P;tb.max.z=j+1-HALF;
+          RigidBody.boxContact(tb,x,y,z,margin,best);
+        }
       }
       if(typeof bricksNear==='function'){
         for(const b of bricksNear(x-margin,z-margin,x+margin,z+margin)){
@@ -2022,6 +2482,7 @@ const RigidBody=(()=>{
     });
     scene.remove(assembly);
     fallingAssemblies.delete(assembly);
+    if(!moving)restExactly(assembly.userData.members||[]);   // arrivé au repos : posé exactement sur son appui, sans s'y enfoncer
   }
 
   function createAssembly(component){
@@ -2168,6 +2629,7 @@ const RigidBody=(()=>{
 
     if(collides(object,target.object,candidate.parent,candidate.child,collisionContext)){
       console.warn('[Construction] pose refusée : '+(rejectReason||'collision')+' ('+object.userData.partName+')');   // visible sans activer le mode debug
+      buildHint('Pose refusée : '+(rejectReason||'collision'),2500);
       disposeObject(object);
       return false;
     }
@@ -2404,13 +2866,342 @@ const RigidBody=(()=>{
     return clonePart(await loadPart(id),colorHex,false);
   }
 
+
+  // ======================= Glissement Technic (clic molette) =======================
+  // Clic molette (maintenu) sur une pièce enfilée sur un axe / un pion, ou portant un trou où passe un axe : la pièce coulisse le long de
+  // cette droite. Tout ce qui lui est rigidement lié (tenons, creux, liaisons non parallèles) suit. Le mouvement s'arrête :
+  //  - quand l'axe est sur le point de sortir du trou (il reste au moins SLIDE_KEEP_OVERLAP de recouvrement) ;
+  //  - au premier contact avec une pièce qui n'est pas son partenaire d'emboîtement, le joueur, le relief ou une brique du monde.
+  // Si les pièces entraînées sont aussi retenues par une autre liaison coulissante non parallèle, ou forment une boucle fermée, rien ne bouge.
+  const SLIDE_STEP=.2,SLIDE_RANGE=16,SLIDE_MAX_PARTS=80;
+  const slideRaycaster=new THREE.Raycaster(),_sw=new THREE.Vector3();
+
+  // Liaisons coulissantes entre pièces posées : {rodObject, holeObject, rod, hole, dir, rodAlong:[lo,hi], holeAlong:[lo,hi], mid}
+  function slideEdgesOf(objects){
+    const rods=[],holes=[];
+    objects.forEach(object=>cachedConnectorRecords(object).forEach(r=>{if(r.connector.rod)rods.push(r);else if(r.connector.hole)holes.push(r);}));
+    const edges=[],seen=new Set(),fmt=v=>Math.round(v*50),key3=p=>fmt(p.x)+','+fmt(p.y)+','+fmt(p.z);
+    for(const r of rods)for(const h of holes){
+      if(r.object===h.object)continue;
+      const reach=(r.connector.depth||0)+(h.connector.depth||0)+.3;
+      if(r.position.distanceToSquared(h.position)>reach*reach)continue;
+      const span=slideSpan(r,h);
+      if(!span||slideOverlap(span)<Math.min(SLIDE_LINK_OVERLAP,span.L,span.R)-1e-6)continue;
+      const rodEnd=r.position.clone().addScaledVector(r.axis,-(r.connector.depth||0)),holeEnd=h.position.clone().addScaledVector(h.axis,-(h.connector.depth||0));
+      // Les deux bouts d'un même axe et les deux entrées d'un même trou décrivent la même liaison.
+      const id=r.object.id+'|'+h.object.id+'|'+[key3(r.position),key3(rodEnd)].sort().join('/')+'|'+[key3(h.position),key3(holeEnd)].sort().join('/');
+      if(seen.has(id))continue;seen.add(id);
+      const dir=h.axis.clone().normalize(),along=(a,b)=>[Math.min(a.dot(dir),b.dot(dir)),Math.max(a.dot(dir),b.dot(dir))];
+      edges.push({rodObject:r.object,holeObject:h.object,rod:r,hole:h,dir,rodAlong:along(r.position,rodEnd),holeAlong:along(h.position,holeEnd),
+        mid:h.position.clone().add(holeEnd).multiplyScalar(.5),holeEnds:[h.position.clone(),holeEnd]});
+    }
+    return edges;
+  }
+
+  const segmentDistance=(p,a,b)=>{
+    const ab=b.clone().sub(a),len2=ab.lengthSq(),t=len2>1e-9?Math.max(0,Math.min(1,p.clone().sub(a).dot(ab)/len2)):0;
+    return a.clone().addScaledVector(ab,t).distanceTo(p);
+  };
+
+  // Paramètre s du point de la droite (p0 + s·d) le plus proche du rayon de la souris ; null si l'axe est vu de bout.
+  function axisParam(ray,p0,d){
+    _sw.subVectors(p0,ray.origin);
+    const b=d.dot(ray.direction),dd=d.dot(_sw),e=ray.direction.dot(_sw),den=1-b*b;
+    return den<.02?null:(b*e-dd)/den;
+  }
+
+  // Prépare un glissement à partir d'un clic : renvoie l'état du glissement, ou {reason} si rien ne peut coulisser.
+  function planSlide(object,point){
+    const objects=[...placed.values()].filter(o=>o.parent===scene&&!dynamicObjects.has(o)&&!activeDynamic.has(o));
+    const edges=slideEdgesOf(objects),mine=edges.filter(e=>e.rodObject===object||e.holeObject===object);
+    if(!mine.length)return {reason:'cette pièce n\u2019est pas enfilée sur un axe ni un pion'};
+    // Liaison visée : celle dont le trou est le plus proche du point cliqué.
+    let main=mine[0],best=Infinity;
+    mine.forEach(e=>{const d=segmentDistance(point,e.holeEnds[0],e.holeEnds[1]);if(d<best){best=d;main=e;}});
+    const dir=main.dir.clone();
+    const parallel=e=>Math.abs(e.dir.dot(dir))>=SLIDE_PARALLEL;
+
+    // Pièces entraînées : tout ce qui est rigidement lié, y compris par une liaison coulissante non parallèle (elle bloque le mouvement).
+    const records=[];objects.forEach(o=>cachedConnectorRecords(o).forEach(r=>records.push(r)));
+    const grid=recordGrid(records),parent=new Map(objects.map(o=>[o,o]));
+    const find=o=>{let r=o;while(parent.get(r)!==r)r=parent.get(r);while(parent.get(o)!==r){const n=parent.get(o);parent.set(o,r);o=n;}return r;};
+    const join=(a,b)=>{const ra=find(a),rb=find(b);if(ra!==rb)parent.set(ra,rb);};
+    records.forEach(a=>forNearbyRecords(grid,a.position,b=>{if(a.object!==b.object&&recordsLinked(a,b,PHYSICS.connectorTolerance,.055))join(a.object,b.object);return false;}));
+    edges.forEach(e=>{if(!parallel(e))join(e.rodObject,e.holeObject);});
+    const root=find(object),moving=objects.filter(o=>find(o)===root),movingSet=new Set(moving);
+    if(moving.length>SLIDE_MAX_PARTS)return {reason:'trop de pièces liées ('+moving.length+')'};
+
+    // Liaisons parallèles : celles qui retiennent l'ensemble (un seul bout dans l'ensemble) fixent les bornes ; un bout de chaque côté = boucle.
+    const holders=[];
+    for(const e of edges){
+      if(!parallel(e))continue;
+      const rodIn=movingSet.has(e.rodObject),holeIn=movingSet.has(e.holeObject);
+      if(rodIn&&holeIn)return {reason:'les pièces forment une boucle : rien ne peut coulisser'};
+      if(rodIn||holeIn)holders.push({e,rodIn});
+    }
+    if(!holders.length)return {reason:'aucune liaison coulissante'};
+
+    // Bornes d'engagement : par couple de pièces, le recouvrement axe / trou reste ≥ SLIDE_KEEP_OVERLAP (enveloppe des liaisons du couple :
+    // un axe qui quitte un trou en rejoint un autre de la même pièce).
+    const pairs=new Map();
+    holders.forEach(({e,rodIn})=>{
+      const R=e.rodAlong,H=e.holeAlong,ov=Math.min(SLIDE_KEEP_OVERLAP,R[1]-R[0],H[1]-H[0]);
+      const lo=rodIn?H[0]+ov-R[1]:R[0]+ov-H[1],hi=rodIn?H[1]-ov-R[0]:R[1]-ov-H[0];
+      const k=e.rodObject.id+'|'+e.holeObject.id,p=pairs.get(k);
+      if(!p)pairs.set(k,{lo,hi});else{p.lo=Math.min(p.lo,lo);p.hi=Math.max(p.hi,hi);}
+    });
+    let tmin=-SLIDE_RANGE,tmax=SLIDE_RANGE;
+    pairs.forEach(p=>{tmin=Math.max(tmin,p.lo);tmax=Math.min(tmax,p.hi);});
+    tmin=Math.min(0,tmin);tmax=Math.max(0,tmax);       // la pose actuelle est toujours admise
+
+    // Partenaires d'emboîtement : ne comptent pas comme obstacles pour la pièce qu'ils traversent (ou qui les traverse).
+    const partners=new Map(moving.map(o=>[o,new Set()]));
+    edges.forEach(e=>{
+      if(!parallel(e))return;
+      if(movingSet.has(e.rodObject)&&!movingSet.has(e.holeObject))partners.get(e.rodObject).add(e.holeObject);
+      if(movingSet.has(e.holeObject)&&!movingSet.has(e.rodObject))partners.get(e.holeObject).add(e.rodObject);
+    });
+    const start=new Map(moving.map(o=>[o,o.position.clone()]));
+    const base=createCollisionContext();
+    const contexts=new Map(moving.map(o=>[o,{...base,freeGround:true,obstacles:base.obstacles.filter(ob=>!movingSet.has(ob.object)&&!partners.get(o).has(ob.object))}]));
+    const moveTo=t=>{moving.forEach(o=>{o.position.copy(start.get(o)).addScaledVector(dir,t);o.updateMatrixWorld(true);});};
+    const blockedAt=t=>{
+      moveTo(t);
+      for(const o of moving){rejectReason='';if(collides(o,null,null,null,contexts.get(o)))return rejectReason||'collision';}
+      return '';
+    };
+    const baseline=blockedAt(0);
+    if(baseline){moveTo(0);return {reason:'la pièce est déjà en contact avec '+baseline};}
+
+    // Distance libre dans un sens : pas de SLIDE_STEP puis dichotomie sur la dernière case franchie.
+    const limit=(sign,max)=>{
+      let free=0,hit=null;
+      for(let t=SLIDE_STEP;t<=max+1e-6;t+=SLIDE_STEP){if(blockedAt(sign*t)){hit=t;break;}free=t;}
+      if(hit===null){if(free<max-1e-6&&!blockedAt(sign*max))free=max;return free;}
+      let lo=free,hi=hit;
+      for(let i=0;i<6;i++){const mid=(lo+hi)/2;if(blockedAt(sign*mid))hi=mid;else lo=mid;}
+      return lo;
+    };
+    const free={min:-limit(-1,-tmin),max:limit(1,tmax)};
+    moveTo(0);
+    return {objects:moving,start,dir,tmin:free.min,tmax:free.max,t:0,moveTo,point:point.clone(),main};
+  }
+
+  function beginSlide(event){
+    if(typeof build==='undefined'||!build||slideDrag||!placed.size)return false;
+    const el=typeof renderer!=='undefined'&&renderer.domElement;
+    if(!el||event.target!==el)return false;
+    const rect=el.getBoundingClientRect();
+    slideRaycaster.setFromCamera(new THREE.Vector2(((event.clientX-rect.left)/rect.width)*2-1,-((event.clientY-rect.top)/rect.height)*2+1),cam);
+    const hit=pickPartHit(slideRaycaster);
+    if(!hit)return false;
+    const brickHit=rayWorldBricks(slideRaycaster.ray,90),terrainHit=rayTerrain(slideRaycaster.ray,90);
+    if((brickHit&&brickHit.t<hit.distance-.02)||(terrainHit&&terrainHit.t<hit.distance-.02))return false;
+    const object=rootPart(hit.object);
+    if(!object||object.parent!==scene)return false;
+    const plan=planSlide(object,hit.point);
+    if(plan.reason){console.info('[Glissement] '+object.userData.partName+' : '+plan.reason+'.');return false;}
+    plan.sGrab=axisParam(slideRaycaster.ray,plan.point,plan.dir);
+    plan.pointerId=event.pointerId;
+    slideDrag=plan;
+    lastCandidate=null;lastGhostState='';
+    if(ghost)ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);
+    el.style.cursor='grabbing';
+    window.addEventListener('pointermove',onSlideMove,true);
+    window.addEventListener('pointerup',onSlideUp,true);
+    window.addEventListener('pointercancel',onSlideUp,true);
+    window.addEventListener('blur',onSlideUp);
+    console.info('[Glissement] '+object.userData.partName+' + '+(plan.objects.length-1)+' pièce(s) liée(s) : course '+plan.tmin.toFixed(2)+' … '+plan.tmax.toFixed(2)+'.');
+    return true;
+  }
+
+  function onSlideMove(event){
+    const drag=slideDrag;if(!drag)return;
+    const el=renderer.domElement,rect=el.getBoundingClientRect();
+    slideRaycaster.setFromCamera(new THREE.Vector2(((event.clientX-rect.left)/rect.width)*2-1,-((event.clientY-rect.top)/rect.height)*2+1),cam);
+    const s=axisParam(slideRaycaster.ray,drag.point,drag.dir);
+    if(s===null||drag.sGrab===null){
+      if(drag.sGrab===null&&s!==null)drag.sGrab=s;                     // l'axe n'était pas visible au départ : on prend le premier angle exploitable
+      return;
+    }
+    const t=Math.max(drag.tmin,Math.min(drag.tmax,s-drag.sGrab));
+    if(Math.abs(t-drag.t)<1e-4)return;
+    drag.t=t;drag.moveTo(t);
+    drag.objects.forEach(o=>placedCollisionData.delete(o));
+    placementRevision++;
+  }
+
+  function onSlideUp(event){
+    const drag=slideDrag;if(!drag)return;
+    if(event&&event.type!=='blur'&&event.pointerId!==undefined&&event.pointerId!==drag.pointerId)return;
+    slideDrag=null;
+    window.removeEventListener('pointermove',onSlideMove,true);
+    window.removeEventListener('pointerup',onSlideUp,true);
+    window.removeEventListener('pointercancel',onSlideUp,true);
+    window.removeEventListener('blur',onSlideUp);
+    try{renderer.domElement.style.cursor='';}catch(_){}
+    drag.objects.forEach(o=>placedCollisionData.delete(o));
+    placementRevision++;lastCandidate=null;lastGhostState='';
+    settleSoon(60);
+  }
+
+  // Capture : le clic molette n'est consommé que s'il démarre réellement un glissement ; sinon les autres commandes le reçoivent.
+  window.addEventListener('pointerdown',event=>{
+    if(event.button!==1)return;
+    if(beginSlide(event)){event.preventDefault();event.stopImmediatePropagation();}
+  },true);
+  window.addEventListener('mousedown',event=>{if(event.button===1&&slideDrag){event.preventDefault();event.stopImmediatePropagation();}},true);
+  window.addEventListener('auxclick',event=>{if(event.button===1&&slideDrag)event.preventDefault();},true);
+
+  // ======================= Pipette (touche I) =======================
+  // I arme la pipette : le prochain clic sur une pièce posée, une brique du monde ou le relief sélectionne la même pièce
+  // (une tuile 1×1 pour le relief) avec sa couleur, puis on revient tout de suite à la pose normale. I ou Échap annule.
+  let eyedropper=false,eyedropperBusy=false,swallowing=false,swallowTimer=0;
+  const EYEDROPPER_HINT='Pipette : clique sur une pièce ou une tuile pour la copier (I ou Échap pour annuler)';
+  function setEyedropper(on){
+    on=!!on;
+    if(eyedropper===on)return;
+    eyedropper=on;
+    try{renderer.domElement.style.cursor=on?'crosshair':'';}catch(_){}
+    lastCandidate=null;lastGhostState='';lastGhostUpdate=0;
+    if(on){
+      if(pendingAssembly)cancelAssembly();
+      if(ghost)ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);
+      buildHint(EYEDROPPER_HINT);
+    }else buildHint('');
+  }
+
+  // Numéros LDraw des pièces de base : le catalogue est cherché par numéro, puis par nom (« Brick 2 x 4 », « Tuile 1 x 1 »…).
+  const BASE_PART_NUMBERS={
+    brick:{'1x1':'3005','1x2':'3004','2x2':'3003','2x3':'3002','2x4':'3001','1x3':'3622','1x4':'3010','1x6':'3009','1x8':'3008','1x10':'6111','1x12':'6112','2x6':'2456','2x8':'3007'},
+    plate:{'1x1':'3024','1x2':'3023','2x2':'3022','2x3':'3021','2x4':'3020','1x3':'3623','1x4':'3710','1x6':'3666','1x8':'3460','2x6':'3795','2x8':'3034','4x4':'3031','6x6':'3958'},
+    tile:{'1x1':'3070','1x2':'3069','2x2':'3068','1x4':'2431'}
+  };
+  const KIND_WORDS={brick:/\b(brick|brique)\b/,plate:/\b(plate|plaque)\b/,tile:/\b(tile|tuile|carreau)\b/};
+  const SPECIAL_SHAPES=/(slope|pente|round|rond|corner|angle|arch|arche|inverted|curved|wedge|hinge|technic|modified|modifi)/;
+  function findPartByShape(w,d,kind){
+    const key=Math.min(w,d)+'x'+Math.max(w,d),number=(BASE_PART_NUMBERS[kind]||{})[key];
+    if(number){
+      const re=new RegExp('^'+number+'(?![0-9])','i');
+      const byId=parts.find(p=>re.test(String(p.id).replace(/^.*[\\/]/,'')));
+      if(byId)return byId;
+    }
+    let best=null,bestScore=0;
+    for(const part of parts){
+      const name=String(part.name||'').toLowerCase();
+      if(!KIND_WORDS[kind]||!KIND_WORDS[kind].test(name)||SPECIAL_SHAPES.test(name))continue;
+      const m=name.match(/(\d+)\s*[x×]\s*(\d+)/);
+      if(!m)continue;
+      const a=+m[1],b=+m[2];
+      if(!((a===w&&b===d)||(a===d&&b===w)))continue;
+      const score=1+(a===w&&b===d?1:0)+(/\(|with|avec/.test(name)?0:2);   // la pièce la plus simple d'abord
+      if(score>bestScore){best=part;bestScore=score;}
+    }
+    return best;
+  }
+  function rgbOfColor(value){
+    let n=value;
+    if(typeof n==='string')n=parseInt(n.replace(/^#|^0x/i,''),16);
+    n=Number(n)||0;
+    return [(n>>16)&255,(n>>8)&255,n&255];
+  }
+  function paletteIndexFor(value){   // couleur exacte de la palette si elle existe, sinon la plus proche
+    if(!COLORS||!COLORS.length)return -1;
+    const t=rgbOfColor(value);let best=-1,bestDistance=Infinity;
+    for(let i=0;i<COLORS.length;i++){
+      const c=rgbOfColor(COLORS[i]),dist=(c[0]-t[0])**2+(c[1]-t[1])**2+(c[2]-t[2])**2;
+      if(dist<bestDistance){bestDistance=dist;best=i;if(!dist)break;}
+    }
+    return best;
+  }
+
+  // Ce qui est visé sous le curseur : pièce posée, brique du monde ou relief (le plus proche des trois).
+  function eyedropperTarget(event){
+    const el=renderer.domElement;
+    let ndc=mouse;
+    if(event&&document.pointerLockElement!==el&&typeof event.clientX==='number'){
+      const rect=el.getBoundingClientRect();
+      ndc=new THREE.Vector2(((event.clientX-rect.left)/rect.width)*2-1,-((event.clientY-rect.top)/rect.height)*2+1);
+    }
+    rc.setFromCamera(ndc,cam);
+    const partHit=pickPartHit(rc),brickHit=rayWorldBricks(rc.ray,90),terrainHit=rayTerrain(rc.ray,90);
+    const dp=partHit?partHit.distance:Infinity,db=brickHit?brickHit.t:Infinity,dt=terrainHit?terrainHit.t:Infinity;
+    if(partHit&&dp<=db&&dp<=dt){
+      const object=rootPart(partHit.object);
+      if(object&&object.userData.partId)return {part:parts.find(p=>p.id===object.userData.partId)||{id:object.userData.partId,name:object.userData.partName},color:object.userData.partColor};
+    }else if(brickHit&&db<=dt){
+      const b=brickHit.brick,kind=b.h>P*1.5?'brick':'plate';
+      return {part:findPartByShape(b.w,b.d,kind)||findPartByShape(b.w,b.d,kind==='brick'?'plate':'brick'),color:b.color};
+    }else if(terrainHit){
+      const ix=Math.floor(terrainHit.point.x+HALF),iz=Math.floor(terrainHit.point.z+HALF),level=cellL(ix,iz);
+      return {part:findPartByShape(1,1,'tile')||findPartByShape(1,1,'plate'),color:typeof terrainHex==='function'?terrainHex(ix,iz,level):undefined};
+    }
+    return null;
+  }
+
+  async function pickWithEyedropper(event){
+    const target=eyedropperTarget(event);
+    if(!target)return;                       // visée dans le vide : la pipette reste armée
+    setEyedropper(false);                    // retour immédiat à la pose normale
+    let message='';
+    try{
+      if(target.part){
+        if(target.part.id!==selectedId)await select(target.part.id);
+        message=target.part.name||target.part.id;
+      }else message='aucune pièce du catalogue ne correspond';
+    }catch(error){
+      console.warn('[Pipette] sélection impossible :',error);
+      message='pièce indisponible';
+    }
+    if(target.color!==undefined&&target.color!==null){
+      const index=paletteIndexFor(target.color);
+      if(index>=0)color=index;
+    }
+    if(typeof ui==='function')ui();
+    lastCandidate=null;lastGhostState='';lastGhostUpdate=0;
+    const colorLabel=typeof NAMES!=='undefined'&&NAMES[color]?' · '+NAMES[color]:'';
+    hintHoldUntil=performance.now()+2200;
+    buildHint('Pipette : '+message+colorLabel,2200);
+  }
+
+  window.addEventListener('keydown',event=>{
+    if(event.repeat||event.ctrlKey||event.metaKey||event.altKey)return;
+    const t=event.target;
+    if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable))return;
+    const key=String(event.key||'').toLowerCase();
+    if(key==='i'){
+      if(!build&&!eyedropper)return;         // uniquement en mode construction
+      setEyedropper(!eyedropper);event.preventDefault();
+    }else if(key==='escape'&&eyedropper)setEyedropper(false);
+  },true);
+
+  // Capture : le clic de la pipette ne doit jamais poser (ni retirer, ni frapper) quoi que ce soit ; le reste du geste
+  // (mousedown / pointerup / click qui suivent) est avalé aussi, sinon il tomberait sur la pose normale déjà rétablie.
+  window.addEventListener('pointerdown',event=>{
+    if(!eyedropper||event.button!==0||event.target!==renderer.domElement)return;
+    event.preventDefault();event.stopImmediatePropagation();
+    swallowing=true;clearTimeout(swallowTimer);
+    swallowTimer=setTimeout(()=>{swallowing=false;},1500);   // garde-fou : un geste interrompu ne bloque jamais les clics suivants
+    if(eyedropperBusy)return;
+    eyedropperBusy=true;
+    pickWithEyedropper(event).catch(error=>console.warn('[Pipette]',error)).finally(()=>{eyedropperBusy=false;});
+  },true);
+  ['mousedown','pointerup','pointercancel','mouseup','click','dblclick'].forEach(type=>window.addEventListener(type,event=>{
+    if(!swallowing||event.button>0)return;
+    event.preventDefault();event.stopImmediatePropagation();
+    if(type==='click'||type==='pointercancel'){swallowing=false;clearTimeout(swallowTimer);}
+    else if(type==='pointerup'){clearTimeout(swallowTimer);swallowTimer=setTimeout(()=>{swallowing=false;},120);}
+  },true));
+
   window.BrickBuilder=Object.freeze({
     initialize,list,select,selectIndex,selectedPart,previewObject,
     getPlacedObjects(){return [...placed.values()];},
     getConnectedParts:connectedPartsOf,
+    isSliding(){return !!slideDrag;},
     getStaticGroundHeight:staticGroundHeight,
     refreshObjects,setDynamic,settle,
     describeBody,getWorld:currentWorld,RigidBody,
+    toggleEyedropper(){setEyedropper(!eyedropper);return eyedropper;},isEyedropper(){return eyedropper;},
     renderOptions,refreshOptions,updateGhost,updatePhysics,
     place,removeAt,serialize,addRemote,updateRemote,removeRemote,prepareAssembly,cancelAssembly,clear,
     blocksPlayer,groundHeight,holdSettle,isRigidMatrix,

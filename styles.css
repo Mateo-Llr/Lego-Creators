@@ -75,6 +75,11 @@ button.on{color:var(--gold)}
 .network-button{display:flex;align-items:center;gap:6px}
 .network-status{max-width:210px;overflow:hidden;text-overflow:ellipsis;border-color:rgba(245,201,40,.75);color:var(--gold)}
 .settings-action{width:100%;margin-top:16px}
+.settings-section{margin-top:20px;padding-top:16px;border-top:2px dotted rgba(255,255,255,.22);text-align:left}
+.settings-section h3{margin:0 0 12px;color:var(--gold);font-size:17px;letter-spacing:.04em}
+.settings-section .settings-action{margin-top:8px}
+.settings-section .settings-action:first-child{margin-top:0}
+.settings-section .settings-action .ico{margin-right:8px}
 .net-field{display:flex;flex-direction:column;gap:5px;margin:12px 0;text-align:left}
 .net-field span{color:var(--gold);font-size:14px}
 .net-field input{width:100%;box-sizing:border-box;padding:9px 10px;border:2px solid rgba(255,255,255,.35);border-radius:7px;background:rgba(255,255,255,.1);color:var(--fg);font:inherit;text-shadow:none}
