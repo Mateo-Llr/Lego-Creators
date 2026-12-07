@@ -13360,6 +13360,125 @@
       "category": "Pièces spéciales",
       "file": "65429.dat",
       "library": "official"
+    },
+    {
+      "id": "15535",
+      "name": "Tile  2 x  2 Round with Hole",
+      "category": "Tuiles",
+      "file": "15535.dat",
+      "library": "official"
+    },
+    {
+      "id": "26601",
+      "name": "Plate  2 x  2 without Corner",
+      "category": "Plaques",
+      "file": "26601.dat",
+      "library": "official"
+    },
+    {
+      "id": "28192",
+      "name": "Slope Brick 45  2 x  1 with Cutout and without Stud",
+      "category": "Briques",
+      "file": "28192.dat",
+      "library": "official"
+    },
+    {
+      "id": "3384",
+      "name": "Windscreen  6 x  4 x 1.333 Sloped",
+      "category": "Pièces spéciales",
+      "file": "3384.dat",
+      "library": "official"
+    },
+    {
+      "id": "3387",
+      "name": "Car Mudguard  4 x  2.5 x  2",
+      "category": "Pièces spéciales",
+      "file": "3387.dat",
+      "library": "official"
+    },
+    {
+      "id": "6231",
+      "name": "Panel  1 x  1 x  1 Corner with Rounded Corners",
+      "category": "Pièces spéciales",
+      "file": "6231.dat",
+      "library": "official"
+    },
+    {
+      "id": "63864",
+      "name": "Tile  1 x  3",
+      "category": "Tuiles",
+      "file": "63864.dat",
+      "library": "official"
+    },
+    {
+      "id": "64225",
+      "name": "Wedge  4 x  3 Triple Curved without Studs",
+      "category": "Pièces spéciales",
+      "file": "64225.dat",
+      "library": "official"
+    },
+    {
+      "id": "69778",
+      "name": "Technic Gear 12 Tooth",
+      "category": "Pièces spéciales",
+      "file": "69778.dat",
+      "library": "official"
+    },
+    {
+      "id": "7035",
+      "name": "Car Base  4 x 14 with Axle Holes",
+      "category": "Pièces spéciales",
+      "file": "7035.dat",
+      "library": "unofficial"
+    },
+    {
+      "id": "72206",
+      "name": "~Wheel 11 x 24 with Integral Rubber Tyre",
+      "category": "Pièces spéciales",
+      "file": "72206.dat",
+      "library": "official"
+    },
+    {
+      "id": "7302",
+      "name": "Slope Brick Curved  3 x  1 x  0.667",
+      "category": "Briques",
+      "file": "7302.dat",
+      "library": "unofficial"
+    },
+    {
+      "id": "7674",
+      "name": "Bracket  1 x  2 -  2 x  2 Centered",
+      "category": "Supports et équerres",
+      "file": "7674.dat",
+      "library": "official"
+    },
+    {
+      "id": "7797",
+      "name": "Plate  2 x  6 with Rounded Corners with Raised Plate  3 x  2",
+      "category": "Plaques",
+      "file": "7797.dat",
+      "library": "official"
+    },
+    {
+      "id": "8435",
+      "name": "Bracket  1 x  1 -  2 x  1 Centered",
+      "category": "Supports et équerres",
+      "file": "8435.dat",
+      "library": "unofficial"
+    },
+    {
+      "id": "93606",
+      "name": "Slope Brick Curved  4 x  2",
+      "category": "Briques",
+      "file": "93606.dat",
+      "library": "official"
+    },
+    {
+      "id": "99206",
+      "name": "Plate  2 x  2 x  0.667 with Two Studs On Side and Two Raised with Closed Understud",
+      "category": "Plaques",
+      "file": "99206.dat",
+      "library": "official"
     }
   ]
 }
