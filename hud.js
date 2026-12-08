@@ -142,6 +142,50 @@
     }catch(e){fail('calibrage',e);m=null;renderer.setRenderTarget(null);}
     cal=(m&&m.top-m.bot>.3)?m:(box&&box.max.y-box.min.y>.3&&box.max.y-box.min.y<60?{bot:box.min.y,top:box.max.y}:{bot:0,top:5});
   }
+  // ---- Première personne : figure.js masque la tête, la coiffure, le casque et le cou dans la vue principale. Le médaillon est une
+  //      caméra indépendante : on dessine, à la matrice monde de chaque pièce, une COPIE de ce qui est porté. Ce qui est dessiné vient
+  //      de l'état réel du personnage (tête, coiffure et casque choisis) et non de valeurs mémorisées à l'entrée en vue subjective,
+  //      qui devenaient périmées (objet de tête qui « change », tête absente du médaillon). Les pièces déjà visibles ne sont pas copiées.
+  //      explicit.{head,gear,neck} : la catégorie a déjà été réglée par l'appelant (aperçu d'une tête / coiffure / casque / cou précis).
+  //      Renvoie une fonction de nettoyage, ou null si on n'est pas en première personne. ----
+  const shownInScene=o=>{for(;o;o=o.parent)if(!o.visible)return false;return true;};
+  function fpPortraitBegin(explicit){
+    if(!document.body.classList.contains('first-person'))return null;
+    explicit=explicit||{};
+    const added=[],figWasVisible=fig.visible;
+    const ghost=o=>{
+      if(!o||shownInScene(o))return;
+      o.updateWorldMatrix(true,false);
+      const c=o.clone(true);
+      c.matrixAutoUpdate=false;c.matrix.copy(o.matrixWorld);c.matrixWorld.copy(o.matrixWorld);c.visible=true;
+      c.traverse(n=>n.layers.enable(1));
+      scene.add(c);added.push(c);
+    };
+    fig.visible=true;
+    const activeIndex=typeof faceI==='number'&&faceI<HEAD_MODELS.length?faceI:initialHeadIndex;
+    const head=HEAD_MODELS[activeIndex],custom=!!(head&&head.customHead);
+    const helmetOn=typeof selectedHelmetFile==='string'&&selectedHelmetFile!=='none';
+    const hairOn=typeof selectedHairStyle==='string'&&selectedHairStyle!=='none'&&!helmetOn&&!custom;
+    // tête
+    if(explicit.head)headModels.forEach(m=>{if(m.visible)ghost(m);});
+    else{
+      ghost(headModels.get(activeIndex));
+      [typeof face!=='undefined'?face:null,typeof backFace!=='undefined'?backFace:null].forEach(o=>{if(o&&o.userData&&o.userData.fpPreviousVisible===true)ghost(o);});
+    }
+    // coiffure et casque
+    if(explicit.gear){
+      hairGroups.forEach(g=>{if(g.visible&&g.userData.loaded)ghost(g);});
+      helmetGroups.forEach(g=>{if(g.visible&&g.userData.loaded)ghost(g);});
+    }else{
+      if(hairOn){const g=hairGroups.get(selectedHairStyle);if(g&&g.userData.loaded)ghost(g);}
+      if(helmetOn&&!custom){const g=helmetGroups.get(selectedHelmetFile);if(g&&g.userData.loaded)ghost(g);}
+    }
+    // cou
+    if(typeof neckModels!=='undefined')neckModels.forEach(m=>{
+      if(explicit.neck?m.visible:(m.userData&&m.userData.fpPreviousVisible===true))ghost(m);
+    });
+    return()=>{added.forEach(c=>scene.remove(c));added.length=0;fig.visible=figWasVisible;};
+  }
   let drew=false,lastFace=null,nextShot=0;
   window.hudRender=function(dt){
     if(typeof fig==='undefined'||!fig)return;
@@ -154,8 +198,10 @@
     const still=(typeof vel==='undefined'||Math.hypot(vel.x,vel.z)<.3)&&(typeof pl==='undefined'||Math.abs(pl.vy)<.5);
     const due=!drew||(still&&(fi!==lastFace||now>=nextShot));
     if(errCount<60&&due){                             // après 60 échecs d'affilée, on cesse d'essayer
+      let fpEnd=null;
       try{
         pushPose();
+        fpEnd=fpPortraitBegin();   // première personne : tête et accessoires dessinés par copie (avant le calibrage, pour que le cadrage inclue la tête)
         if(!cal)calibrate();
         const Hh=cal.top-cal.bot,hy=cal.top-TUNE.headDrop*Hh;
         const vis=(R-TUNE.ring)/R,fh=TUNE.frameFrac*Hh/vis;
@@ -168,6 +214,7 @@
         drew=true;errCount=0;lastFace=fi;nextShot=now+1500;
       }catch(e){errCount++;fail('rendu',e);}
       finally{
+        try{if(fpEnd)fpEnd();}catch(e){fail('première personne',e);}
         try{popPose();}catch(e){fail('pose',e);}
         renderer.setRenderTarget(null);renderer.setClearColor(hold,ca);
       }
@@ -237,7 +284,7 @@
       if(capRT)capRT.dispose();
       capRT=new THREE.WebGLRenderTarget(size,size,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat});capSize=size;
     }
-    let out=null;
+    let out=null,fpEnd=null;
     const gearPending=[],gearPositions=[],headVisibility=[],hairVisibility=[],helmetVisibility=[],neckVisibility=[],torsoVisibility=[],figureVisibility=[];
     const previousNeckParent=requestedNeck&&requestedNeck.parent;
     const previewHeadModel=requestedHead||headModels.get(faceI<HEAD_MODELS.length?faceI:initialHeadIndex)||null;
@@ -342,45 +389,12 @@
       pcam.fov=TUNE.fov;pcam.updateProjectionMatrix();
       pcam.position.set(0,targetY,d);pcam.lookAt(0,targetY,0);
       pKey.position.set(-d*.8,targetY+d*.8,d*.6);pKey.target.position.set(0,targetY,0);
-      // En première personne, les éléments de tête sont masqués dans la vue principale.
-      // Le médaillon est une caméra indépendante : réactive temporairement leurs visibilités
-      // d'origine pour continuer à afficher le portrait, puis restaure exactement l'état FP.
-      const fpVisibility=[];
-      const restoreFpForPortrait=object=>{
-        if(!object||!object.userData||!Object.prototype.hasOwnProperty.call(object.userData,'fpPreviousVisible'))return;
-        fpVisibility.push([object,object.visible]);
-        object.visible=object.userData.fpPreviousVisible;
-      };
-      let portraitHeadClone=null;
-      if(document.body.classList.contains('first-person')){
-        if(typeof headModels!=='undefined'){
-          const activeIndex=typeof faceI==='number'&&faceI<HEAD_MODELS.length?faceI:initialHeadIndex;
-          headModels.forEach((object,index)=>{restoreFpForPortrait(object);object.visible=index===activeIndex;});
-          // Le personnage peut masquer sa tête dans la scène principale en vue subjective.
-          // Pour le médaillon, on dessine une copie indépendante à sa matrice monde :
-          // elle ne dépend donc ni du flag de visibilité FP, ni des restaurations du rig.
-          const activeHead=headModels.get(activeIndex);
-          if(activeHead){
-            activeHead.updateWorldMatrix(true,false);
-            portraitHeadClone=activeHead.clone(true);
-            portraitHeadClone.matrixAutoUpdate=false;
-            portraitHeadClone.matrix.copy(activeHead.matrixWorld);
-            portraitHeadClone.matrixWorld.copy(activeHead.matrixWorld);
-            portraitHeadClone.traverse(node=>{node.visible=true;});
-            scene.add(portraitHeadClone);
-          }
-        }
-        if(typeof neckModels!=='undefined')neckModels.forEach(restoreFpForPortrait);
-        if(typeof hairGroups!=='undefined')hairGroups.forEach(restoreFpForPortrait);
-        if(typeof helmetGroups!=='undefined')helmetGroups.forEach(restoreFpForPortrait);
-        if(typeof face!=='undefined')restoreFpForPortrait(face);
-        if(typeof backFace!=='undefined')restoreFpForPortrait(backFace);
-      }
+      // Première personne : même mécanisme que le médaillon (copies des pièces portées) ; les catégories réglées par la demande
+      // (tête, coiffure / casque, cou précis) sont dessinées telles que cette fonction les a affichées.
+      fpEnd=fpPortraitBegin({head:!!requestedHead,gear:Number.isInteger(headIndex)||hairRequested||helmetRequested,neck:neckRequested});
       renderer.setRenderTarget(capRT);renderer.setClearColor(0x000000,0);renderer.clear();
       renderer.render(scene,pcam);
-      if(portraitHeadClone){scene.remove(portraitHeadClone);portraitHeadClone=null;}
-      fpVisibility.forEach(([object,visible])=>{object.visible=visible;});
-      if(document.body.classList.contains('first-person')&&typeof headModels!=='undefined')headModels.forEach(object=>{object.visible=false;});
+      if(fpEnd){fpEnd();fpEnd=null;}
       const px=new Uint8Array(size*size*4);renderer.readRenderTargetPixels(capRT,0,0,size,size,px);
       const tmp=document.createElement('canvas');tmp.width=tmp.height=size;
       const tg=tmp.getContext('2d'),img=tg.createImageData(size,size);
@@ -395,6 +409,7 @@
       out=cv;
     }catch(e){fail('capture',e);}
     finally{
+      try{if(fpEnd)fpEnd();}catch(e){fail('première personne',e);}
       try{popPose();}catch(e){fail('pose',e);}
       headVisibility.forEach(([model,visible])=>{model.visible=visible;});
       gearPositions.forEach(([group,position])=>group.position.copy(position));

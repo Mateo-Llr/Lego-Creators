@@ -43,7 +43,7 @@ const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:
   uniforms:{sun:{value:new THREE.Vector3(24,38,16).normalize()},night:{value:0},time:{value:0},
     horizon:{value:new THREE.Color(LOOK.skyHorizon)},zenith:{value:new THREE.Color(LOOK.skyZenith)},
     cover:{value:LOOK.cloudCover},windSpeed:{value:LOOK.cloudSpeed},warm:{value:0}},
-  vertexShader:'varying vec3 v;void main(){v=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  vertexShader:'varying vec3 v;void main(){v=normalize(position);gl_Position=(projectionMatrix*modelViewMatrix*vec4(position,1.)).xyww;}',   // xyww : le ciel est au plan lointain, dessiné EN DERNIER : le test de profondeur épargne le shader de nuages sur tous les pixels déjà couverts par le terrain
   fragmentShader:`varying vec3 v;uniform vec3 sun,horizon,zenith;uniform float night,time,cover,windSpeed,warm;
 // ---- bruit de valeur + mouvement brownien fractal (fbm) : aucune texture, aucun modèle 3D ----
 float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
@@ -70,7 +70,14 @@ void main(){
   c=mix(c,vec3(.93,.60,.74),warm*band*.14*(1.-az));
   c*=1.-warm*.14*smoothstep(.25,1.,h);
   float d=max(dot(v,sun),0.);
-  vec3 glow=vec3(1.,.82,.52)*(pow(d,1400.)*2.4+pow(d,70.)*(.32+warm*.5)+pow(d,24.)*warm*.30+pow(d,7.)*(.10+warm*.30));                   // disque, halo, lueur chaude
+  // Soleil : disque net à bord légèrement assombri, couronne en trois lobes, teinte orangée par extinction atmosphérique quand il est bas.
+  float sa=sqrt(max(0.,2.*(1.-d)));                              // distance angulaire au centre du soleil (rad)
+  float sv=smoothstep(-.07,.03,sun.y);                           // s'éteint en passant sous l'horizon
+  vec3 sunCol=mix(vec3(1.,.95,.82),vec3(1.,.50,.20),warm);
+  float R=.034,mu=sqrt(max(0.,1.-(sa*sa)/(R*R)));
+  float disc=(1.-smoothstep(R*.88,R,sa))*(.78+.22*mu);
+  float corona=exp(-sa*13.)*.55+exp(-sa*4.2)*.22+exp(-sa*1.3)*.07*(1.+warm);
+  vec3 glow=(sunCol*3.2*disc+mix(vec3(1.,.82,.55),sunCol,.5+warm*.3)*corona*(1.+warm*.6))*sv;
   float cloudA=0.;vec3 cloudC=vec3(1.);
   if(v.y>.015){                                                  // sous l'horizon : le terrain recouvre, aucun calcul
     vec2 p=v.xz/(v.y+.16)*2.2;                                   // projection sur un plan de nuages : perspective et horizon naturels
@@ -91,7 +98,7 @@ void main(){
       cloudC=mix(cloudC,horizon*1.04,(1.-smoothstep(.02,.3,v.y))*.55);
     }
   }
-  c+=glow*(1.-cloudA*.9);                                        // les nuages voilent le soleil
+  c+=glow*(1.-cloudA*.88);                                       // les nuages voilent le soleil
   c=mix(c,cloudC,cloudA);
   c=mix(c,vec3(.03,.05,.14),night*.94);
   if(night>.04&&v.y>0.){                                          // nuit : étoiles scintillantes, lune et son halo
@@ -107,7 +114,7 @@ void main(){
   gl_FragColor=vec4(pow(c,vec3(2.2)),1.);
   #include <encodings_fragment>
 }`});
-const skyMesh=new THREE.Mesh(new THREE.SphereGeometry(300,32,16),skyMat);skyMesh.frustumCulled=false;skyMesh.renderOrder=-1000;   // dessiné en premier : ne masque jamais le terrain lointain
+const skyMesh=new THREE.Mesh(new THREE.SphereGeometry(300,32,16),skyMat);skyMesh.frustumCulled=false;skyMesh.renderOrder=1000;   // dessiné en dernier (voir le vertex shader) : ne masque jamais le terrain lointain
 scene.add(skyMesh);
 // Reflets du ciel sur le plastique : la carte d'environnement est REGÉNÉRÉE régulièrement par app.js
 // (refreshEnvironment) pour suivre le soleil, l'heure dorée et la nuit ; avant, elle restait figée sur le midi.
@@ -156,6 +163,100 @@ function brickGeo(w,d,h){   // géométrie LDraw de la pièce w×d×h, ou null s
   if(g)return g;
   if(!missingGeoWarned.has(key)){missingGeoWarned.add(key);console.warn('[Monde] aucune pièce LDraw chargée pour '+key+' (voir world-parts.js / assets/tiles/).');}
   return null;
+}
+// ---------- Géométries « allégées » pour le terrain et l'eau ----------
+// Les pièces LDraw complètes contiennent tout l'intérieur (parois internes, tubes, dessous) : jamais visible une fois posées
+// sur le terrain, mais payé trois fois par image (ombres, normales du SSAO, rendu). Ici on en tire des variantes qui gardent
+// exactement tout ce qui se voit (dessus, tenons, parois extérieures) :
+//   'surface' : dessus + tenons + parois extérieures + un fond plat (ferme la forme : les ombres restent identiques)
+//   'fill'    : parois extérieures seules (remplissage sous une plaque : tenons, dessus et dessous sont toujours cachés)
+//   'low'     : comme 'surface', avec des tenons à 8 pans au lieu de 16 (terrain du anneau intermédiaire, tenons de 6 px)
+// Tout est calculé une fois par forme (cache) ; en cas de doute (forme inattendue), la géométrie complète est conservée.
+const leanCache=new Map();
+function buildLean(full,mode){
+  const pos=full.attributes.position.array,nor=full.attributes.normal.array,n=pos.length;
+  full.computeBoundingBox();const bb=full.boundingBox;
+  const hx=Math.max(-bb.min.x,bb.max.x),hz=Math.max(-bb.min.z,bb.max.z),area=4*hx*hz;
+  if(!(area>0)||n%9)return null;
+  // Niveau du dessus = le plus haut niveau où les triangles horizontaux couvrent au moins la moitié de l'empreinte
+  // (les calottes des tenons n'en couvrent que ~28 %).
+  const lv=new Map();
+  for(let i=0;i<n;i+=9){
+    const y=pos[i+1];
+    if(Math.abs(pos[i+4]-y)>.003||Math.abs(pos[i+7]-y)>.003)continue;
+    const a=Math.abs((pos[i+3]-pos[i])*(pos[i+8]-pos[i+2])-(pos[i+6]-pos[i])*(pos[i+5]-pos[i+2]))/2,k=Math.round(y/.004);
+    lv.set(k,(lv.get(k)||0)+a);
+  }
+  let top=-Infinity;lv.forEach((a,k)=>{if(a>=area*.5&&k*.004>top)top=k*.004;});
+  if(!isFinite(top))return null;
+  const eps=.012,inset=.07,fill=mode==='fill',P2=[],N2=[],studs=[];
+  for(let i=0;i<n;i+=9){
+    const y0=pos[i+1],y1=pos[i+4],y2=pos[i+7],lo=Math.min(y0,y1,y2),hi=Math.max(y0,y1,y2);
+    if(hi>top+eps){   // tenon
+      if(!fill){if(mode==='low')studs.push(i);else for(let k=0;k<9;k++){P2.push(pos[i+k]);N2.push(nor[i+k]);}}
+      continue;
+    }
+    if(lo>=top-eps){  // dessus plat
+      if(!fill)for(let k=0;k<9;k++){P2.push(pos[i+k]);N2.push(nor[i+k]);}
+      continue;
+    }
+    const mx=Math.max(Math.abs(pos[i]),Math.abs(pos[i+3]),Math.abs(pos[i+6])),mz=Math.max(Math.abs(pos[i+2]),Math.abs(pos[i+5]),Math.abs(pos[i+8]));
+    if(mx<hx-inset&&mz<hz-inset)continue;   // entièrement à l'intérieur : jamais visible
+    for(let k=0;k<9;k++){P2.push(pos[i+k]);N2.push(nor[i+k]);}
+  }
+  if(!fill){   // fond plat (face vers le bas)
+    P2.push(-hx,0,-hz,hx,0,-hz,hx,0,hz,-hx,0,-hz,hx,0,hz,-hx,0,hz);
+    for(let k=0;k<6;k++)N2.push(0,-1,0);
+  }
+  if(mode==='low'&&studs.length){   // tenons à 8 pans : rayon et hauteur mesurés sur les vrais tenons
+    const nx=Math.round(2*hx),nz=Math.round(2*hz),has=new Uint8Array(nx*nz);let r=0;
+    const cell=(x,z)=>[Math.max(0,Math.min(nx-1,Math.floor(x+hx))),Math.max(0,Math.min(nz-1,Math.floor(z+hz)))];
+    for(const i of studs){
+      const c=cell((pos[i]+pos[i+3]+pos[i+6])/3,(pos[i+2]+pos[i+5]+pos[i+8])/3);has[c[1]*nx+c[0]]=1;
+      for(let v=0;v<3;v++){const q=cell(pos[i+v*3],pos[i+v*3+2]),cx=-hx+.5+q[0],cz=-hz+.5+q[1];r=Math.max(r,Math.hypot(pos[i+v*3]-cx,pos[i+v*3+2]-cz));}
+    }
+    const yt=bb.max.y,SEG=8;
+    for(let j=0;j<nz;j++)for(let i=0;i<nx;i++){
+      if(!has[j*nx+i])continue;const cx=-hx+.5+i,cz=-hz+.5+j;
+      for(let s=0;s<SEG;s++){
+        const a0=s/SEG*Math.PI*2,a1=(s+1)/SEG*Math.PI*2,c0=Math.cos(a0),s0=Math.sin(a0),c1=Math.cos(a1),s1=Math.sin(a1);
+        const x0=cx+c0*r,z0=cz+s0*r,x1=cx+c1*r,z1=cz+s1*r;
+        P2.push(x0,top,z0,x0,yt,z0,x1,top,z1, x1,top,z1,x0,yt,z0,x1,yt,z1);   // paroi (normales radiales)
+        N2.push(c0,0,s0,c0,0,s0,c1,0,s1, c1,0,s1,c0,0,s0,c1,0,s1);
+        P2.push(cx,yt,cz,x1,yt,z1,x0,yt,z0);N2.push(0,1,0,0,1,0,0,1,0);   // calotte
+      }
+    }
+  }
+  if(P2.length<27)return null;
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(P2,3));g.setAttribute('normal',new THREE.Float32BufferAttribute(N2,3));
+  g.computeBoundingBox();g.computeBoundingSphere();return g;
+}
+// key : clé de geoCache ('2x4x0.4', 'TILE:2x2'…), préfixe 'F:' = remplissage sous une plaque.
+function leanSource(key,mode){
+  const fill=key.charCodeAt(0)===70&&key.charCodeAt(1)===58,base=fill?key.slice(2):key,full=geoCache[base];
+  if(!full)return null;
+  const m=fill?'fill':mode,ck=base+'|'+m;let e=leanCache.get(ck);
+  if(e&&e.full===full)return e.geo;
+  let geo=null;try{geo=buildLean(full,m);}catch(error){console.warn('[Monde] allègement impossible pour',base,error);}
+  e={full,geo:geo||full};leanCache.set(ck,e);return e.geo;
+}
+function prepareTerrainGeometry(){   // appelée une fois par world-parts.js : évite tout calcul pendant le jeu
+  let n=0,t0=performance.now();
+  for(const key in geoCache){
+    if(key.startsWith('SLOPE:'))continue;
+    leanSource(key,'surface');n++;
+    if(!key.startsWith('TILE:')){leanSource(key,'low');}
+  }
+  leanSource('F:1x1x'+H,'surface');leanSource('F:1x1x'+P,'surface');
+  console.info('[Monde] géométries de terrain allégées :',n,'formes en',Math.round(performance.now()-t0),'ms');
+}
+// Géométrie partagée : mêmes tampons GPU que la source, sphère englobante propre au chunk (le culling de three r128 ignore les instances).
+function shellOf(src,sphere){
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',src.attributes.position);g.setAttribute('normal',src.attributes.normal);
+  if(src.index)g.setIndex(src.index);
+  g.boundingSphere=sphere.clone();g.userData.shell=true;return g;
 }
 const liteMats={};
 function liteMat(color){return liteMats[color]||(liteMats[color]=Object.assign(new THREE.MeshStandardMaterial({color:lin(color),roughness:.48,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));}
@@ -251,8 +352,21 @@ let chunkQueue=[],decorQueue=[],disposeQueue=[],waterQueue=[];
 const extCenter={x:NaN,z:NaN,fx:0,fz:0},waterCenter={x:NaN,z:NaN,fx:0,fz:0};
 const rnd=()=>{rs=rs+0x6D2B79F5|0;let t=Math.imul(rs^rs>>>15,1|rs);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};
 const hsh=(x,z,s)=>{let h=Math.imul(x|0,374761393)+Math.imul(z|0,668265263)+Math.imul(s|0,1442695041)|0;h=Math.imul(h^h>>>13,1274126177);return((h^h>>>16)>>>0)/4294967296;};
-const vn=(x,z,s)=>{const xi=Math.floor(x),zi=Math.floor(z),xf=x-xi,zf=z-zi,u=xf*xf*(3-2*xf),v=zf*zf*(3-2*zf),
-  a=hsh(xi,zi,s),b=hsh(xi+1,zi,s),c=hsh(xi,zi+1,s),d=hsh(xi+1,zi+1,s);return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v;};
+// Bruit de valeur. Les champs du relief sont à basse fréquence : des dizaines de cases voisines partagent les mêmes 4 coins de grille.
+// Un cache direct (1024 entrées, indexé par coin + décalage) évite de recalculer ces hachages — c'était ~60 % du temps de construction
+// d'un chunk. Les valeurs renvoyées sont strictement identiques (même hsh) : les mondes existants et les sauvegardes ne changent pas.
+const VN_N=1024,vnKey=new Int32Array(VN_N*3),vnVal=new Float64Array(VN_N*4),vnUsed=new Uint8Array(VN_N);
+const vn=(x,z,s)=>{
+  const xi=Math.floor(x),zi=Math.floor(z),xf=x-xi,zf=z-zi,u=xf*xf*(3-2*xf),v=zf*zf*(3-2*zf),si=s|0;
+  const slot=(Math.imul(xi|0,73856093)^Math.imul(zi|0,19349663)^Math.imul(si,83492791))>>>22,k=slot*3,o=slot*4;
+  let a,b,c,d;
+  if(vnUsed[slot]===1&&vnKey[k]===(xi|0)&&vnKey[k+1]===(zi|0)&&vnKey[k+2]===si){a=vnVal[o];b=vnVal[o+1];c=vnVal[o+2];d=vnVal[o+3];}
+  else{
+    a=hsh(xi,zi,s);b=hsh(xi+1,zi,s);c=hsh(xi,zi+1,s);d=hsh(xi+1,zi+1,s);
+    vnUsed[slot]=1;vnKey[k]=xi|0;vnKey[k+1]=zi|0;vnKey[k+2]=si;vnVal[o]=a;vnVal[o+1]=b;vnVal[o+2]=c;vnVal[o+3]=d;
+  }
+  return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v;
+};
 const fbm=(x,z,s)=>{let a=.5,f=1,t=0,n=0;for(let o=0;o<4;o++){t+=vn(x*f,z*f,s+o*17)*a;n+=a;a*=.5;f*=2;}return t/n;};
 const fbm2=(x,z,s)=>{const a=vn(x,z,s),b=vn(x*2,z*2,s+17);return (a+b*.5)/1.5;};
 // Champs climatiques à grande échelle : chaque chunk évalue les mêmes fonctions déterministes,
@@ -424,7 +538,12 @@ function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt,mergeAll=false)
   const hy=maxL*P/2+.6,sphere=new THREE.Sphere(new THREE.Vector3(sx-HALF+CS/2,hy,sz-HALF+CS/2),Math.hypot(CS/2,CS/2,hy)+1);
   const lvAt=(i,j)=>(i>=0&&j>=0&&i<CS&&j<CS)?lv[j*CS+i]:cellL(sx+i,sz+j);
   const hasBrick=hasBrickGeo(1,1,H);
-  const addTo=(key,x,y,z,rgb)=>{let l=groups.get(key);if(!l)groups.set(key,l=[]);l.push({x,y,z,rgb});};
+  // Pièces rangées dans des tampons typés (x,y,z,r,g,b) : plus un objet par pièce (des milliers par chunk = pression sur le ramasse-miettes).
+  const addTo=(key,x,y,z,rgb)=>{
+    let g=groups.get(key);if(!g)groups.set(key,g={n:0,a:new Float32Array(192)});
+    if(g.n*6+6>g.a.length){const b=new Float32Array(g.a.length*2);b.set(g.a);g.a=b;}
+    const o=g.n*6,a=g.a;a[o]=x;a[o+1]=y;a[o+2]=z;a[o+3]=rgb[0];a[o+4]=rgb[1];a[o+5]=rgb[2];g.n++;
+  };
   const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),quat=new THREE.Quaternion(),scale=new THREE.Vector3(1,1,1);
   for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
     const idx=z*CS+x,L=lv[idx];if(L<1||used[idx])continue;
@@ -464,46 +583,62 @@ function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt,mergeAll=false)
       let rem=Math.round((baseY-nl*P)/P),y=nl*P;
       if(rem<=0)continue;
       const fx=sx+i-HALF+.5,fz=sz+j-HALF+.5;
-      while(hasBrick&&rem>=3){addTo('1x1x'+H,fx,y,fz,rgb);y+=H;rem-=3;}
-      while(rem>0){addTo('1x1x'+P,fx,y,fz,rgb);y+=P;rem--;}
+      while(hasBrick&&rem>=3){addTo('F:1x1x'+H,fx,y,fz,rgb);y+=H;rem-=3;}   // 'F:' = remplissage (parois seules, voir leanSource)
+      while(rem>0){addTo('F:1x1x'+P,fx,y,fz,rgb);y+=P;rem--;}
     }
     addTo(isTile?'TILE:'+w+'x'+d:w+'x'+d+'x'+h,sx+x-HALF+w/2,L*P-h,sz+z-HALF+d/2,rgb);
   }
   if(mergeAll){
-    // Fusion CPU des vraies géométries LDraw transformées : un seul draw call par chunk distant.
-    const pa=[],na=[],ca=[];
-    groups.forEach((items,key)=>{
-      const source=geoCache[key];if(!source)return;
-      items.forEach(v=>{
-        let g=source.clone();if(g.index)g=g.toNonIndexed();
-        position.set(v.x,v.y,v.z);matrix.compose(position,quat,scale);g.applyMatrix4(matrix);
-        const p=g.attributes.position.array,n=g.attributes.normal.array;
-        for(let i=0;i<p.length;i++)pa.push(p[i]);
-        for(let i=0;i<n.length;i++)na.push(n[i]);
-        for(let i=0;i<p.length/3;i++){ca.push(v.rgb[0],v.rgb[1],v.rgb[2]);}
-        g.dispose();
-      });
-    });
-    if(pa.length){
-      const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pa,3));
-      geo.setAttribute('normal',new THREE.Float32BufferAttribute(na,3));geo.setAttribute('color',new THREE.Float32BufferAttribute(ca,3));geo.boundingSphere=sphere.clone();
+    // Fusion CPU des vraies géométries LDraw allégées, écrite directement dans des tampons typés (aucune copie, aucun push) :
+    // un seul draw call par chunk intermédiaire. Les tenons y ont 8 pans (invisible à plus de 90 unités).
+    let total=0;const srcs=[];
+    groups.forEach((g,key)=>{const src=leanSource(key,'low');if(!src)return;srcs.push([g,src]);total+=g.n*src.attributes.position.count;});
+    if(total){
+      const pa=new Float32Array(total*3),na=new Float32Array(total*3),ca=new Float32Array(total*3);let o=0;
+      for(const [g,src] of srcs){
+        const sp=src.attributes.position.array,sn=src.attributes.normal.array,len=sp.length,a=g.a;
+        for(let k=0;k<g.n;k++){
+          const x=a[k*6],y=a[k*6+1],z=a[k*6+2],r=a[k*6+3],gg=a[k*6+4],b=a[k*6+5];
+          na.set(sn,o);
+          for(let i=0;i<len;i+=3){pa[o+i]=sp[i]+x;pa[o+i+1]=sp[i+1]+y;pa[o+i+2]=sp[i+2]+z;ca[o+i]=r;ca[o+i+1]=gg;ca[o+i+2]=b;}
+          o+=len;
+        }
+      }
+      const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(pa,3));
+      geo.setAttribute('normal',new THREE.BufferAttribute(na,3));geo.setAttribute('color',new THREE.BufferAttribute(ca,3));geo.boundingSphere=sphere.clone();
       const mesh=new THREE.Mesh(geo,terrainMergedMat);mesh.matrixAutoUpdate=false;mesh.frustumCulled=true;
-      const dist=Math.hypot(cx+.5-(pl.x+HALF)/CS,cz+.5-(pl.z+HALF)/CS);
-      mesh.castShadow=dist<=2;mesh.receiveShadow=dist<=5;scene.add(mesh);meshes.push(mesh);
+      // Ce niveau commence à plus de 90 unités du joueur : bien au-delà de la carte d'ombres (±28) → ni ombre portée ni ombre reçue.
+      mesh.castShadow=false;mesh.receiveShadow=false;scene.add(mesh);meshes.push(mesh);
     }
-  }else groups.forEach((items,key)=>{
-    const source=geoCache[key];if(!source)return;
-    const geo=source.clone();geo.boundingSphere=sphere.clone();
-    const mesh=new THREE.InstancedMesh(geo,terrainMat,items.length);mesh.matrixAutoUpdate=false;mesh.boundingSphere=sphere.clone();
-    const cols=new Float32Array(items.length*3);
-    items.forEach((v,k)=>{position.set(v.x,v.y,v.z);matrix.compose(position,quat,scale);mesh.setMatrixAt(k,matrix);cols.set(v.rgb,k*3);});
+  }else groups.forEach((g,key)=>{
+    const source=leanSource(key,'surface');if(!source)return;
+    const geo=shellOf(source,sphere);   // tampons GPU partagés entre tous les chunks (avant : une copie complète par chunk et par forme)
+    const mesh=new THREE.InstancedMesh(geo,terrainMat,g.n);mesh.matrixAutoUpdate=false;mesh.boundingSphere=sphere.clone();
+    const m=mesh.instanceMatrix.array,cols=new Float32Array(g.n*3),a=g.a;
+    for(let k=0;k<g.n;k++){
+      const o=k*16;m[o]=m[o+5]=m[o+10]=m[o+15]=1;m[o+12]=a[k*6];m[o+13]=a[k*6+1];m[o+14]=a[k*6+2];   // translation seule (pas de rotation ni d'échelle)
+      cols[k*3]=a[k*6+3];cols[k*3+1]=a[k*6+4];cols[k*3+2]=a[k*6+5];
+    }
     mesh.instanceColor=new THREE.InstancedBufferAttribute(cols,3);mesh.instanceMatrix.needsUpdate=true;
     mesh.castShadow=true;mesh.receiveShadow=true;mesh.frustumCulled=true;scene.add(mesh);meshes.push(mesh);
   });
 }
-function disposeMesh(m){studMeshes.delete(m);waterBlocks.delete(m);scene.remove(m);m.geometry.dispose();if(m.dispose)m.dispose();}   // m.dispose() libère aussi les buffers d'instances (fuite GPU avant)
+function disposeMesh(m){
+  studMeshes.delete(m);waterBlocks.delete(m);scene.remove(m);
+  const g=m.geometry;
+  if(g.userData&&g.userData.shell){g.attributes={};g.index=null;}   // tampons partagés avec geoCache : ne jamais les libérer (seul le VAO du chunk l'est)
+  g.dispose();if(m.dispose)m.dispose();
+}   // m.dispose() libère aussi les buffers d'instances (fuite GPU avant)
 const waterTileMat=new THREE.MeshPhysicalMaterial({color:lin(G.water),roughness:.48,clearcoat:.18,clearcoatRoughness:.3,envMapIntensity:.25});
-const waterChunks=new Map(),WATER_RADIUS=RENDER_RADIUS;   // eau visible uniquement avec des pièces LDraw, jusqu'à la limite de rendu
+// Eau : vraies tuiles LDraw jusqu'à WATER_RADIUS chunks (le damier y est encore visible) ; au-delà, un seul grand plan à la même
+// hauteur et avec le même matériau remplace des centaines de chunks de tuiles (avant : jusqu'à ~1000 chunks d'eau, jamais écartés
+// par le culling, soit des milliers d'appels de dessin et des millions de triangles pour une surface plane).
+const waterChunks=new Map(),WATER_RADIUS=Math.min(RENDER_RADIUS,LOD_TIERS[2].max+.5);
+const waterFarMat=waterTileMat.clone();
+waterFarMat.polygonOffset=true;waterFarMat.polygonOffsetFactor=1;waterFarMat.polygonOffsetUnits=1;   // coplanaire avec les tuiles : les tuiles gagnent toujours
+const waterFar=new THREE.Mesh(new THREE.PlaneGeometry(2*RENDER_RADIUS*CS+64,2*RENDER_RADIUS*CS+64).rotateX(-Math.PI/2),waterFarMat);
+waterFar.position.y=P/2;waterFar.frustumCulled=false;waterFar.visible=false;waterFar.renderOrder=5;   // après le terrain : le test de profondeur évite de l'ombrer là où il est caché
+waterFar.castShadow=waterFar.receiveShadow=false;scene.add(waterFar);
 function terrainType(ix,iz,L){
   if(L<1)return 0;
   if(L===CITY_LEVEL){const k=cityRoadKind(ix,iz,L);if(k)return 10+k;}   // 11 bitume · 12 trottoir · 13 ligne jaune · 14 passage piéton
@@ -573,20 +708,23 @@ function makeWaterChunk(cx,cz){   // océan en vraies tuiles LDraw lisses, pavé
     list.push({x:sx+x-HALF+w/2,z:sz+z-HALF+d/2});
     for(let dz=0;dz<d;dz++)for(let dx=0;dx<w;dx++)used[(z+dz)*CS+x+dx]=1;
   }
-  const meshes=[],matrix=new THREE.Matrix4();
+  const meshes=[],sphere=new THREE.Sphere(new THREE.Vector3(sx-HALF+CS/2,0,sz-HALF+CS/2),Math.hypot(CS/2,CS/2)+1);
   groups.forEach((items,key)=>{
-    const geo=geoCache[key];if(!geo)return;
-    const inst=new THREE.InstancedMesh(geo,waterTileMat,items.length);inst.matrixAutoUpdate=false;
-    items.forEach((v,i)=>{matrix.makeTranslation(v.x,-P/2,v.z);inst.setMatrixAt(i,matrix);});
+    const src=leanSource(key,'surface');if(!src)return;
+    const inst=new THREE.InstancedMesh(shellOf(src,sphere),waterTileMat,items.length);inst.matrixAutoUpdate=false;
+    const m=inst.instanceMatrix.array;
+    items.forEach((v,i)=>{const o=i*16;m[o]=m[o+5]=m[o+10]=m[o+15]=1;m[o+12]=v.x;m[o+13]=-P/2;m[o+14]=v.z;});
     inst.instanceMatrix.needsUpdate=true;inst.castShadow=false;inst.receiveShadow=false;
-    // Three.js r128 ne fournit pas InstancedMesh.computeBoundingSphere().
-    // Le chunk d'eau est borné par WATER_RADIUS : on désactive son culling plutôt que d'appeler une méthode absente.
-    inst.frustumCulled=false;scene.add(inst);meshes.push(inst);
+    // r128 ne borne pas les instances : la sphère du chunk est posée sur la géométrie partagée (shellOf), le culling fonctionne donc
+    // (avant : désactivé, tous les chunks d'eau étaient dessinés même derrière la caméra).
+    inst.boundingSphere=sphere.clone();inst.frustumCulled=true;scene.add(inst);meshes.push(inst);
   });
   return meshes.length?{meshes}:null;
 }
 function syncWaterChunks(force){
   if(!worldReady)return;
+  if(!waterFar.visible&&!chunkQueue.length&&!waterQueue.length&&!isNaN(waterCenter.x))waterFar.visible=true;   // seulement une fois le monde proche construit (sinon un océan apparaîtrait un instant)
+  waterFar.position.x=pl.x;waterFar.position.z=pl.z;
   if(force){waterChunks.forEach(clearWaterChunk);waterChunks.clear();waterQueue=[];waterCenter.x=NaN;}
   if(!updateCenter(waterCenter,force,.5))return;
   const fx=waterCenter.fx,fz=waterCenter.fz,span=Math.ceil(WATER_RADIUS)+1,desired=new Set(),jobs=[];
@@ -678,10 +816,13 @@ function buildStartDecor(cx,cz){
 //  · Les BÂTIMENTS d'un chunk sont fusionnés en UN SEUL mesh (parois, toits, antennes). Le motif de briques, les fenêtres et les
 //    tenons des toits sont dessinés par un shader qui s'estompe avec la distance. Un bâtiment = 1 boîte de collision
 //    dans la grille spatiale (aucun objet par brique : une tour de 50 étages représentait ~500 briques à tenons).
-const CITY_SPACING=560,CITY_PITCH=52,CITY_LEVEL=8;
-const CITY_TROT=4, CITY_CH=8;        // trottoir chaque côté et demi-chaussée (en cases)
-const CITY_HW=CITY_TROT+CITY_CH;     // demi-largeur de rue = 12
-const CITY_WALK=CITY_HW+CITY_TROT;   // passage piéton juste au-delà du trottoir = 16
+// Échelle « habitable » : un intérieur de maison fait 36 à 48 tenons de côté (le personnage mesure ~5 tenons de haut),
+// un étage fait CITY_STOREY rangées de briques (7,2 tenons sous plafond). Îlot = CITY_PITCH - 2*CITY_HW = 104 cases ; les bâtiments sont collés au trottoir.
+const CITY_SPACING=900,CITY_PITCH=144,CITY_LEVEL=8,CITY_STOREY=6;
+const CITY_TROT=8, CITY_CH=12;       // trottoir chaque côté (8) et demi-chaussée (12 : 4 voies de 6) en cases
+const CITY_HW=CITY_TROT+CITY_CH;     // demi-largeur de rue = 20 (rue de 40 cases : trottoir 8 + chaussée 24 + trottoir 8)
+const CITY_WALK=CITY_HW+4;   // passage piéton de 4 cases juste avant le carrefour
+const CITY_BLOCK=CITY_PITCH-2*CITY_HW;   // côté d'un îlot constructible (104 cases)
 const palHex=(name,fallback)=>{try{const v=Palette.hex(name);return v==null||Number.isNaN(v)?fallback:v;}catch(e){return fallback;}};
 const CITY_ASPHALT=palHex('Dark Bluish Gray',0x6D6E5C),CITY_SIDEWALK=palHex('Light Bluish Gray',0xA0A5A9);
 const CITY_YELLOW=palHex('Yellow',0xF2CD37),CITY_WHITE=palHex('White',0xF2F3F2);
@@ -697,17 +838,21 @@ function cityMemoCheck(){if(cityMemoSeed!==seed){cityMemoSeed=seed;cityMemo.clea
 function cityLattice(ax,az){
   cityMemoCheck();
   const key=(ax+512)*1024+(az+512);let c=cityMemo.get(key);if(c!==undefined)return c;
-  if(hsh(ax,az,seed+901)>.58)c=null;
-  else c={cx:Math.round((ax*CITY_SPACING+(hsh(ax,az,seed+907)-.5)*190)/2)*2,   // centre sur une case paire : les rues et les tuiles 2x2 restent alignées
-    cz:Math.round((az*CITY_SPACING+(hsh(ax,az,seed+911)-.5)*190)/2)*2,radius:190+hsh(ax,az,seed+919)*70,gx:ax,gz:az};
+  if(hsh(ax,az,seed+901)>.5)c=null;
+  else c={cx:Math.round((ax*CITY_SPACING+(hsh(ax,az,seed+907)-.5)*160)/2)*2,   // centre sur une case paire : les rues et les tuiles 2x2 restent alignées
+    cz:Math.round((az*CITY_SPACING+(hsh(ax,az,seed+911)-.5)*160)/2)*2,radius:270+hsh(ax,az,seed+919)*80,gx:ax,gz:az};
   cityMemo.set(key,c);return c;
 }
+const cityNearMemo=new Map();let cityNearSeed=null;   // villes possibles autour d'une maille (≤ 9, la plupart du temps 0) : appelé pour CHAQUE case du relief
 function cityInfo(wx,wz){
   const gx=Math.round(wx/CITY_SPACING),gz=Math.round(wz/CITY_SPACING);
+  if(cityNearSeed!==seed){cityNearSeed=seed;cityNearMemo.clear();}
+  const mk=(gx+512)*1024+(gz+512);let list=cityNearMemo.get(mk);
+  if(!list){list=[];for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){const c=cityLattice(gx+dx,gz+dz);if(c)list.push(c);}cityNearMemo.set(mk,list);}
+  if(!list.length)return null;
   let best=null,bestD=Infinity;
-  for(let dz=-1;dz<=1;dz++)for(let dx=-1;dx<=1;dx++){
-    const c=cityLattice(gx+dx,gz+dz);if(!c)continue;
-    const dist=Math.hypot(wx-c.cx,wz-c.cz);
+  for(let i=0;i<list.length;i++){
+    const c=list[i],dist=Math.hypot(wx-c.cx,wz-c.cz);
     if(dist<c.radius&&dist<bestD){best=c;bestD=dist;}
   }
   return best;
@@ -738,7 +883,7 @@ function cityWarp(c,u,v){
   const phaseX=hsh(c.gx,c.gz,seed+941)*Math.PI*2,phaseZ=hsh(c.gx,c.gz,seed+947)*Math.PI*2;
   const bendU=Math.sin(v/118+phaseX)*1.65+Math.sin(v/57+phaseZ)*.65;
   const bendV=Math.sin(u/131+phaseZ)*1.45+Math.sin(u/63+phaseX)*.55;
-  return [u+bendU,v+bendV];
+  return [u,v];   // grille exacte : les bâtiments sont collés au bord du trottoir (bendU / bendV ne sont plus appliqués)
 }
 function roadClass(u,v){   // 0 = îlot · 1 bitume · 2 trottoir · 3 double ligne jaune · 4 passage piéton
   const h=CITY_PITCH/2;
@@ -750,10 +895,12 @@ function roadClass(u,v){   // 0 = îlot · 1 bitume · 2 trottoir · 3 double li
     if(asA&&!inB){
       if(((b>=CITY_HW&&b<CITY_WALK)||(b>=-CITY_WALK&&b<-CITY_HW))&&(a&1)===0)return 4;
       if(Math.abs(a)===1&&cityDash(v))return 3;
+      if(Math.abs(a)===CITY_CH/2&&cityDash(v))return 4;   // séparation des voies : tirets blancs
     }
     if(asB&&!inA){
       if(((a>=CITY_HW&&a<CITY_WALK)||(a>=-CITY_WALK&&a<-CITY_HW))&&(b&1)===0)return 4;
       if(Math.abs(b)===1&&cityDash(u))return 3;
+      if(Math.abs(b)===CITY_CH/2&&cityDash(u))return 4;
     }
     return 1;
   }
@@ -776,50 +923,54 @@ function groundIsCityLevel(x0,z0,w,d){
   return true;
 }
 function genLots(c,bi,bj){
-  const out=[],t=Math.hypot(bi*CITY_PITCH+20,bj*CITY_PITCH+20)/c.radius;
+  // Îlot de CITY_BLOCK x CITY_BLOCK cases (104). Intérieurs : maisons 36-48, immeubles 36-60 ; toutes les dimensions sont paires.
+  const out=[],B=CITY_BLOCK,S=CITY_STOREY,t=Math.hypot((bi+.5)*CITY_PITCH,(bj+.5)*CITY_PITCH)/c.radius;
   if(t>.9)return out;
   const R=k=>hsh(bi*73856093^(c.gx*19349663),bj*83492791^(c.gz*2654435),seed+1100+k);
   const ox=c.cx+HALF+bi*CITY_PITCH+CITY_HW,oz=c.cz+HALF+bj*CITY_PITCH+CITY_HW,p=R(1);   // ox, oz : coin de l'îlot, en indice de case
   const core=t<.38,mid=t<.7;
   const pattern=core?(p<.32?'single':p<.56?'pair':p<.78?'quad':p<.9?'courtyard':'park'):mid?(p<.10?'single':p<.30?'pair':p<.60?'quad':p<.82?'houses':p<.93?'row':'park'):(p<.48?'houses':p<.68?'row':p<.82?'courtyard':p<.91?'pair':'park');
   const pick=(list,r)=>list[Math.floor(r*list.length)%list.length];
-  const add=(x0,z0,w,d,courses,k)=>{
-    const kind=courses>=9?1:2;
+  const ev=v=>2*Math.floor(v/2),rr=(lo,span,r)=>ev(lo+r*span);   // entier pair dans [lo, lo+span)
+  // add(x, z, largeur, profondeur, étages, k, maison?)
+  const add=(x0,z0,w,d,floors,k,house)=>{   // (x0, z0) relatifs à l'îlot : 0 ou B-w = façade collée au trottoir
+    const courses=Math.max(1,floors)*S,kind=house?2:1;
     const wall=kind===2?pick(CITY_HOUSE_WALLS,R(40+k)):courses>=18?pick(CITY_TOWER_WALLS,R(40+k)):pick(CITY_OFFICE_WALLS,R(40+k));
-    const lot={x0:ox+x0,z0:oz+z0,w,d,courses,kind,wall,roof:pick(CITY_ROOFS,R(60+k)),k:R(80+k)};
+    const lot={x0:ox+x0,z0:oz+z0,w,d,courses,kind,wall,roof:pick(CITY_ROOFS,R(60+k)),k:R(80+k),doorSouth:z0+d/2>B/2};   // porte côté rue la plus proche
     const mxw=lot.x0+w/2-HALF,mzw=lot.z0+d/2-HALF,ci=cityInfo(mxw,mzw);
     if(!ci||ci.gx!==c.gx||ci.gz!==c.gz||Math.hypot(mxw-c.cx,mzw-c.cz)>c.radius*.9)return;   // appartient à une autre ville, ou trop près de la lisière
     if(!groundIsCityLevel(lot.x0,lot.z0,w,d))return;                                          // sol non aplani (eau, rivière, relief) : pas de bâtiment
     out.push(lot);
   };
   if(pattern==='single'){
-    const w=16+2*Math.floor(R(2)*4),d=16+2*Math.floor(R(3)*4);
-    add((28-w)/2,(28-d)/2,w,d,core?22+Math.floor(R(4)*36):10+Math.floor(R(4)*14),0);
+    const w=rr(44,18,R(2)),d=rr(44,18,R(3));
+    add(R(70)<.5?0:B-w,R(71)<.5?0:B-d,w,d,core?4+Math.floor(R(4)*5):2+Math.floor(R(4)*3),0,false);
   }else if(pattern==='pair'){
-    const alongX=R(5)<.5,wA=10+2*Math.floor(R(6)*3),wB=Math.min(10+2*Math.floor(R(7)*3),26-wA);
-    const dA=18+2*Math.floor(R(8)*4),dB=18+2*Math.floor(R(9)*4),start=(28-(wA+wB+2))/2;
-    const hMax=core?30:12,hMin=core?12:7,hA=hMin+Math.floor(R(10)*hMax),hB=hMin+Math.floor(R(11)*hMax);
-    if(alongX){add(start,(28-dA)/2,wA,dA,hA,1);add(start+wA+2,(28-dB)/2,wB,dB,hB,2);}
-    else{add((28-dA)/2,start,dA,wA,hA,1);add((28-dB)/2,start+wA+2,dB,wB,hB,2);}
-  }else if(pattern==='quad'||pattern==='houses'||pattern==='row'||pattern==='courtyard'){
-    const houses=pattern==='houses'||pattern==='row',courtyard=pattern==='courtyard';
-    if(courtyard){
-      // Petit ensemble en U : trois volumes autour d'une cour/jardin centrale.
-      const hh=core?12+Math.floor(R(31)*12):6+Math.floor(R(31)*7);
-      add(3,3,8,22,hh,31);add(17,3,8,22,hh+Math.floor(R(32)*3)-1,32);add(9,3,10,7,hh+1,33);
-    }else if(pattern==='row'){
-      // Rangée de maisons mitoyennes, avec façades et hauteurs irrégulières.
-      for(let i=0;i<3;i++){if(R(34+i)<.16)continue;const w=6+2*Math.floor(R(37+i)*2),d=9+2*Math.floor(R(40+i)*2);
-        add(2+i*9+(i?1:0),2+Math.floor(R(43+i)*5),w,d,4+Math.floor(R(46+i)*5),40+i);}
-    }else{
-      for(let i=0;i<4;i++){
-        if(R(12+i)<(houses?.22:.12))continue;
-        const sx=(i&1)*14,sz=(i>>1)*14;
-        const w=houses?8+2*Math.floor(R(16+i)*3):8+2*Math.floor(R(16+i)*3),d=houses?8+2*Math.floor(R(20+i)*3):8+2*Math.floor(R(20+i)*3);
-        const courses=houses?3+Math.floor(R(24+i)*5):core?10+Math.floor(R(24+i)*22):mid?6+Math.floor(R(24+i)*14):4+Math.floor(R(24+i)*6);
-        add(sx+(14-w)/2+Math.floor(R(50+i)*3)-1,sz+(14-d)/2+Math.floor(R(54+i)*3)-1,w,d,courses,3+i);
-      }
+    const alongX=R(5)<.5,wA=rr(38,12,R(6));let wB=rr(38,12,R(7));wB=Math.min(wB,ev(B-12-wA));
+    const dA=rr(40,20,R(8)),dB=rr(40,20,R(9));
+    const fMax=core?5:3,fMin=core?3:1,hA=fMin+Math.floor(R(10)*fMax),hB=fMin+Math.floor(R(11)*fMax);
+    if(alongX){add(0,0,wA,dA,hA,1,false);add(B-wB,B-dB,wB,dB,hB,2,false);}
+    else{add(0,0,dA,wA,hA,1,false);add(B-dB,B-wB,dB,wB,hB,2,false);}
+  }else if(pattern==='quad'||pattern==='houses'){
+    // 2 x 2 bâtiments de 38-44 cases (intérieur 36-42) dans des cellules de 52, chacun avec son jardin
+    const houses=pattern==='houses',cell=B/2;
+    for(let i=0;i<4;i++){
+      if(R(12+i)<(houses?.22:.12))continue;
+      const sx=(i&1)*cell,sz=(i>>1)*cell;
+      const w=rr(38,7,R(16+i)),d=rr(38,7,R(20+i));
+      const floors=houses?1+(R(24+i)<.35?1:0):core?3+Math.floor(R(24+i)*5):mid?2+Math.floor(R(24+i)*4):1+Math.floor(R(24+i)*2);
+      add((i&1)?B-w:0,(i>>1)?B-d:0,w,d,floors,3+i,houses);   // chaque bâtiment est collé à l'angle extérieur de son îlot
     }
+  }else if(pattern==='row'){
+    // Deux grandes maisons voisines (intérieur 44-48) presque mitoyennes
+    const w1=rr(46,6,R(34));let w2=rr(46,6,R(35));w2=Math.min(w2,ev(B-10-w1));
+    const d1=rr(38,10,R(36)),d2=rr(38,10,R(37));
+    add(0,0,w1,d1,1+(R(46)<.3?1:0),40,true);
+    add(B-w2,B-d2,w2,d2,1+(R(47)<.3?1:0),41,true);
+  }else if(pattern==='courtyard'){
+    // Ensemble en U autour d'une cour : deux ailes de 32 x 98 reliées par un bâtiment central
+    const f=core?3+Math.floor(R(31)*4):2+Math.floor(R(31)*2),wing=32,link=B-2*wing;
+    add(0,0,wing,B,f,31,false);add(B-wing,0,wing,B,Math.max(1,f+Math.floor(R(32)*3)-1),32,false);add(wing,0,link,38,f+1,33,false);
   }
   return out;
 }
@@ -831,6 +982,7 @@ function cityLots(c,bi,bj){
 }
 
 const CITY_GLASS=palHex('Dark Blue',0x0A3463);
+const CITY_FLOORS=[palHex('Dark Tan',0x958A73),palHex('Reddish Brown',0x582A12),palHex('Tan',0xE4CD9E),palHex('Light Bluish Gray',0xA0A5A9)];
 function cityLens(ori){   // longueurs de briques 1xN réellement chargées (grandes d'abord)
   return [8,6,4,3,2,1].filter(n=>ori?hasBrickGeo(1,n,H):hasBrickGeo(n,1,H));
 }
@@ -846,48 +998,67 @@ function cityFill(a,b,shift,lens,out,color){   // remplit [a,b) de briques, join
 function cityRow(L,c,opts,lensArr,wallC){   // une rangée d'un mur de longueur L → [[offset,len,couleur],…]
   const out=[],shift=c&1,{door,windows}=opts;
   const fill=(a,b,col)=>cityFill(a,b,shift,lensArr,out,col);
-  if(door){const m=L>>1;fill(0,m-2,wallC);fill(m+2,L,wallC);return out;}
-  if(windows&&L>=10){
-    fill(0,2,wallC);let k=2;
-    while(k+2<=L-2){out.push([k,2,((k-2)/2)%2===0?CITY_GLASS:wallC]);k+=2;}
-    fill(k,L,wallC);return out;
+  if(door){const m=L>>1,hw=door;fill(0,m-hw,wallC);fill(m+hw,L,wallC);return out;}   // door = demi-largeur de la porte (3 → porte de 6 tenons)
+  const gw=lensArr.includes(4)?4:2,pier=4,edge=3;
+  if(windows&&L>=2*edge+gw){
+    // fenêtres de 4 tenons séparées par des trumeaux de 4, centrées sur le mur
+    const n=Math.max(1,Math.floor((L-2*edge+pier)/(gw+pier))),total=n*gw+(n-1)*pier;let cur=0,k=Math.floor((L-total)/2);
+    for(let i=0;i<n;i++){fill(cur,k,wallC);out.push([k,gw,CITY_GLASS]);cur=k+gw;k=cur+pier;}
+    fill(cur,L,wallC);return out;
   }
   fill(0,L,wallC);return out;
 }
 function cityAddBrick(w,d,h,x,y,z,color,tier){addBrick(w,d,h,x,y,z,color,null,false,tier>0);}
-function cityPlates(x0,z0,w,d,y,color,tier){   // dalle de plaques 2xN (w et d pairs) : toit
-  for(let r=0;r<d/2;r++){
-    let pos=0;
+// Dalle de plaques w x d (w et d pairs) : grandes plaques 4xN quand c'est possible, 2xN sinon. sink(w,d,x,z,color) reçoit chaque plaque.
+function cityPlatesInto(x0,z0,w,d,y,color,put){
+  for(let r=0;r<d;){
+    const rd=d-r>=4?4:2;let pos=0;
     while(pos<w){
-      const rem=w-pos,n=[10,8,6,4,2].find(l=>l<=rem&&hasBrickGeo(l,2,P))||2;
-      cityAddBrick(n,2,P,x0+pos+n/2,y,z0+r*2+1,color,tier);pos+=n;
+      const rem=w-pos;
+      if(rd===4){
+        const n=[8,6,4].find(l=>l<=rem&&hasBrickGeo(l,4,P))||0;
+        if(n){put(n,4,P,x0+pos+n/2,y,z0+r+2,color);pos+=n;continue;}
+        put(2,2,P,x0+pos+1,y,z0+r+1,color);put(2,2,P,x0+pos+1,y,z0+r+3,color);pos+=2;continue;
+      }
+      const n=[10,8,6,4,2].find(l=>l<=rem&&hasBrickGeo(l,2,P))||2;
+      put(n,2,P,x0+pos+n/2,y,z0+r+1,color);pos+=n;
     }
+    r+=rd;
+  }
+}
+function cityPlates(x0,z0,w,d,y,color,tier){cityPlatesInto(x0,z0,w,d,y,color,(a,b,h,x,yy,z,col)=>cityAddBrick(a,b,h,x,yy,z,col,tier));}
+// Liste de toutes les pièces d'un bâtiment (parois, ouvertures, toit) : put(w,d,h,cx,y,cz,color). Sert aux villes et aux maisons de départ.
+function collectBuilding(x0,z0,w,d,base,courses,wallC,roof,kind,k,put,doorSouthArg){
+  const S=CITY_STOREY,lensX=cityLens(false),lensZ=cityLens(true),doorH=Math.min(5,courses-1),doorSouth=doorSouthArg===undefined?k<.5:doorSouthArg;
+  const doorHalf=w>=30?3:2,winRows=kind===2?[2,3]:[1,2,3,4];   // maison : bandeau de 2 rangées ; immeuble : 4 rangées vitrées par étage
+  // sol intérieur (plaques d'une plaque d'épaisseur, couleur selon le bâtiment) + seuil devant la porte pour franchir la marche sans sauter
+  const floorC=CITY_FLOORS[Math.floor(k*CITY_FLOORS.length)%CITY_FLOORS.length];
+  cityPlatesInto(x0+1,z0+1,w-2,d-2,base,floorC,put);
+  {const tw=2*doorHalf,tz=doorSouth?z0+d:z0;if(hasBrickGeo(tw,2,P))put(tw,2,P,x0+(w>>1),base,tz,floorC);}
+  for(let c=0;c<courses;c++){
+    const y=base+c*H,windows=c<courses-1&&winRows.includes(c%S),doorRow=c<doorH;
+    // murs nord / sud : toute la largeur ; murs ouest / est : entre les deux, pour que les angles s'imbriquent
+    [[0,z0+.5,false],[1,z0+d-.5,doorRow&&doorSouth]].forEach(([i,cz,isDoor])=>{
+      const dr=i===1?isDoor:(doorRow&&!doorSouth);
+      cityRow(w,c,{door:dr?doorHalf:0,windows},lensX,wallC).forEach(p=>put(p[1],1,H,x0+p[0]+p[1]/2,y,cz,p[2]));
+    });
+    [x0+.5,x0+w-.5].forEach(cx=>{
+      cityRow(d-2,c,{door:0,windows},lensZ,wallC).forEach(p=>put(1,p[1],H,cx,y,z0+1+p[0]+p[1]/2,p[2]));
+    });
+  }
+  const yr=base+courses*H;
+  if(kind===2){   // maison : plafond plein puis toit en gradins (4 marches de 3 tenons)
+    let y=yr;for(let s=0;s<5;s++){const ins=3*s,ww=w-2*ins,dd=d-2*ins;if(ww<6||dd<6)break;cityPlatesInto(x0+ins,z0+ins,ww,dd,y,roof,put);y+=P;}
+  }else{          // immeuble / tour : dalle épaisse, local technique, antenne
+    cityPlatesInto(x0,z0,w,d,yr,roof,put);cityPlatesInto(x0,z0,w,d,yr+P,roof,put);
+    const a=2*Math.floor(w/8),b=2*Math.floor(d/8);
+    if(w-2*a>=2&&d-2*b>=2){for(let q=0;q<2;q++)cityPlatesInto(x0+a,z0+b,w-2*a,d-2*b,yr+2*P+q*P,CITY_ROOFS[0],put);}
+    if(courses>=30&&k>.4&&hasBrickGeo(2,2,H)){const mx=x0+w/2,mz=z0+d/2,top=yr+4*P;for(let q=0;q<10;q++)put(2,2,H,mx,top+q*H,mz,CITY_ROOFS[0]);}
   }
 }
 function buildCityBrickBuilding(lot,tier=0){
-  const x0=lot.x0-HALF,z0=lot.z0-HALF,w=lot.w,d=lot.d,base=CITY_LEVEL*P,courses=lot.courses,wallC=lot.wall;
-  const lensX=cityLens(false),lensZ=cityLens(true),doorH=Math.min(5,courses-1),doorSouth=lot.k<.5;
-  const period=lot.kind===2?4:4,winLo=1,winHi=2;   // fenêtres : 2 rangées sur 4, hors rez-de-chaussée
-  for(let c=0;c<courses;c++){
-    const y=base+c*H,windows=c>0&&c<courses-1&&(c%period>=winLo&&c%period<=winHi);
-    const doorRow=c<doorH;
-    // murs nord / sud : toute la largeur ; murs ouest / est : entre les deux, pour que les angles s'imbriquent
-    [[0,z0+.5,false],[1,z0+d-.5,doorRow&&doorSouth]].forEach(([i,cz,isDoor])=>{
-      cityRow(w,c,{door:i===1?isDoor:(doorRow&&!doorSouth),windows},lensX,wallC).forEach(p=>cityAddBrick(p[1],1,H,x0+p[0]+p[1]/2,y,cz,p[2],tier));
-    });
-    [x0+.5,x0+w-.5].forEach(cx=>{
-      cityRow(d-2,c,{door:false,windows},lensZ,wallC).forEach(p=>cityAddBrick(1,p[1],H,cx,y,z0+1+p[0]+p[1]/2,p[2],tier));
-    });
-  }
-  const yr=base+courses*H,roof=lot.roof;
-  if(lot.kind===2){   // maison : toit en gradins, comme buildHouse
-    let y=yr;for(let s=0;s<3;s++){if(w-2*s<2||d-2*s<2)break;cityPlates(x0+s,z0+s,w-2*s,d-2*s,y,roof,tier);y+=P;}
-  }else{              // immeuble / tour : dalle épaisse, local technique, antenne
-    cityPlates(x0,z0,w,d,yr,roof,tier);cityPlates(x0,z0,w,d,yr+P,roof,tier);
-    const a=2*Math.floor(w/8),b=2*Math.floor(d/8);
-    if(w-2*a>=2&&d-2*b>=2){for(let k=0;k<2;k++)cityPlates(x0+a,z0+b,w-2*a,d-2*b,yr+2*P+k*P,CITY_ROOFS[0],tier);}
-    if(courses>=30&&lot.k>.4){const mx=x0+w/2,mz=z0+d/2,top=yr+4*P;for(let k=0;k<6;k++)cityAddBrick(1,1,H,mx,top+k*H,mz,CITY_ROOFS[0],tier);}
-  }
+  collectBuilding(lot.x0-HALF,lot.z0-HALF,lot.w,lot.d,CITY_LEVEL*P,lot.courses,lot.wall,lot.roof,lot.kind,lot.k,
+    (w,d,h,x,y,z,col)=>cityAddBrick(w,d,h,x,y,z,col,tier),lot.doorSouth);
 }
 function buildCityBricks(cx,cz,tier=0){   // tous les LOD : seules les pièces et leur résolution changent
   const list=chunkCities(cx,cz);if(!list.length)return;
@@ -1039,18 +1210,9 @@ function tryBuild(list){const added=[];
   return true;}
 const markOcc=(ix,iz,r)=>{for(let z=iz-r;z<=iz+r;z++)for(let x=ix-r;x<=ix+r;x++)if(x>=0&&z>=0&&x<GN&&z<GN)occ[z*GN+x]=1;};
 
-function buildHouse(x0,z0,y0,wc,rc){   // 12×8 tenons, porte de 4 tenons × 5 briques (assez haute pour la figurine), linteau, toit en gradins
-  const W=12,D=8,L=[];
-  for(let l=0;l<7;l++){const y=y0+l*H;
-    for(let i=0;i<3;i++)L.push([4,2,H,x0+2+i*4,y,z0+D-1,wc]);
-    L.push([2,4,H,x0+1,y,z0+D/2,wc],[2,4,H,x0+W-1,y,z0+D/2,wc]);
-    if(l<5)L.push([4,2,H,x0+2,y,z0+1,wc],[4,2,H,x0+W-2,y,z0+1,wc]);
-    else if(l===5)L.push([3,2,H,x0+1.5,y,z0+1,wc],[6,2,H,x0+W/2,y,z0+1,wc],[3,2,H,x0+W-1.5,y,z0+1,wc]);
-    else for(let i=0;i<3;i++)L.push([4,2,H,x0+2+i*4,y,z0+1,wc]);}
-  const yr=y0+7*H;
-  for(let i=0;i<6;i++)L.push([2,4,P,x0+1+i*2,yr,z0+2,rc],[2,4,P,x0+1+i*2,yr,z0+6,rc]);
-  for(let i=0;i<3;i++)L.push([4,2,P,x0+2+i*4,yr+P,z0+3,rc],[4,2,P,x0+2+i*4,yr+P,z0+5,rc]);
-  L.push([4,2,P,x0+4,yr+2*P,z0+4,rc],[4,2,P,x0+8,yr+2*P,z0+4,rc],[4,2,P,x0+6,yr+3*P,z0+4,rc]);
+function buildHouse(x0,z0,y0,wc,rc,W=40,D=40,floors=1){   // maison de W x D tenons (intérieur (W-2) x (D-2) : 36-44), porte de 6 × 5 briques, fenêtres, toit en gradins
+  const L=[];
+  collectBuilding(x0,z0,W,D,y0,floors*CITY_STOREY,wc,rc,2,.7,(w,d,h,x,y,z,col)=>L.push([w,d,h,x,y,z,col]));
   return tryBuild(L);
 }
 function relax(lock){   // raccord du terrain autour des zones aplanies : pente max d'une plaque (déblai / remblai)
@@ -1067,7 +1229,7 @@ function flatSpot(w,d,m){   // zone presque plate (±2 plaques) sur terre ferme,
     const ix=ex+2+Math.floor(rnd()*(GN-w-2*ex-4)),iz=ex+2+Math.floor(rnd()*(GN-d-2*ex-4));let ok=true,mn=99,mx=-1;
     for(let z=iz-ex;z<iz+d+ex&&ok;z++)for(let x=ix-ex;x<ix+w+ex;x++){const L=cellL(x,z);if(L<1||occ[z*GN+x]){ok=false;break;}
       if(x>=ix-m&&x<ix+w+m&&z>=iz-m&&z<iz+d+m){if(L<2){ok=false;break;}mn=Math.min(mn,L);mx=Math.max(mx,L);}}
-    if(ok&&mx-mn<=4)return{ix,iz,L:Math.round((mn+mx)/2)};}
+    if(ok&&mx-mn<=(w>=24?6:4))return{ix,iz,L:Math.round((mn+mx)/2)};}
   return null;
 }
 function pickSpawn(){
@@ -1091,22 +1253,26 @@ function pickSpawn(){
   markOcc(pick[0],pick[1],3);
 }
 function generateWorld(newSeed){
-  worldReady=false;
+  worldReady=false;waterFar.visible=false;
   extensionChunks.forEach(clearExtensionChunk);extensionChunks.clear();disposeQueue.forEach(clearExtensionChunk);
   chunkQueue=[];decorQueue=[];disposeQueue=[];waterQueue=[];extCenter.x=NaN;waterCenter.x=NaN;resetLevelCache(false);
   startDecor.clear();seed=newSeed;rs=seed;climateCache.clear();bricks.slice().forEach(removeBrick);placedBricks.clear();placedVersion++;occ.fill(0);genTerrain();
   const lock=new Uint8Array(GN*GN),wallC=Palette.lists.walls,roofC=Palette.lists.roofs,hs=[];
-  const nh=1+Math.floor(rnd()*3);
-  for(let h=0;h<nh;h++){const sp=flatSpot(12,8,3);if(!sp)break;
-    for(let z=sp.iz-3;z<sp.iz+8+3;z++)for(let x=sp.ix-3;x<sp.ix+12+3;x++){Lv[z*GN+x]=sp.L;occ[z*GN+x]=1;lock[z*GN+x]=1;}
+  const nh=1+Math.floor(rnd()*2),ev2=v=>2*Math.floor(v/2);
+  for(let h=0;h<nh;h++){
+    // intérieur réaliste (36-44 tenons) ; si le relief ne laisse pas assez de place, on essaie des maisons un peu plus petites
+    const W0=ev2(38+rnd()*8),D0=ev2(38+rnd()*8);let sp=null,W=W0,D=D0;
+    for(const [w,d] of [[W0,D0],[38,38],[36,36]]){sp=flatSpot(w,d,3);if(sp){W=w;D=d;break;}}
+    if(!sp)break;
+    for(let z=sp.iz-3;z<sp.iz+D+3;z++)for(let x=sp.ix-3;x<sp.ix+W+3;x++){Lv[z*GN+x]=sp.L;occ[z*GN+x]=1;lock[z*GN+x]=1;}
     relax(lock);   // terrassement + rampes
-    hs.push([sp.ix-HALF,sp.iz-HALF,sp.L*P,wallC[Math.floor(rnd()*wallC.length)],roofC[Math.floor(rnd()*roofC.length)]]);}
+    hs.push([sp.ix-HALF,sp.iz-HALF,sp.L*P,wallC[Math.floor(rnd()*wallC.length)],roofC[Math.floor(rnd()*roofC.length)],W,D,1+(rnd()<.3?1:0)]);}
   resetLevelCache(true);   // relief mondial déterministe : les chunks utilisent exactement les mêmes champs
   pickSpawn();classify();
   // Chaque structure est construite pour valider les chevauchements, mémorisée par chunk, puis tout est retiré en fin de génération.
   const record=mark=>{const bs=bricks.slice(mark);if(!bs.length)return;const key=chunkKeyForWorld(bs[0].x,bs[0].z);let l=startDecor.get(key);if(!l)startDecor.set(key,l=[]);l.push(bs.map(b=>[b.w,b.d,b.h,b.x,b.y,b.z,b.color]));};
   const plan=list=>{const m=bricks.length;if(!tryBuild(list))return false;record(m);return true;};
-  hs.forEach(a=>{const m=bricks.length;if(buildHouse(a[0],a[1],a[2],a[3],a[4]))record(m);});
+  hs.forEach(a=>{const m=bricks.length;if(buildHouse(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]))record(m);});
   liteBricks=true;   // rochers, arbres, fleurs : matériau allégé (pièces LDraw)
   let rocks=0;
   for(let t=0;t<400&&rocks<14;t++){const x=2+Math.floor(rnd()*(GN-4)),z=2+Math.floor(rnd()*(GN-4)),i=z*GN+x;

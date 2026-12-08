@@ -27,7 +27,7 @@ settingsBtn.onclick=()=>{
   settingsPanel.hidden=!open;
   settingsBtn.setAttribute('aria-expanded',String(!settingsPanel.hidden));
 };
-fxToggle.onchange=()=>{useFX=fxToggle.checked;ui();};
+fxToggle.onchange=()=>{useFX=fxToggle.checked;if(useFX&&fxApi)fxApi.set(0);perfSlow=0;ui();};
 rotationToggle.onchange=()=>{rot=rotationToggle.checked?1:0;ui();};
 document.addEventListener('pointerdown',e=>{
   if(!bar.contains(e.target)){
@@ -51,8 +51,11 @@ function ui(){
   rotationToggle.checked=!!rot;
   colorPalette.refresh();
 }
-var gradePass=null;
-const DAYFX={envT:99,white:new THREE.Color(.92,.86,.74),dusk:new THREE.Color(1,.52,.26),moon:new THREE.Color(.50,.64,1),
+var gradePass=null,fxApi=null;
+// SSAO à demi-résolution (passe de normales, calcul et flou) : l'occlusion est un effet doux et déjà flouté, la différence est
+// imperceptible, mais le coût en pixels est divisé par 4 (c'est de loin l'effet le plus cher). L'image de base reste en pleine résolution.
+const SSAO_HALF=true;
+const DAYFX={envT:99,white:new THREE.Color(.98,.91,.79),dusk:new THREE.Color(1,.52,.26),moon:new THREE.Color(.50,.64,1),
   skyDusk:new THREE.Color(1,.74,.72),skyNight:new THREE.Color(.20,.28,.56),ground:new THREE.Color(0x9bb26a),groundDusk:new THREE.Color(.62,.44,.34),
   fillDusk:new THREE.Color(.70,.55,.95),fogWarm:new THREE.Color(0xFFB27F),fogNight:new THREE.Color(0x080D24).convertSRGBToLinear(),
   a:new THREE.Vector3(),b:new THREE.Vector3(),c:new THREE.Vector3(),d:new THREE.Vector3(),e:new THREE.Vector3(),f:new THREE.Vector3()};
@@ -79,7 +82,16 @@ function setupFX(){
       swap('depthMaterial','depth');
       console.info('[Rendu] SSAO : three r'+THREE.REVISION+', passe de profondeur séparée : '+(ssao.depthMaterial?'oui':'non'));
     }
+    if(SSAO_HALF){
+      const baseSetSize=ssao.setSize.bind(ssao);
+      ssao.setSize=function(w,h){baseSetSize(Math.max(1,Math.ceil(w/2)),Math.max(1,Math.ceil(h/2)));this.beautyRenderTarget.setSize(w,h);this.width=w;this.height=h;};
+    }
+    // Passe de secours : sur une machine trop lente on retire d'abord le SSAO seul (étalonnage, bloom et FXAA restent : l'image
+    // garde ses couleurs) ; avant, on coupait TOUS les effets d'un coup, ce qui changeait complètement l'image.
+    const sceneFallback=new THREE.RenderPass(scene,cam);sceneFallback.enabled=false;
+    composer.addPass(sceneFallback);
     composer.addPass(ssao);
+    fxApi={stage:0,set(n){this.stage=n;ssao.enabled=n===0;sceneFallback.enabled=n>=1;}};
 
     // Étalonnage final : épaule douce sur le canal le plus fort (la teinte est conservée, contrairement à l'ACES par canal qui
     // désaturait), gamma, saturation, léger contraste en S, ombres froides / lumières chaudes, vignettage discret.
@@ -89,7 +101,7 @@ function setupFX(){
 float hh(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
 void main(){vec3 c=texture2D(tDiffuse,vUv).rgb*${LOOK.exposure.toFixed(3)};
 vec2 sd=(vUv-sunUV)*vec2(aspect,1.);float sr=length(sd);
-c+=vec3(1.,.70,.40)*(exp(-sr*sr*22.)*.20+exp(-sr*2.6)*.07)*glow;           // éblouissement chaud autour du soleil
+c+=vec3(1.,.72,.42)*(exp(-sr*sr*14.)*.05+exp(-sr*2.2)*.05)*glow;           // voile chaud discret (le gros de la lueur est dans le ciel : il est masqué par le relief)
 c*=mix(vec3(1.),vec3(1.06,.97,.87),warm);                                    // heure dorée : lumières plus chaudes
 float ln=dot(c,vec3(.2126,.7152,.0722));
 c=mix(c,vec3(ln)*vec3(.60,.80,1.28),night*.55);c*=1.+night*.5;               // nuit : teinte lunaire bleutée, un peu relevée
@@ -341,10 +353,21 @@ function newWorld(){
   if(window.VehicleSystem&&VehicleSystem.isDriving())VehicleSystem.exit();if(window.BrickBuilder)BrickBuilder.clear();generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(40);vel.x=vel.z=0;ST.camX=pl.x;ST.camY=pl.y+2.8+characterDimensions().offset;ST.camZ=pl.z;
 }
 // ---------- Caméra : bornes d'inclinaison et collision avec le décor ----------
-// CAM_PITCH_MIN < 0 : la caméra peut descendre sous la hauteur de la tête et regarder vers le haut.
 // cameraClearDistance() lance un rayon de la tête du personnage vers la position voulue de la caméra et renvoie la distance
 // libre : relief (colonnes de plaques) et briques (murs, arbres, toits) sont testés ; la caméra est ramenée juste devant l'obstacle.
-const CAM_PITCH_MIN=-.5,CAM_PITCH_MAX=1.4,CAM_MARGIN=.4,CAM_MIN_LEN=.5;
+// pitch > 0 : on regarde vers le bas (3e personne : caméra au-dessus) · pitch < 0 : on regarde vers le haut (caméra sous la tête).
+// Plage presque verticale dans les deux sens (±1,50 rad ≈ ±86°, la verticale exacte est évitée pour ne pas perdre le lacet) :
+// à la première personne on peut lever la tête jusqu'au ciel et la baisser jusqu'aux pieds ; à la troisième, la caméra peut
+// passer très bas (le relief la ramène devant lui via cameraClearDistance) ou presque à la verticale du personnage.
+const CAM_PITCH_MIN=-1.5,CAM_PITCH_MAX=1.5,CAM_MARGIN=.4,CAM_MIN_LEN=.5;
+// Intersection rayon / boîte (méthode des dalles), sans aucune allocation : renvoie la distance d'entrée, ou -1 si le rayon manque la boîte.
+function rayBoxEntry(ox,oy,oz,dx,dy,dz,x0,y0,z0,x1,y1,z1){
+  let tmin=-Infinity,tmax=Infinity,t1,t2,t;
+  if(Math.abs(dx)<1e-7){if(ox<x0||ox>x1)return -1;}else{t1=(x0-ox)/dx;t2=(x1-ox)/dx;if(t1>t2){t=t1;t1=t2;t2=t;}if(t1>tmin)tmin=t1;if(t2<tmax)tmax=t2;if(tmin>tmax)return -1;}
+  if(Math.abs(dy)<1e-7){if(oy<y0||oy>y1)return -1;}else{t1=(y0-oy)/dy;t2=(y1-oy)/dy;if(t1>t2){t=t1;t1=t2;t2=t;}if(t1>tmin)tmin=t1;if(t2<tmax)tmax=t2;if(tmin>tmax)return -1;}
+  if(Math.abs(dz)<1e-7){if(oz<z0||oz>z1)return -1;}else{t1=(z0-oz)/dz;t2=(z1-oz)/dz;if(t1>t2){t=t1;t1=t2;t2=t;}if(t1>tmin)tmin=t1;if(t2<tmax)tmax=t2;if(tmin>tmax)return -1;}
+  return tmax<0?-1:Math.max(0,tmin);
+}
 function cameraClearDistance(ox,oy,oz,dx,dy,dz,maxLen){
   let free=maxLen;
   // relief : échantillonnage tous les 0,35 tenon le long du rayon
@@ -353,33 +376,27 @@ function cameraClearDistance(ox,oy,oz,dx,dy,dz,maxLen){
     const x=ox+dx*s,y=oy+dy*s,z=oz+dz*s,L=cellL(Math.floor(x+HALF),Math.floor(z+HALF));
     if(L>=1&&y<L*P+CAM_MARGIN*.7){free=Math.max(0,s-step);break;}
   }
-  // briques : rayon contre les boîtes agrandies de la marge (la boîte qui contient déjà la tête est ignorée)
-  const ex=ox+dx*free,ez=oz+dz*free,m=CAM_MARGIN+.1;
-  const list=bricksNear(Math.min(ox,ex)-m-4,Math.min(oz,ez)-m-4,Math.max(ox,ex)+m+4,Math.max(oz,ez)+m+4);
+  // briques : rayon contre les boîtes agrandies de la marge (la boîte qui contient déjà la tête est ignorée).
+  // Les pièces sont indexées par cellule d'après leurs vraies dimensions : une marge de 0,6 autour du segment suffit
+  // (avant : 4 de plus de chaque côté, soit plusieurs fois plus de pièces à tester, avec 4 tableaux alloués par pièce et par image).
+  const ex=ox+dx*free,ez=oz+dz*free,m=CAM_MARGIN+.2,M=CAM_MARGIN;
+  const list=bricksNear(Math.min(ox,ex)-m,Math.min(oz,ez)-m,Math.max(ox,ex)+m,Math.max(oz,ez)+m);
   for(let i=0;i<list.length;i++){
     const b=list[i];if(b.moving)continue;
     const hx=b.w/2,hz=b.d/2,y0=b.y,y1=b.y+b.h;
     if(ox>b.x-hx&&ox<b.x+hx&&oy>y0&&oy<y1&&oz>b.z-hz&&oz<b.z+hz)continue;   // la tête est dans la pièce : on ne s'y bloque pas
-    let tmin=-Infinity,tmax=Infinity,miss=false;
-    const ax=[[ox,dx,b.x-hx-CAM_MARGIN,b.x+hx+CAM_MARGIN],[oy,dy,y0-CAM_MARGIN,y1+CAM_MARGIN],[oz,dz,b.z-hz-CAM_MARGIN,b.z+hz+CAM_MARGIN]];
-    for(let a=0;a<3;a++){
-      const o=ax[a][0],d=ax[a][1],lo=ax[a][2],hi=ax[a][3];
-      if(Math.abs(d)<1e-7){if(o<lo||o>hi){miss=true;break;}continue;}
-      let t1=(lo-o)/d,t2=(hi-o)/d;if(t1>t2){const t=t1;t1=t2;t2=t;}
-      if(t1>tmin)tmin=t1;if(t2<tmax)tmax=t2;
-      if(tmin>tmax){miss=true;break;}
-    }
-    if(miss||tmax<0)continue;
-    const hit=Math.max(0,tmin);
-    if(hit<free)free=hit;
+    const hit=rayBoxEntry(ox,oy,oz,dx,dy,dz,b.x-hx-M,y0-M,b.z-hz-M,b.x+hx+M,y1+M,b.z+hz+M);
+    if(hit>=0&&hit<free)free=hit;
   }
   return free;
 }
-let slow=0;const clock=new THREE.Clock();
+let perfSlow=0,perfEma=.016;const clock=new THREE.Clock();
+const _v1=new THREE.Vector3(),_v2=new THREE.Vector3(),_v3=new THREE.Vector3(),_v4=new THREE.Vector3(),_v5=new THREE.Vector3(),_v6=new THREE.Vector3();   // vecteurs réutilisés par la caméra (avant : 6 allocations par image)
+
 (function loop(){
-  requestAnimationFrame(loop);const dt=Math.min(.05,clock.getDelta());
+  requestAnimationFrame(loop);const rawDt=clock.getDelta(),dt=Math.min(.05,rawDt);
   if(window.__worldLoading&&window.__loadPos){pl.x=__loadPos.x;pl.y=__loadPos.y;pl.z=__loadPos.z;pl.vy=0;vel.x=vel.z=0;}
-ST.t+=dt;worldSaveClock+=dt;if(worldSaveClock>=2){worldSaveClock=0;saveWorldNow();}
+ST.t+=dt;perfEma+=(Math.min(.2,rawDt)-perfEma)*.04;worldSaveClock+=dt;if(worldSaveClock>=2){worldSaveClock=0;saveWorldNow();}
 attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt);
   if(window.BrickBuilder&&typeof BrickBuilder.updatePhysics==='function')BrickBuilder.updatePhysics(dt);
   if(window.VehicleSystem)VehicleSystem.update(dt);
@@ -471,23 +488,32 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   ST.shake*=Math.exp(-9*dt);const sh=Math.sin(ST.t*70)*ST.shake;
   const tx=ST.camX,ty=ST.camY,tz=ST.camZ;
   pitch=Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,pitch));   // bornes d'inclinaison (souris, tactile, manette)
-  const cdx=Math.sin(yaw)*Math.cos(pitch),cdy=Math.sin(pitch),cdz=Math.cos(yaw)*Math.cos(pitch);
+  // Bras de la caméra : il ne descend pas sous le sol (la tête n'est qu'à ~3 tenons au-dessus). Au-delà de cette limite, la caméra
+  // reste au ras du sol et c'est le REGARD qui continue de se lever (voir plus bas) : on peut ainsi mettre la caméra tout en bas.
+  const armLimit=-Math.asin(Math.min(.8,2/Math.max(dist,3))),armPitch=Math.max(pitch,armLimit),tiltUp=armPitch-pitch;
+  const cdx=Math.sin(yaw)*Math.cos(armPitch),cdy=Math.sin(armPitch),cdz=Math.cos(yaw)*Math.cos(armPitch);
   // distance libre jusqu'au premier obstacle : la caméra se rapproche aussitôt, puis revient en douceur quand la voie est libre
   const wantLen=Math.max(Math.min(dist,CAM_MIN_LEN),Math.min(dist,cameraClearDistance(tx,ty,tz,cdx,cdy,cdz,dist)));
   if(ST.camLen===undefined||wantLen<ST.camLen)ST.camLen=wantLen;else ST.camLen+=(wantLen-ST.camLen)*lerpK(3,dt);
   ST.camLen=Math.min(ST.camLen,dist);
-  const orbitPos=new THREE.Vector3(tx+cdx*ST.camLen,ty+cdy*ST.camLen+sh,tz+cdz*ST.camLen);
+  const orbitPos=_v1.set(tx+cdx*ST.camLen,ty+cdy*ST.camLen+sh,tz+cdz*ST.camLen);
   // À courte distance, la caméra glisse naturellement vers les yeux du personnage.
   // Le zoom reste continu : en dézoomant, on retrouve exactement la caméra orbitale.
   const fpT=Math.max(0,Math.min(1,(2.35-dist)/1.45));
   const fp=fpT*fpT*(3-2*fpT);
   fig.updateMatrixWorld(true);
-  const eye=new THREE.Vector3(0,4.48,0).applyMatrix4(fig.matrixWorld);
-  const viewDir=new THREE.Vector3(-Math.sin(yaw)*Math.cos(pitch),-Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch)).normalize();
-  const firstPos=eye.clone().addScaledVector(viewDir,.78);
-  const firstTarget=eye.clone().addScaledVector(viewDir,12);
+  const eye=_v2.set(0,4.48,0).applyMatrix4(fig.matrixWorld);
+  const viewDir=_v3.set(-Math.sin(yaw)*Math.cos(pitch),-Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch)).normalize();
+  const firstPos=_v4.copy(eye).addScaledVector(viewDir,.78);
+  const firstTarget=_v5.copy(eye).addScaledVector(viewDir,12);
   cam.position.copy(orbitPos.lerp(firstPos,fp));
-  const lookTarget=new THREE.Vector3(tx,ty,tz).lerp(firstTarget,fp);
+  const lookTarget=_v6.set(tx,ty,tz).lerp(firstTarget,fp);
+  const tilt=tiltUp*(1-fp);
+  if(tilt>.001){   // regard relevé de `tilt` radians par rapport à la direction caméra → personnage
+    const dx=lookTarget.x-cam.position.x,dy=lookTarget.y-cam.position.y,dz=lookTarget.z-cam.position.z,hz=Math.hypot(dx,dz);
+    if(hz>1e-4){const len=Math.hypot(dx,dy,dz),el=Math.min(1.5,Math.atan2(dy,hz)+tilt);
+      lookTarget.set(cam.position.x+dx/hz*Math.cos(el)*len,cam.position.y+Math.sin(el)*len,cam.position.z+dz/hz*Math.cos(el)*len);}
+  }
   cam.lookAt(lookTarget);
   // Cycle complet de 8 minutes : soleil blanc-chaud en journée, heure dorée (soleil orangé, brume rose),
   // puis la lune prend le relais comme source d'ombres, ciel étoilé, reflets du plastique recalculés.
@@ -496,14 +522,19 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   const day=Math.max(0,sinA),daylight=.10+.90*Math.pow(day,.55);
   const nightK=1-ss(-.18,.12,sinA);                      // vraie obscurité (0 = jour, 1 = nuit profonde)
   const warm=Math.exp(-Math.pow((sinA-.05)/.2,2));       // intensité de l'heure dorée
+  // Une seule direction du soleil pour le disque du ciel, la lumière, les ombres et la boîte de reflets (avant : trois directions différentes,
+  // donc des ombres qui ne partaient pas de l'endroit où le soleil était dessiné). La lumière n'est pas descendue sous ~8° pour éviter
+  // des ombres démesurées et de l'acné d'ombre ; le disque, lui, rejoint bien l'horizon.
+  const sunDir=DAYFX.d.set(cosA,sinA,.25).normalize();
+  const lightDir=(sgn,minEl)=>{const el=Math.max(sgn*sunDir.y,minEl),hz=Math.hypot(sunDir.x,sunDir.z)||1,k=Math.sqrt(1-el*el)/hz;return [sgn*sunDir.x*k*62,el*62,sgn*sunDir.z*k*62];};
   let lx,ly,lz;
   if(sinA>.02){                                          // soleil
     const f=Math.pow(ss(.02,.28,sinA),.7);
-    lx=cosA*42;ly=Math.max(7,sinA*48);lz=16;
+    [lx,ly,lz]=lightDir(1,.14);
     sun.intensity=LOOK.sun*f;
     sun.color.copy(DAYFX.dusk).lerp(DAYFX.white,Math.pow(ss(.02,.5,sinA),.55));
   }else{                                                 // lune : lumière froide et douce, ombres longues
-    lx=-cosA*42;ly=Math.max(12,-sinA*48);lz=16;
+    [lx,ly,lz]=lightDir(-1,.2);
     sun.intensity=.30*ss(.02,-.14,sinA);sun.color.copy(DAYFX.moon);
   }
   // Ombres calées sur la grille de texels de la carte d'ombres : plus de scintillement quand le joueur avance.
@@ -511,7 +542,7 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   const rg=DAYFX.b.set(0,1,0).cross(Lv).normalize(),upv=DAYFX.c.crossVectors(Lv,rg);
   const pa=tx*rg.x+tz*rg.z,pb=tx*upv.x+tz*upv.z;
   const ka=Math.round(pa/texel)*texel-pa,kb=Math.round(pb/texel)*texel-pb;
-  const snx=tx+rg.x*ka+upv.x*kb,snz=tz+rg.z*ka+upv.z*kb,sny=rg.y*ka+upv.y*kb;
+  const snx=tx+rg.x*ka+upv.x*kb,snz=tz+rg.z*ka+upv.z*kb,sny=(ty-2)+rg.y*ka+upv.y*kb;   // la cible suit la hauteur du joueur : avant elle restait à y=0 et les ombres disparaissaient en altitude
   sun.target.position.set(snx,sny,snz);sun.position.set(snx+lx,sny+ly,snz+lz);
   hemi.intensity=.2+(LOOK.hemi-.1)*daylight;
   hemi.color.setHSL(.57,.34,.66+daylight*.12).lerp(DAYFX.skyDusk,warm*.45).lerp(DAYFX.skyNight,nightK*.8);
@@ -531,9 +562,12 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
     u.night.value=nightK;u.warm.value=warm;u.aspect.value=innerWidth/innerHeight;
   }
   if(envBox){                        // reflets du plastique : la boîte à lumière suit le soleil, la carte est recalculée toutes les ~3,5 s
-    envBox.position.set(cosA*62,Math.max(sinA,.2)*62,20);envBox.lookAt(0,0,0);
+    envBox.position.set(sunDir.x*62,Math.max(sunDir.y,.2)*62,sunDir.z*62);envBox.lookAt(0,0,0);
     envBox.material.color.copy(sun.color).multiplyScalar(sinA>.02?2.4*Math.pow(ss(.02,.28,sinA),.7):0);
-    if((DAYFX.envT+=dt)>3.5){DAYFX.envT=0;refreshEnvironment();}
+    // La carte est régénérée (6 faces + convolution) : coûteux sur une petite machine, donc plus rare quand les images sont lentes.
+    // Le soleil ne bouge que de 0,75° par seconde : l'écart reste invisible.
+    const envEvery=perfEma>.030?10:perfEma>.020?6:3.5;
+    if((DAYFX.envT+=dt)>envEvery&&dt<.030){DAYFX.envT=0;refreshEnvironment();}
   }
 
   syncWaterChunks();syncExtensionChunks();
@@ -545,7 +579,16 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   if(++shN>=(dt>.040?3:dt>.022?2:1)){shN=0;renderer.shadowMap.needsUpdate=true;}
   if(composer&&useFX){
     try{composer.render(dt);}catch(e){composer=null;ui();renderer.render(scene,cam);}
-    slow=dt>.045?slow+1:Math.max(0,slow-1);if(slow>150&&useFX){useFX=false;ui();}   // machine lente : on coupe les effets
+    // Machine lente (moyenne lissée sous ~28 i/s pendant plus de 2,5 s, hors chargement) : d'abord on retire le SSAO seul, puis, si
+    // cela ne suffit pas, tous les effets. Une machine rapide ne passe jamais ici. Réactiver « effets » repart du niveau complet.
+    if(ST.t>8&&!window.__worldLoading){
+      perfSlow=perfEma>.036?perfSlow+rawDt:Math.max(0,perfSlow-rawDt*2);
+      if(perfSlow>2.5){
+        perfSlow=0;perfEma=.025;
+        if(fxApi&&fxApi.stage===0){fxApi.set(1);console.info('[Rendu] machine lente : SSAO retiré (étalonnage conservé).');}
+        else if(useFX){useFX=false;ui();console.info('[Rendu] machine lente : effets coupés.');}
+      }
+    }
   }else renderer.render(scene,cam);
   hudRender(dt);
 })();

@@ -142,6 +142,8 @@
     if(!applied.length)throw new Error('aucune pièce de '+DIR+' n’a pu être chargée.');
     if(!geoCache['1x1x'+P])throw new Error('la plate 3024 ('+DIR+'3024.dat) est indispensable au terrain.');
     if(!terrainStudGeo)throw new Error('tenon du terrain introuvable (3024.dat).');
+    // Variantes allégées du terrain / de l'eau (core.js) : calculées ici, pendant le chargement, pour ne rien coûter en jeu.
+    try{if(typeof prepareTerrainGeometry==='function')prepareTerrainGeometry();}catch(error){console.warn('[Monde] allègement du terrain impossible (géométries complètes utilisées) :',error);}
     console.info('[Monde] pièces LDraw appliquées :',applied.join(', '));
     return applied.slice();
   })();

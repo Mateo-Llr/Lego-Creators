@@ -391,6 +391,15 @@ const RigidBody=(()=>{
       // Sous-fichiers LDraw manquants (assets/ldraw/…) : le maillage est alors presque vide et aucun tenon / creux n'est
       // détecté. Les connecteurs du catalogue masquaient ce problème (ex. 4 « barres » sur le Car Base) : on le signale.
       const sourceText=String(raw.userData&&raw.userData.ldrawSourceText||'');
+      // Scan exact par la structure du .dat (ldraw-scan.js) : tenons, axes, trous d'axe, pions, trous de pion — position, sens et
+      // profondeur lus dans les matrices LDraw, sans rayons ni tolérances. Fusionné par-dessus la détection par maillage.
+      if(window.LDrawScan&&sourceText){
+        try{
+          const exact=await LDrawScan.scan(sourceText,LDrawScan.makeResolver(entry));
+          LDrawScan.merge(analysis,exact);
+          if(exact.unknown.length)console.warn('[Construction] '+entry.name+' : sous-fichiers illisibles pour le scan exact : '+exact.unknown.slice(0,6).join(', '));
+        }catch(error){console.warn('[Construction] scan exact indisponible pour '+entry.name+' :',error&&error.message||error);}
+      }
       let incomplete='';
       if(/stu[dg]/i.test(sourceText)&&!analysis.connectors.some(c=>c.type==='stud'||c.type==='socket')){
         const absent=await missingDependencies(entry,sourceText);
@@ -1722,6 +1731,40 @@ const RigidBody=(()=>{
   // Pose libre sur une face supérieure : utile pour les tuiles, pièces lisses et éléments
   // dont la face de contact ne possède pas de connecteur détectable. La grille reste alignée
   // sur les tenons LEGO et la collision conserve le contrôle des chevauchements.
+  // Calage sur le RÉSEAU DE TENONS (et non sur le centre de la boîte englobante) : un tenon de la pièce posée doit tomber
+  // sur un tenon du support (terrain : centres de case k+.5 ; brique : ses propres tenons). Valable pour toute pièce asymétrique,
+  // à tenon central décalé ou à empreinte paire / impaire. Retourne false si la pièce n'a ni tenon ni creux de grille.
+  function supportPhase(target,aim){
+    let best=null,bestD=Infinity;
+    try{
+      if(target&&target.object&&!target.object.userData.terrainAnchor){
+        for(const r of cachedConnectorRecords(target.object)){
+          const c=r.connector;
+          if(c.type!=='stud'||c.rod||Math.abs(r.axis.y)<.9)continue;
+          const d=Math.hypot(r.position.x-aim.x,r.position.z-aim.z);
+          if(d<bestD){bestD=d;best=r.position;}
+        }
+      }
+    }catch(_){}
+    return best?{x:best.x,z:best.z}:{x:.5,z:.5};
+  }
+  function alignToLattice(ghostObject,aim,phase){
+    ghostObject.updateMatrixWorld(true);
+    const records=connectorRecords(ghostObject).filter(r=>{
+      const c=r.connector;
+      return (c.type==='stud'&&!c.rod||c.type==='socket'&&!c.hole)&&!c.mid&&Math.abs(r.axis.y)>.9;
+    });
+    if(!records.length)return false;
+    // Le tenon le plus proche du point visé sert de référence : on le ramène sur le nœud de grille le plus proche de la visée.
+    let ref=records[0],bestD=Infinity;
+    records.forEach(r=>{const d=Math.hypot(r.position.x-aim.x,r.position.z-aim.z);if(d<bestD){bestD=d;ref=r;}});
+    const nx=phase.x+Math.round(aim.x-phase.x),nz=phase.z+Math.round(aim.z-phase.z);
+    ghostObject.position.x+=nx-ref.position.x;
+    ghostObject.position.z+=nz-ref.position.z;
+    ghostObject.updateMatrixWorld(true);
+    return true;
+  }
+
   function freeSurfacePose(target,ghostObject,aim,turn,context){
     if(!target||target.kind!=='part'||!target.hit||!target.hit.face)return null;
     const normal=target.hit.face.normal.clone()
@@ -1758,6 +1801,7 @@ const RigidBody=(()=>{
       snap(aim.z,size.z)-centre.z
     );
     ghostObject.updateMatrixWorld(true);
+    alignToLattice(ghostObject,aim,supportPhase(target,aim));
 
     context.freeGround=false;
     rejectReason='';
@@ -1786,6 +1830,7 @@ const RigidBody=(()=>{
     const ref=anchored?target.object.position:aim;
     ghostObject.position.set(snap(ref.x,size.x)-centre.x,0,snap(ref.z,size.z)-centre.z);
     ghostObject.updateMatrixWorld(true);
+    alignToLattice(ghostObject,ref,anchored?{x:ref.x,z:ref.z}:supportPhase(target,ref));
     const placedBounds=boundsOf(worldBoxes(ghostObject));
     const ground=terrainTop(placedBounds.min.x,placedBounds.min.z,placedBounds.max.x,placedBounds.max.z);
     ghostObject.position.y+=Math.max(ground,anchored?target.object.position.y:0)-placedBounds.min.y;
