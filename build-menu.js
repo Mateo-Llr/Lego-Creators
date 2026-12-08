@@ -169,9 +169,9 @@
       // PNG encodé hors du fil principal (toBlob) puis servi par une URL d'objet : avant, toDataURL bloquait l'image pendant l'encodage
       // et chaque vignette pesait ~100 Ko de texte en mémoire. Même image, sans perte.
       pending=new Promise(resolve=>{
-        const fallback=canvas.toDataURL.bind(canvas);   // seulement si toBlob échoue
-        try{canvas.toBlob(blob=>resolve(blob?URL.createObjectURL(blob):fallback('image/png')),'image/png');}
-        catch(_){resolve(fallback('image/png'));}
+        const fallback=()=>({url:canvas.toDataURL('image/png'),blob:null});   // seulement si toBlob échoue
+        try{canvas.toBlob(blob=>resolve(blob?{url:URL.createObjectURL(blob),blob}:fallback()),'image/png');}
+        catch(_){resolve(fallback());}
       });
     }finally{
       renderer.setRenderTarget(prevTarget);renderer.setClearColor(hold,prevAlpha);
@@ -191,6 +191,40 @@
   // Préchargement : le chargement / l'analyse du fichier .dat de plusieurs pièces à venir se fait en parallèle pendant que la vignette
   // courante est rendue (avant : une pièce à la fois, le rendu attendait chaque chargement). Les objets préchargés devenus inutiles
   // (couleur changée) sont libérés.
+  // Cache persistant des vignettes (Cache API du navigateur) : une vignette déjà rendue pour (pièce, couleur) s'affiche instantanément aux
+  // ouvertures suivantes, sans recharger ni reconstruire la pièce. Pour tout invalider (modèle .dat modifié), changer THUMB_CACHE.
+  const THUMB_CACHE='brickworld-thumbs-v1';
+  let thumbCache=null;
+  function openThumbCache(){
+    return thumbCache||(thumbCache=((typeof caches!=='undefined'&&/^https?:$/.test(location.protocol))?caches.open(THUMB_CACHE):Promise.resolve(null)).catch(()=>null));
+  }
+  const thumbReq=(id,hex)=>location.origin+'/__thumbs/'+PX+'/'+encodeURIComponent(id)+'/'+String(hex).replace(/[^0-9a-z]/gi,'');
+  async function readThumb(id,hex){
+    const cache=await openThumbCache();if(!cache)return null;
+    try{const r=await cache.match(thumbReq(id,hex));return r?await r.blob():null;}catch(_){return null;}
+  }
+  function writeThumb(id,hex,blob){
+    if(!blob)return;
+    openThumbCache().then(cache=>cache&&cache.put(thumbReq(id,hex),new Response(blob,{headers:{'Content-Type':'image/png'}}))).catch(()=>{});
+  }
+  function showThumb(item,url,hex){
+    if(!item.img){
+      item.img=document.createElement('img');item.img.alt='';item.img.setAttribute('aria-hidden','true');item.img.draggable=false;
+      item.slot.appendChild(item.img);item.slot.classList.remove('pending');
+    }
+    if(item.url&&item.url.startsWith('blob:'))URL.revokeObjectURL(item.url);
+    item.img.src=url;item.url=url;item.key=hex;item.button.classList.remove('stale');
+  }
+  // Affiche depuis le cache les cartes qui y sont ; renvoie les autres (à rendre), dans l'ordre d'origine.
+  async function serveFromCache(list,hex){
+    await Promise.all(list.map(async it=>{
+      if(it.cacheMiss===hex)return;
+      const blob=await readThumb(it.part.id,hex);
+      if(hex!==COLORS[color])return;
+      if(blob)showThumb(it,URL.createObjectURL(blob),hex);else it.cacheMiss=hex;
+    }));
+    return list.filter(it=>it.cacheMiss===hex&&it.key!==hex);
+  }
   const prefetched=new Map(),PREFETCH=4;
   function prefetch(item,hex){
     const key=item.part.id+'|'+hex;
@@ -243,18 +277,17 @@
       while(showing()){
         const hex=COLORS[color];
         dropStalePrefetch(hex);
-        const list=candidates(hex,PREFETCH),item=list[0];
-        if(!item)break;
-        list.forEach(it=>prefetch(it,hex));   // les suivantes se chargent pendant qu'on rend celle-ci
+        const list=candidates(hex,PREFETCH);
+        if(!list.length)break;
+        const misses=await serveFromCache(list,hex);
+        if(!misses.length)continue;            // tout venait du cache (ou la couleur a changé) : on recalcule la liste
+        const item=misses[0];
+        misses.forEach(it=>prefetch(it,hex));   // les suivantes se chargent pendant qu'on rend celle-ci
         try{
-          const url=await renderPart(item.part.id,hex);
-          if(hex!==COLORS[color]){if(url&&url.startsWith('blob:'))URL.revokeObjectURL(url);continue;}   // la couleur a changé pendant le rendu : image périmée
-          if(!item.img){
-            item.img=document.createElement('img');item.img.alt='';item.img.setAttribute('aria-hidden','true');item.img.draggable=false;
-            item.slot.appendChild(item.img);item.slot.classList.remove('pending');
-          }
-          if(item.url&&item.url.startsWith('blob:'))URL.revokeObjectURL(item.url);
-          item.img.src=url;item.url=url;item.key=hex;item.button.classList.remove('stale');
+          const result=await renderPart(item.part.id,hex);
+          writeThumb(item.part.id,hex,result.blob);
+          if(hex!==COLORS[color]){if(result.url.startsWith('blob:'))URL.revokeObjectURL(result.url);continue;}   // la couleur a changé pendant le rendu : image périmée
+          showThumb(item,result.url,hex);
         }catch(error){
           console.warn('[Menu construction] miniature impossible :',item.part.name,error);
           item.failed=true;item.error=String(error&&error.message||error);

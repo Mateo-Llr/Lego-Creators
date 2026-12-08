@@ -215,7 +215,7 @@ const RigidBody=(()=>{
   const toGameDirection=a=>new THREE.Vector3(a[0],a[1],a[2]).transformDirection(baseMatrix);
   const isColor16=m=>String(m&&m.userData&&m.userData.code)==='16'||String(m&&m.name)==='16';
 
-  function bakeModel(raw,analysis,entry){
+  function bakeModel(raw,analysis,entry,quiet){
     raw.updateMatrixWorld(true);
 
     const group=new THREE.Group();
@@ -275,7 +275,7 @@ const RigidBody=(()=>{
       group.add(mesh);
     });
 
-    console.info('[Construction] '+entry.name+' : '+sourceMeshes+' meshes LDraw → '+group.children.length+' après fusion.');
+    if(!quiet)console.info('[Construction] '+entry.name+' : '+sourceMeshes+' meshes LDraw → '+group.children.length+' après fusion.');
 
     const connectors=analysis.connectors.map(c=>({
       ...c,
@@ -444,6 +444,28 @@ const RigidBody=(()=>{
     }finally{
       loading.delete(id);
     }
+  }
+
+  // Chargement ALLÉGÉ pour les miniatures du menu : seule la forme et les couleurs comptent. loadPart() fait en plus l'analyse des connecteurs
+  // (BrickConnectors.analyze), le scan exact des primitives (LDrawScan), le contrôle des sous-fichiers et plusieurs journaux console :
+  // c'est le plus gros du temps de chargement d'une pièce. Ce modèle de miniature est gardé à part : il n'a AUCUN connecteur et ne doit
+  // jamais servir à poser une pièce (loadPart reste le seul chemin de construction). Si la pièce a déjà été chargée en entier, on la réutilise.
+  const previewTemplates=new Map(),previewLoading=new Map();
+  async function loadPreviewTemplate(id){
+    if(templates.has(id))return templates.get(id);
+    if(previewTemplates.has(id))return previewTemplates.get(id);
+    if(previewLoading.has(id))return previewLoading.get(id);
+    const entry=parts.find(p=>p.id===id);
+    if(!entry)throw new Error('Pièce absente du catalogue : '+id);
+    const promise=(async()=>{
+      const raw=await loadDatModel({url:entry.url,file:entry.file,library:entry.library});
+      const template=bakeModel(raw,{connectors:[],boxes:[]},entry,true);
+      raw.traverse(node=>{if(node.geometry)node.geometry.dispose();});
+      previewTemplates.set(id,template);
+      return template;
+    })();
+    previewLoading.set(id,promise);
+    try{return await promise;}finally{previewLoading.delete(id);}
   }
 
   // Diagnostic : quelles références directes du .dat le navigateur ne peut-il pas lire dans assets/ldraw/ ?
@@ -2908,7 +2930,7 @@ const RigidBody=(()=>{
 
   // Copie colorée d'une pièce, hors du monde : sert aux miniatures du menu de construction (build-menu.js).
   async function previewObject(id,colorHex){
-    return clonePart(await loadPart(id),colorHex,false);
+    return clonePart(await loadPreviewTemplate(id),colorHex,false);
   }
 
 

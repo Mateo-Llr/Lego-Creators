@@ -5,6 +5,9 @@
 // longitudinal et latéral borné par le cercle d'adhérence). Le véhicule tangue, penche dans les virages, dérape, saute
 // les rampes, peut se retourner et garde son élan quand le joueur en descend. À la sortie, les pièces retournent dans le
 // système de pose (et tombent si elles ne sont plus soutenues).
+// Les performances ne sont plus les mêmes pour tous : à la construction, la forme du véhicule est analysée (voir analyzeShape) et
+// donne sa surface frontale, son coefficient de traînée, l'appui de ses ailerons, la taille de ses roues, la largeur de ses pneus.
+// La vitesse de pointe, l'accélération, la tenue de route à haute vitesse et le comportement en virage en découlent.
 (()=>{
   'use strict';
 
@@ -21,11 +24,23 @@
     damping:.7,          // taux d'amortissement de la suspension (1 = critique)
     engine:30,           // accélération maxi (u/s²), avant la courbe de puissance
     engineReverse:14,
-    topSpeed:40,topReverse:14,   // le joueur court à 11
+    topSpeed:40,topReverse:14,   // valeurs de repli (le joueur court à 11) : la vitesse de pointe réelle vient de state.spec
     frontDrive:.35,      // part de la motricité sur l'essieu avant (le reste à l'arrière : propulsion à tendance survireuse)
     brake:42,            // freinage (u/s²), borné par l'adhérence
-    coast:1.2,           // résistance au roulement quand on lâche l'accélérateur
-    drag:.0035,          // traînée aérodynamique (u/s² par (u/s)²)
+    coast:1.2,           // résistance au roulement quand on lâche l'accélérateur (pour une roue de rayon rollRef)
+    rollRef:1.5,         // rayon de roue de référence : une grande roue roule mieux, une petite freine plus
+    revSpeed:50,         // plafond de rapport de boîte = revSpeed × R^(1+revRadiusExp) (R = rayon des roues motrices ; la vitesse réelle est plus basse : voir enginePower et airDrag)
+    revRadiusExp:.5,     // les grandes roues montent plus haut en rapport que proportionnellement : une F1 (R=1,5) peut aller bien plus vite qu'une petite voiture (R=0,9), pas seulement 1,7 fois
+    revFalloff:4,        // raideur de l'extinction du moteur près du plafond des roues : 1-(v/vRev)^revFalloff (4 = pleine poussée presque jusqu'au bout)
+    enginePower:2600,    // puissance du moteur par unité de masse (u²/s³) : au-delà de enginePower/engine u/s la poussée tombe en P/v (comme un vrai moteur).
+                         // C'est la traînée de l'air (Cx·S/volume) qui décide alors de la vitesse de pointe : v³ ≈ enginePower / dragK
+    airDrag:.05,         // traînée de l'air : décélération = airDrag × (Cx·S / volume) × v², Cx·S et volume venant de analyzeShape
+                         // (les réglages de vitesse sont calés ensemble : revSpeed, enginePower, airDrag, airDownforce, groundEffect, fovRef ; pour changer l'échelle
+                         //  de toutes les vitesses d'un facteur k : revSpeed×k, enginePower×k², airDrag÷k, airDownforce÷k², groundEffect÷k², fovRef×k)
+    fovRef:60,           // vitesse de référence (u/s), commune à tous les véhicules, pour l'ouverture du champ de vision de la caméra
+    airDownforce:.2,     // appui des ailerons : accélération vers le sol = airDownforce × (Cz·S / volume) × v²
+    groundEffect:.00075, // appui de base du plancher, pour toute voiture (u/s² par (u/s)²) : tient la route à vitesse élevée
+    tireWidthRef:1.4,    // largeur de pneu de référence : plus large = un peu plus d'adhérence (racine quatrième, bornée)
     hold:22,             // frein de parking à l'arrêt
     grip:1.7,            // adhérence des pneus (coefficient de frottement)
     rearGrip:.93,        // l'arrière accroche un peu moins : le train arrière décroche avant l'avant (drift facile à provoquer)
@@ -33,7 +48,6 @@
     handbrakeGrip:.28,   // adhérence latérale des roues arrière avec le frein à main (Espace)
     lateralRelax:.85,    // fraction du glissement latéral annulée à chaque sous-pas
     roll:.55,            // 0 = forces de pneu appliquées au sol (le véhicule se renverse très vite), 1 = à la hauteur du centre de masse
-    downforce:.007,      // appui aérodynamique (u/s² par (u/s)²) : colle la voiture à grande vitesse
     wallRatio:0,         // un obstacle n'est un MUR que s'il dépasse le moyeu moins ce multiple du rayon de roue
     maxSteer:.62,
     counterSteer:.9,     // contre-braquage automatique : les roues avant se tournent vers la direction réelle du mouvement
@@ -47,7 +61,7 @@
   const LEG_SIT=-1.32;    // angle des jambes assises (cuisses presque horizontales)
   const state={root:null,objects:[],wheels:[],seat:null,forward:new THREE.Vector3(0,0,1),heading0:0,
     body:null,comLocal:new THREE.Vector3(),world:null,fwdLocal:[0,0,1],driverSitting:false,
-    input:{forward:false,reverse:false,handbrake:false},steer:0,steerAngle:0,steerVisual:0,steerRig:null,leftLocal:new THREE.Vector3(1,0,0),qBase:new THREE.Quaternion(),supportBoxes:[],fallbackHip:new THREE.Vector3(),seatHip:null,driverRig:null,camHold:0,lastYaw:0,slide:0,wheelbase:3.2,driving:false,flipped:0,spinRate:0};
+    input:{forward:false,reverse:false,handbrake:false},steer:0,steerAngle:0,steerVisual:0,steerRig:null,leftLocal:new THREE.Vector3(1,0,0),qBase:new THREE.Quaternion(),supportBoxes:[],fallbackHip:new THREE.Vector3(),seatHip:null,driverRig:null,camHold:0,lastYaw:0,slide:0,wheelbase:3.2,driving:false,flipped:0,spinRate:0,spec:null};
   const hint=document.getElementById('vehicleHint');
   const boxOf=o=>{o.updateWorldMatrix(true,true);return new THREE.Box3().setFromObject(o);};
   const centerOf=o=>boxOf(o).getCenter(new THREE.Vector3());
@@ -152,6 +166,251 @@
       else clusters.push({objects:[o],centers:[c]});
     });
     return clusters;
+  }
+
+  // ---------- analyse aérodynamique de la forme ----------
+  // Fonction pure (aucune dépendance à THREE) : on lui donne les pièces dans le repère du véhicule (x = latéral, y = haut, z = avant)
+  // et elle renvoie les grandeurs qui comptent pour l'air. Le véhicule est voxélisé (0,2 u : une plaque = 2 voxels), puis :
+  //  · surface frontale A = silhouette vue de l'avant (pas la boîte englobante : un nez effilé ou un toit bas comptent) ;
+  //  · traînée de forme : le nez est lu sur la carte de profondeur (impact newtonien : une face qui regarde droit vers l'avant
+  //    freine, une face inclinée dévie l'air), l'arrière de même (culot : un arrière tronqué crée un sillage, une queue effilée non),
+  //    les roues à l'air libre comptent comme des cylindres, et le frottement croît avec la surface mouillée ;
+  //  · ailerons : plaques fines, dégagées, avec de l'air qui passe dessous. Appui = incidence (géométrique + incidence de base, une
+  //    plaque LEGO ne s'incline pas toujours) × surface, limité par le décrochage, réduit par l'allongement (une aile courte et
+  //    large porte mal), avec la traînée induite qui va avec : plus d'appui coûte de la vitesse de pointe.
+  // parts : [{m:[16 valeurs, matrice colonne→ « repère véhicule ← repère pièce »], boxes:[{min:[x,y,z],max:[x,y,z]}], wheel:bool}]
+  const AERO={
+    pitch:.2,
+    window:2,           // demi-fenêtre (en voxels) pour lire une pente : lisse les escaliers que font les briques
+    noseCd:.55,         // traînée d'une face plane qui regarde droit vers l'avant
+    wheelCd:.7,         // roue à l'air libre (cylindre qui tourne), rapportée à sa surface frontale
+    baseCd:.22,         // culot : arrière plat
+    skin:.0022,         // frottement : × surface mouillée / surface frontale
+    wingMaxThick:1.05,  // épaisseur maxi d'une aile (u) : une plaque, deux au plus
+    wingSlot:.8,        // fente maxi entre deux plans d'une aile à plusieurs éléments (u)
+    wingMaxStack:2.4,   // épaisseur totale maxi de l'empilement (u)
+    wingMinGap:.5,      // vide mini sous l'aile (u)
+    wingMinArea:1.2,
+    wingMinChord:.6,    // corde mini (u) : une bordure d'une brique de large n'est pas une aile
+    axleMargin:.15,     // une aile se trouve en porte-à-faux : au-delà des essieux (moins cette part de l'empattement), pas entre eux (toit)    // surface mini d'une aile (u²)
+    wingBase:.14,       // incidence de base d'une plaque plate (rad)
+    wingStall:.3,       // incidence de décrochage (rad)
+    wingCl:1.4,         // portance maxi d'un profil (sans l'allongement)
+    wingE:.8            // efficacité d'envergure (traînée induite)
+  };
+  function analyzeShape(parts,opt){
+    const cfg=Object.assign({},AERO,opt||{});
+    const tx=(m,p)=>[m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12],m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13],m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14]];
+    // boîtes dans le repère véhicule
+    const mn=[Infinity,Infinity,Infinity],mx=[-Infinity,-Infinity,-Infinity];
+    parts.forEach(pt=>{
+      pt.bb=pt.boxes.map(b=>{
+        const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+        for(let c=0;c<8;c++){
+          const w=tx(pt.m,[c&1?b.max[0]:b.min[0],c&2?b.max[1]:b.min[1],c&4?b.max[2]:b.min[2]]);
+          for(let a=0;a<3;a++){if(w[a]<lo[a])lo[a]=w[a];if(w[a]>hi[a])hi[a]=w[a];}
+        }
+        for(let a=0;a<3;a++){if(lo[a]<mn[a])mn[a]=lo[a];if(hi[a]>mx[a])mx[a]=hi[a];}
+        return {lo,hi};
+      });
+    });
+    if(!isFinite(mn[0]))return null;
+    let s=cfg.pitch;
+    while(((mx[0]-mn[0])/s+2)*((mx[1]-mn[1])/s+2)*((mx[2]-mn[2])/s+2)>6e6)s*=1.25;   // garde-fou mémoire pour les très grands véhicules
+    const nx=Math.ceil((mx[0]-mn[0])/s)+1,ny=Math.ceil((mx[1]-mn[1])/s)+1,nz=Math.ceil((mx[2]-mn[2])/s)+1;
+    const occ=new Uint8Array(nx*ny*nz),at=(i,j,k)=>(i*ny+j)*nz+k;
+    const set=(i,j,k,l)=>{if(i<0||j<0||k<0||i>=nx||j>=ny||k>=nz)return;const q=at(i,j,k);if(occ[q]<l)occ[q]=l;};
+    const range=(lo,hi,o)=>{let a=Math.ceil((lo-o)/s-.5),b=Math.floor((hi-o)/s-.5);if(b<a){a=b=Math.round(((lo+hi)/2-o)/s-.5);}return [a,b];};
+    // pose les voxels de chaque boîte (les boîtes inclinées sont testées voxel par voxel dans leur repère)
+    parts.forEach(pt=>{
+      const m=pt.m,label=pt.wheel?2:1;
+      const a=m[0],b=m[4],c=m[8],d=m[1],e=m[5],f=m[9],g=m[2],h=m[6],i=m[10];
+      const det=a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g);
+      const inv=Math.abs(det)>1e-9?[(e*i-f*h)/det,(c*h-b*i)/det,(b*f-c*e)/det,(f*g-d*i)/det,(a*i-c*g)/det,(c*d-a*f)/det,(d*h-e*g)/det,(b*g-a*h)/det,(a*e-b*d)/det]:null;
+      const aligned=[a,b,c,d,e,f,g,h,i].every(v=>Math.abs(v)<.02||Math.abs(Math.abs(v)-1)<.02);
+      pt.boxes.forEach((box,n)=>{
+        const bb=pt.bb[n],[i0,i1]=range(bb.lo[0],bb.hi[0],mn[0]),[j0,j1]=range(bb.lo[1],bb.hi[1],mn[1]),[k0,k1]=range(bb.lo[2],bb.hi[2],mn[2]);
+        for(let ii=i0;ii<=i1;ii++)for(let jj=j0;jj<=j1;jj++)for(let kk=k0;kk<=k1;kk++){
+          if(!aligned&&inv){
+            const px=mn[0]+(ii+.5)*s-m[12],py=mn[1]+(jj+.5)*s-m[13],pz=mn[2]+(kk+.5)*s-m[14];
+            const lx=inv[0]*px+inv[1]*py+inv[2]*pz,ly=inv[3]*px+inv[4]*py+inv[5]*pz,lz=inv[6]*px+inv[7]*py+inv[8]*pz;
+            const t=s*.5;
+            if(lx<box.min[0]-t||lx>box.max[0]+t||ly<box.min[1]-t||ly>box.max[1]+t||lz<box.min[2]-t||lz>box.max[2]+t)continue;
+          }
+          set(ii,jj,kk,label);
+        }
+      });
+    });
+    // ----- silhouette, profondeur avant/arrière (le long de z), volume, surface mouillée -----
+    const NONE=-1,sil=new Uint8Array(nx*ny),zf=new Int16Array(nx*ny).fill(NONE),zr=new Int16Array(nx*ny).fill(NONE),lf=new Uint8Array(nx*ny);
+    let voxels=0,faces=0;
+    for(let i=0;i<nx;i++)for(let j=0;j<ny;j++){
+      let first=NONE,last=NONE;
+      for(let k=0;k<nz;k++)if(occ[at(i,j,k)]){if(first===NONE)first=k;last=k;}
+      if(first!==NONE){sil[i*ny+j]=1;zr[i*ny+j]=first;zf[i*ny+j]=last;lf[i*ny+j]=occ[at(i,j,last)];}
+    }
+    for(let i=0;i<nx;i++)for(let j=0;j<ny;j++)for(let k=0;k<nz;k++){
+      if(!occ[at(i,j,k)])continue;voxels++;
+      if(i===0||!occ[at(i-1,j,k)])faces++;if(i===nx-1||!occ[at(i+1,j,k)])faces++;
+      if(j===0||!occ[at(i,j-1,k)])faces++;if(j===ny-1||!occ[at(i,j+1,k)])faces++;
+      if(k===0||!occ[at(i,j,k-1)])faces++;if(k===nz-1||!occ[at(i,j,k+1)])faces++;
+    }
+    let cells=0;for(let q=0;q<sil.length;q++)cells+=sil[q];
+    if(!cells)return null;
+    const A=cells*s*s,V=voxels*s*s*s,wet=faces*s*s;
+    let cyS=0;for(let i=0;i<nx;i++)for(let j=0;j<ny;j++)if(sil[i*ny+j])cyS+=mn[1]+(j+.5)*s;
+    const centroidY=cyS/cells;     // hauteur du centre de poussée de la traînée
+    // pente locale d'une carte de profondeur (cellules de silhouette seulement ; différence centrée, sinon unilatérale)
+    const W=cfg.window;
+    const slope=(arr,i,j,di,dj)=>{
+      const c=arr[i*ny+j],ia=i+di*W,ja=j+dj*W,ib=i-di*W,jb=j-dj*W;
+      const va=ia>=0&&ja>=0&&ia<nx&&ja<ny&&sil[ia*ny+ja]?arr[ia*ny+ja]:null,vb=ib>=0&&jb>=0&&ib<nx&&jb<ny&&sil[ib*ny+jb]?arr[ib*ny+jb]:null;
+      if(va!==null&&vb!==null)return (va-vb)/(2*W);
+      if(va!==null)return (va-c)/W;
+      if(vb!==null)return (c-vb)/W;
+      return 0;
+    };
+    let front=0,base=0,wheelCells=0;
+    for(let i=0;i<nx;i++)for(let j=0;j<ny;j++){
+      const q=i*ny+j;if(!sil[q])continue;
+      const gx=slope(zf,i,j,1,0),gy=slope(zf,i,j,0,1),rx=slope(zr,i,j,1,0),ry=slope(zr,i,j,0,1);
+      front+=lf[q]===2?(wheelCells++,cfg.wheelCd/cfg.noseCd):1/(1+gx*gx+gy*gy);
+      base+=1/(1+rx*rx+ry*ry);
+    }
+    const CdFront=cfg.noseCd*front/cells,CdBase=cfg.baseCd*base/cells,CdSkin=cfg.skin*wet/A;
+    const CdBody=CdFront+CdBase+CdSkin;
+
+    // ----- ailerons -----
+    // plus bas voxel de roue = le sol (sinon le bas du véhicule)
+    let groundJ=0;
+    {let lowest=ny;for(let i=0;i<nx;i++)for(let j=0;j<ny&&j<lowest;j++)for(let k=0;k<nz;k++)if(occ[at(i,j,k)]===2){lowest=j;break;}groundJ=lowest<ny?lowest:0;}
+    const top=new Int16Array(nx*nz).fill(NONE),cand=new Uint8Array(nx*nz),elem=new Uint8Array(nx*nz),maxT=Math.round(cfg.wingMaxThick/s),minGap=Math.round(cfg.wingMinGap/s),slot=Math.round(cfg.wingSlot/s),maxStack=Math.round(cfg.wingMaxStack/s);
+    for(let i=0;i<nx;i++)for(let k=0;k<nz;k++){
+      let j=ny-1;while(j>=0&&!occ[at(i,j,k)])j--;
+      if(j<0)continue;
+      top[i*nz+k]=j;
+      // empilement d'éléments minces séparés de fentes étroites (aile à plusieurs plans) : on descend jusqu'à de l'air franc
+      let elements=0,total=0,jj=j,ok=true;
+      for(;;){
+        let t=0;while(jj>=0&&occ[at(i,jj,k)]){t++;jj--;}
+        if(t>maxT){ok=false;break;}
+        elements++;total+=t;
+        let gap=0,g=jj;while(g>=groundJ&&!occ[at(i,g,k)]){gap++;g--;}
+        if(gap>=minGap)break;                       // de l'air franc sous l'aile
+        if(g<groundJ||gap>slot||elements>=3){ok=false;break;}
+        jj=g;
+      }
+      if(!ok||total>maxStack)continue;
+      elem[i*nz+k]=elements;
+      // de l'air doit passer sous l'aile : rien derrière ou rien devant, sur la rangée juste dessous
+      const row=i*ny+jj;
+      if(zr[row]!==NONE&&zr[row]<k&&zf[row]>k)continue;     // quelque chose sous l'aile des deux côtés : c'est un toit, pas une aile
+      if(zr[row]!==NONE&&zr[row]<k&&zf[row]===NONE)continue;
+      if(cfg.axles){   // seulement dans les porte-à-faux avant / arrière
+        const zc=mn[2]+(k+.5)*s,wb=cfg.axles[1]-cfg.axles[0],m=cfg.axleMargin*wb;
+        if(zc<cfg.axles[1]-m&&zc>cfg.axles[0]+m)continue;
+      }
+      cand[i*nz+k]=1;
+    }
+    // composantes connexes (4-voisinage, marche de hauteur ≤ 3 voxels)
+    const comp=new Int32Array(nx*nz).fill(-1),comps=[];
+    for(let i=0;i<nx;i++)for(let k=0;k<nz;k++){
+      if(!cand[i*nz+k]||comp[i*nz+k]>=0)continue;
+      const id=comps.length,stack=[[i,k]],cellsC=[];comp[i*nz+k]=id;
+      while(stack.length){
+        const [ci,ck]=stack.pop();cellsC.push([ci,ck]);
+        for(const [di,dk] of [[1,0],[-1,0],[0,1],[0,-1]]){
+          const ni=ci+di,nk=ck+dk;if(ni<0||nk<0||ni>=nx||nk>=nz)continue;
+          const q=ni*nz+nk;if(!cand[q]||comp[q]>=0||Math.abs(top[q]-top[ci*nz+ck])>3)continue;
+          comp[q]=id;stack.push([ni,nk]);
+        }
+      }
+      comps.push(cellsC);
+    }
+    let ClS=0,wingDragArea=0,wingArea=0,wings=0;const cp=[0,0,0];let cpw=0;
+    comps.forEach((cellsC,id)=>{
+      const area=cellsC.length*s*s;if(area<cfg.wingMinArea)return;
+      let imin=1e9,imax=-1e9;cellsC.forEach(([ci])=>{if(ci<imin)imin=ci;if(ci>imax)imax=ci;});
+      const span=Math.max(.5,(imax-imin+1)*s),AR=span*span/area,fAR=AR/(AR+2);
+      if(area/span<cfg.wingMinChord)return;
+      let sum=0,cx=0,cy=0,cz=0,cw=0;
+      cellsC.forEach(([ci,ck])=>{
+        const h0=top[ci*nz+ck],at2=kk=>{const q=ci*nz+kk;return kk>=0&&kk<nz&&comp[q]===id?top[q]:null;};
+        const a=at2(ck+W),b=at2(ck-W);
+        const dh=a!==null&&b!==null?(a-b)/(2*W):a!==null?(a-h0)/W:b!==null?(h0-b)/W:0;   // pente de l'extrados le long de z
+        const alpha=-Math.atan(dh)+cfg.wingBase,x=Math.min(1,Math.abs(alpha)/cfg.wingStall);
+        let cl=cfg.wingCl*(1+.45*(elem[ci*nz+ck]-1))*Math.sin(x*Math.PI/2)*Math.sign(alpha);
+        if(Math.abs(alpha)>cfg.wingStall)cl*=1-.5*Math.min(1,(Math.abs(alpha)-cfg.wingStall)/(2*cfg.wingStall));   // décrochage : l'appui retombe
+        const w=cl*s*s;sum+=w;
+        cx+=w*(mn[0]+(ci+.5)*s);cy+=w*(mn[1]+(h0+.5)*s);cz+=w*(mn[2]+(ck+.5)*s);cw+=w;
+      });
+      const cls=sum*fAR;
+      ClS+=cls;wingArea+=area;wings++;
+      wingDragArea+=cls*cls/(Math.PI*span*span*cfg.wingE)+.03*area;                       // traînée induite + traînée de profil
+      if(Math.abs(cw)>1e-9){const wgt=cls;cp[0]+=wgt*cx/cw;cp[1]+=wgt*cy/cw;cp[2]+=wgt*cz/cw;cpw+=wgt;}
+    });
+    if(Math.abs(cpw)>1e-9){cp[0]/=cpw;cp[1]/=cpw;cp[2]/=cpw;}
+    return {
+      A,V,wet,centroidY,Cd:CdBody,CdFront,CdBase,CdSkin,wheelShare:wheelCells/cells,
+      wingArea,wings,ClS,wingDragArea,cp:cpw?cp:null,
+      CdA:CdBody*A+wingDragArea,
+      size:[(nx)*s,(ny)*s,(nz)*s],origin:mn,pitch:s,groundY:mn[1]+groundJ*s
+    };
+  }
+
+  // Accélération motrice (u/s², avant adhérence) à la vitesse avant v pour un véhicule dont les roues plafonnent à vRev :
+  //  · plafonnée à TUNE.engine (couple) tant que la puissance suffit, puis limitée par la puissance : accélération = enginePower / v ;
+  //  · éteinte progressivement près du plafond de rapport des roues (vRev = revSpeed × rayon).
+  // Utilisée à la fois pour calculer la vitesse de pointe (computeSpec) et pour la poussée réelle (boucle de conduite) : les deux concordent.
+  function engineAccel(v,vRev){
+    const a=Math.min(TUNE.engine,TUNE.enginePower/Math.max(v,.5));
+    return a*Math.max(0,1-Math.pow(Math.max(0,v)/vRev,TUNE.revFalloff));
+  }
+
+  // Profil de performance du véhicule, calculé une fois à la construction : forme (analyzeShape) + roues + masse.
+  function computeSpec(root,members,wheelObjects,physical,forward,leftDir,comLocal,hitBox){
+    root.updateMatrixWorld(true);
+    const carFromRoot=new THREE.Matrix4().makeBasis(leftDir,UPV.clone(),forward.clone()).invert(),rootInv=root.matrixWorld.clone().invert(),parts=[];
+    members.forEach(o=>{
+      o.updateMatrixWorld(true);
+      let boxes=(o.userData.partBoxes||[]).map(b=>({min:[b.min[0],b.min[1],b.min[2]],max:[b.max[0],b.max[1],b.max[2]]}));
+      if(!boxes.length&&o.geometry){
+        if(!o.geometry.boundingBox)o.geometry.computeBoundingBox();
+        const g=o.geometry.boundingBox;if(g)boxes=[{min:g.min.toArray(),max:g.max.toArray()}];
+      }
+      if(!boxes.length)return;
+      parts.push({m:carFromRoot.clone().multiply(rootInv).multiply(o.matrixWorld).elements.slice(),boxes,wheel:wheelObjects.has(o)});
+    });
+    const axleZ=physical.map(w=>w.localCenter.dot(forward));
+    let a=null;
+    try{a=analyzeShape(parts,{axles:axleZ.length?[Math.min(...axleZ),Math.max(...axleZ)]:null});}
+    catch(e){console.warn('[Véhicule] analyse aérodynamique impossible, valeurs par défaut :',e);}
+    if(!a){   // repli : une caisse moyenne
+      const sz=hitBox.getSize(new THREE.Vector3());
+      a={A:Math.max(1,sz.x*sz.y*.75),V:Math.max(1,sz.x*sz.y*sz.z*.5),Cd:.5,ClS:0,wingArea:0,wings:0,cp:null,centroidY:comLocal.y,wheelShare:0};
+      a.CdA=a.Cd*a.A;
+    }
+    const V=Math.max(1,a.V);
+    let R=physical.reduce((s,w)=>s+w.radius*w.drive,0);R=clamp(R,.3,8);
+    const dragK=clamp(TUNE.airDrag*a.CdA/V,.0003,.2);   // bornes larges : l'ancienne borne haute (.03) écrasait toutes les voitures « carrées » au même niveau
+    const wingK=clamp(TUNE.airDownforce*a.ClS/V,-.004,.02),floorK=TUNE.groundEffect;
+    // Centre de poussée de l'appui : décalage avant/arrière par rapport au centre de masse (les ailerons avant chargent l'avant, etc.)
+    const cpRel=new THREE.Vector3();
+    if(a.cp)cpRel.copy(leftDir).multiplyScalar(a.cp[0]).addScaledVector(UPV,a.cp[1]).addScaledVector(forward,a.cp[2]).sub(comLocal);
+    cpRel.addScaledVector(leftDir,-cpRel.dot(leftDir));   // pas de décalage latéral : l'appui ne doit pas faire rouler la voiture
+    const dragRel=new THREE.Vector3(0,clamp(a.centroidY-comLocal.y,-3,3),0);
+    const vRev=TUNE.revSpeed*R*Math.pow(R,TUNE.revRadiusExp),coast=TUNE.coast*clamp(Math.sqrt(TUNE.rollRef/R),.6,1.5);
+    // vitesse de pointe : là où la poussée du moteur (limitée par la puissance, éteinte vers vRev) égale roulement + traînée
+    let lo=0,hi=vRev;
+    for(let i=0;i<40;i++){const v=(lo+hi)/2;if(engineAccel(v,vRev)-coast-dragK*v*v>0)lo=v;else hi=v;}
+    // vitesse de pointe sans air, pour le journal : mesure ce que la forme coûte réellement
+    let lo0=0,hi0=vRev;
+    for(let i=0;i<40;i++){const v=(lo0+hi0)/2;if(engineAccel(v,vRev)-coast>0)lo0=v;else hi0=v;}
+    const spec={shape:a,mass:0,R,vRev,topSpeed:Math.max(4,lo),topReverse:clamp(.15*vRev,5,16),coast,dragK,wingK,floorK,downK:wingK+floorK,
+      cpRel:[cpRel.x,cpRel.y,cpRel.z],dragRel:[dragRel.x,dragRel.y,dragRel.z]};
+    if(typeof console!=='undefined'&&console.info)console.info('[Véhicule] profil : S='+a.A.toFixed(1)+' Cx='+a.Cd.toFixed(2)+' (Cx·S/volume='+(a.CdA/V).toFixed(3)+') ailerons='+(a.wings||0)+
+      ' appui à vitesse maxi='+(spec.downK*spec.topSpeed*spec.topSpeed/26).toFixed(2)+' g · roues R='+R.toFixed(2)+' → vitesse maxi ≈ '+spec.topSpeed.toFixed(0)+' u/s (sans air : '+lo0.toFixed(0)+' u/s, plafond roues : '+vRev.toFixed(0)+' u/s)');
+    return spec;
   }
 
   function buildVehicle(candidate){
@@ -330,7 +589,8 @@
     state.physical=physical;
     {   // répartition de la motricité : propulsion biaisée (une part sur l'avant), ou égale si un seul essieu
       const nF=physical.filter(w=>w.isFront).length,nR=physical.length-nF;
-      physical.forEach(w=>{w.drive=nF&&nR?(w.isFront?TUNE.frontDrive/nF:(1-TUNE.frontDrive)/nR):1/physical.length;w.slide=0;w.smokeT=0;w.contact=null;});
+      physical.forEach(w=>{w.drive=nF&&nR?(w.isFront?TUNE.frontDrive/nF:(1-TUNE.frontDrive)/nR):1/physical.length;w.slide=0;w.smokeT=0;w.contact=null;
+      w.grip=TUNE.grip*clamp(Math.pow(Math.max(.2,w.width)/TUNE.tireWidthRef,.25),.85,1.25);});
     }
     state.body=BrickBuilder.RigidBody.create({
       position:[com.x,com.y,com.z],mass:description.mass,inertia:description.inertia,points,
@@ -345,6 +605,8 @@
       hitBox.expandByPoint(new THREE.Vector3(ix?wb.max.x:wb.min.x,iy?wb.max.y:wb.min.y,iz?wb.max.z:wb.min.z).applyMatrix4(hitInv));});
     state.hitBox=hitBox;
     state.world=smoothWorld(BrickBuilder.getWorld());
+    state.spec=computeSpec(root,members,wheelObjects,physical,forward,leftDir,state.comLocal,hitBox);
+    state.spec.mass=state.body.mass;
     return true;
   }
 
@@ -423,7 +685,7 @@
     });
     objects.forEach(o=>scene.attach(o));
     if(root&&root.parent)root.parent.remove(root);
-    state.root=null;state.objects=[];state.wheels=[];state.physical=[];state.seatHip=null;state.steerRig=null;state.body=null;state.world=null;state.driverRig=null;
+    state.spec=null;state.root=null;state.objects=[];state.wheels=[];state.physical=[];state.seatHip=null;state.steerRig=null;state.body=null;state.world=null;state.driverRig=null;
     vel.x=vel.z=0;pl.vy=0;
     if(out){pl.x=out.x;pl.z=out.z;pl.y=out.y+.6;}
     if(window.BrickBuilder){
@@ -489,7 +751,7 @@
   const SAMPLES=[-.9,-.45,0,.45,.9],LATERAL=[-.5,0,.5];
   const smooth01=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
   function wheelForces(b,h){
-    const RB=BrickBuilder.RigidBody,R=b.R,world=state.world,wheels=state.physical,n=wheels.length;
+    const RB=BrickBuilder.RigidBody,R=b.R,world=state.world,wheels=state.physical,n=wheels.length,spec=state.spec;
     const up=[R[1],R[4],R[7]],fwd=RB.mulMV(R,state.fwdLocal);
     const vf=dot(b.v,fwd);                                   // vitesse le long de l'avant du véhicule
     const speed=Math.hypot(b.v[0],b.v[2]);
@@ -545,13 +807,13 @@
       const kf=RB.effectiveInverseMass(b,rApp,fg),kl=RB.effectiveInverseMass(b,rApp,lg);
       const rear=!w.isFront,locked=hand&&rear;
       // --- longitudinal ---
-      const rr=(TUNE.coast+TUNE.drag*speed*speed)*share*h;      // roulement + traînée
+      const rr=spec.coast*share*h;                              // roulement (la traînée de l'air s'applique au véhicule entier, plus bas)
       const resistance=clamp(-vLong/kf,-rr,rr);
       let jLong;
       if(locked){jLong=-vLong/kf;}                                // roue bloquée : seul le frottement (borné plus bas) la freine
       else if(throttle){
-        const ratio=throttle>0?vf/TUNE.topSpeed:-vf/TUNE.topReverse,power=Math.max(0,1-Math.pow(Math.max(0,ratio),1.5));
-        jLong=throttle*(throttle>0?TUNE.engine:TUNE.engineReverse)*power*b.mass*w.drive*h+resistance;
+        const accel=throttle>0?engineAccel(vf,spec.vRev):TUNE.engineReverse*Math.max(0,1-Math.pow(Math.max(0,-vf/spec.topReverse),1.5));
+        jLong=throttle*accel*b.mass*w.drive*h+resistance;
       }else{
         const holding=clamp(1-Math.abs(vf)/3,0,1);              // à l'arrêt ou presque, le véhicule se tient en pente
         const limit=(braking?TUNE.brake:TUNE.coast+(TUNE.hold-TUNE.coast)*holding)*share*h;
@@ -559,7 +821,7 @@
       }
       // --- cercle d'adhérence : le longitudinal d'abord, le latéral prend le reste ---
       const slipR=Math.abs(vLat)/(Math.abs(vLong)+3),slide=smooth01(.14,.6,slipR);
-      const mu=TUNE.grip*(rear?TUNE.rearGrip:1),cap=mu*Fs*h;
+      const mu=w.grip*(rear?TUNE.rearGrip:1),cap=mu*Fs*h;
       let spinning=false;
       if(Math.abs(jLong)>cap){jLong=jLong<0?-cap:cap;spinning=true;}
       let latCap=Math.sqrt(Math.max(0,cap*cap-jLong*jLong));
@@ -573,8 +835,18 @@
       slideSum+=slide;
     }
 
-    // Appui aérodynamique : plaque la voiture au sol quand elle va vite.
-    if(speed>4){const dn=b.mass*TUNE.downforce*speed*speed*h;RB.applyImpulse(b,[0,0,0],[-up[0]*dn,-up[1]*dn,-up[2]*dn]);}
+    // Air : traînée (opposée à la vitesse, appliquée à hauteur du centre de poussée : à fond, elle fait un peu plonger le nez) et
+    // appui (ailerons au centre de poussée de leur surface, plancher au centre de masse). Tout est proportionnel à v² et à
+    // la masse, les coefficients viennent de l'analyse de forme faite à la construction (state.spec).
+    if(speed>.5){
+      const dr=-b.mass*spec.dragK*speed*h;
+      RB.applyImpulse(b,RB.rotate(b.q,spec.dragRel),[b.v[0]*dr,0,b.v[2]*dr]);
+      if(upright&&speed>2){
+        const q2=b.mass*speed*speed*h;
+        if(spec.wingK)RB.applyImpulse(b,RB.rotate(b.q,spec.cpRel),[-up[0]*q2*spec.wingK,-up[1]*q2*spec.wingK,-up[2]*q2*spec.wingK]);
+        RB.applyImpulse(b,[0,0,0],[-up[0]*q2*spec.floorK,-up[1]*q2*spec.floorK,-up[2]*q2*spec.floorK]);
+      }
+    }
 
     // Aide au lacet : couple pur (deux impulsions opposées avant/arrière, sans poussée nette) qui rapproche la vitesse de rotation
     // de celle d'un véhicule qui braque sans glisser. Elle s'efface quand l'arrière décroche, pour laisser le drift se développer.
@@ -637,10 +909,10 @@
     const fwd=RB.mulMV(b.R,state.fwdLocal),fh=norm([fwd[0],0,fwd[2]]),lh=[fh[2],0,-fh[0]];
     const speed=Math.hypot(b.v[0],b.v[2]),vf=dot(b.v,fh),vl=dot(b.v,lh);
     // le volant se tourne vite, et revient plus vite encore ; plus lentement à grande vitesse (précision)
-    const rate=(steerInput===0||steerInput*state.steer<0?13:9)/(1+speed/45);
+    const rate=(steerInput===0||steerInput*state.steer<0?13:9)/(1+speed/90);
     state.steer+=(steerInput-state.steer)*Math.min(1,dt*rate);
     // angle maxi = ce que l'adhérence permet (rayon de virage v²/(μg)), avec une marge pour pouvoir sur-braquer et glisser
-    const gripAngle=Math.atan(state.wheelbase*TUNE.grip*b.gravity*1.05/(speed*speed+4));
+    const gripAngle=Math.atan(state.wheelbase*TUNE.grip*(b.gravity+Math.max(0,state.spec.downK)*speed*speed)*1.05/(speed*speed+4));   // l'appui permet de braquer plus à haute vitesse
     const maxAngle=state.input.handbrake?TUNE.maxSteer:clamp(gripAngle*2.1,.14,TUNE.maxSteer);
     // contre-braquage automatique : l'avant se tourne vers la direction réelle du mouvement (angle de dérive β > 0 : l'arrière est parti à droite)
     let assist=0;
@@ -702,7 +974,7 @@
     const b=state.body;
     if(!state.driving||!b)return null;
     const sp=Math.hypot(b.v[0],b.v[2]);
-    return {x:b.v[0],z:b.v[2],fov:Math.min(1,sp/TUNE.topSpeed)*11+state.slide*2};
+    return {x:b.v[0],z:b.v[2],fov:Math.min(1,sp/TUNE.fovRef)*11+state.slide*2};   // même référence pour tous : 20 u/s ouvre moins le champ qu'à 28 u/s, d'un véhicule à l'autre
   }
 
   // ---------- conducteur : assis, mains sur le volant ----------
@@ -794,5 +1066,5 @@
     hz.speed=Math.hypot(b.v[0],b.v[2]);
     return [hz];
   }
-  window.VehicleSystem=Object.freeze({toggle,enter,exit,update,applyDriverPose,getHazards,cameraLead,isDriving:()=>state.driving});
+  window.VehicleSystem=Object.freeze({toggle,enter,exit,update,applyDriverPose,getHazards,cameraLead,isDriving:()=>state.driving,getSpec:()=>state.spec});
 })();
