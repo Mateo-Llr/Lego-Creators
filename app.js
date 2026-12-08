@@ -51,7 +51,9 @@ function ui(){
   rotationToggle.checked=!!rot;
   colorPalette.refresh();
 }
-var gradePass=null,fxApi=null;
+var gradePass=null,fxApi=null,bloomPass=null;
+// Réglages de performance (voir gfx-settings.js) : gfxAuto = coupure automatique des effets si la machine est lente ; gfxEnv = recalcul périodique des reflets.
+var gfxAuto=true,gfxEnv=true;
 // SSAO à demi-résolution (passe de normales, calcul et flou) : l'occlusion est un effet doux et déjà flouté, la différence est
 // imperceptible, mais le coût en pixels est divisé par 4 (c'est de loin l'effet le plus cher). L'image de base reste en pleine résolution.
 const SSAO_HALF=true;
@@ -119,7 +121,8 @@ gl_FragColor=vec4(clamp(c,0.,1.),1.);}`});
 
     // Bloom conservé avec ses réglages d'origine : il n'était pas nécessaire
     // de le supprimer pour corriger le décalage de la passe SSAO.
-    composer.addPass(new THREE.UnrealBloomPass(new THREE.Vector2(Math.ceil(innerWidth/2),Math.ceil(innerHeight/2)),.17,.55,.86));
+    bloomPass=new THREE.UnrealBloomPass(new THREE.Vector2(Math.ceil(innerWidth/2),Math.ceil(innerHeight/2)),.17,.55,.86);
+    composer.addPass(bloomPass);
     fxaa=new THREE.ShaderPass(THREE.FXAAShader);
     composer.addPass(fxaa);
   }catch(e){
@@ -359,7 +362,7 @@ function newWorld(){
 // Plage presque verticale dans les deux sens (±1,50 rad ≈ ±86°, la verticale exacte est évitée pour ne pas perdre le lacet) :
 // à la première personne on peut lever la tête jusqu'au ciel et la baisser jusqu'aux pieds ; à la troisième, la caméra peut
 // passer très bas (le relief la ramène devant lui via cameraClearDistance) ou presque à la verticale du personnage.
-const CAM_PITCH_MIN=-1.5,CAM_PITCH_MAX=1.5,CAM_MARGIN=.4,CAM_MIN_LEN=.5;
+const CAM_MARGIN=.4,CAM_MIN_LEN=.5;   // CAM_PITCH_MIN / CAM_PITCH_MAX sont définis dans figure.js (avec la souris)
 // Intersection rayon / boîte (méthode des dalles), sans aucune allocation : renvoie la distance d'entrée, ou -1 si le rayon manque la boîte.
 function rayBoxEntry(ox,oy,oz,dx,dy,dz,x0,y0,z0,x1,y1,z1){
   let tmin=-Infinity,tmax=Infinity,t1,t2,t;
@@ -393,6 +396,17 @@ function cameraClearDistance(ox,oy,oz,dx,dy,dz,maxLen){
 let perfSlow=0,perfEma=.016;const clock=new THREE.Clock();
 const _v1=new THREE.Vector3(),_v2=new THREE.Vector3(),_v3=new THREE.Vector3(),_v4=new THREE.Vector3(),_v5=new THREE.Vector3(),_v6=new THREE.Vector3();   // vecteurs réutilisés par la caméra (avant : 6 allocations par image)
 
+// Inclinaison de la caméra au clavier, indépendante du code qui lit la souris : Page ↑ / Page ↓ (maintenir), Origine = remettre à l'horizontale.
+// Elles écrivent directement `pitch` avec la plage complète ci-dessus (±1,5 rad) : tout en bas = caméra au ras du sol, regard relevé ;
+// tout en haut = caméra à la verticale du personnage, regard vers le sol.
+const camKey={up:false,down:false};
+addEventListener('keydown',e=>{
+  if(e.key==='PageUp'){camKey.up=true;e.preventDefault();}
+  else if(e.key==='PageDown'){camKey.down=true;e.preventDefault();}
+  else if(e.key==='Home'){pitch=.25;e.preventDefault();}
+});
+addEventListener('keyup',e=>{if(e.key==='PageUp')camKey.up=false;else if(e.key==='PageDown')camKey.down=false;});
+addEventListener('blur',()=>{camKey.up=camKey.down=false;});
 (function loop(){
   requestAnimationFrame(loop);const rawDt=clock.getDelta(),dt=Math.min(.05,rawDt);
   if(window.__worldLoading&&window.__loadPos){pl.x=__loadPos.x;pl.y=__loadPos.y;pl.z=__loadPos.z;pl.vy=0;vel.x=vel.z=0;}
@@ -401,6 +415,7 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   if(window.BrickBuilder&&typeof BrickBuilder.updatePhysics==='function')BrickBuilder.updatePhysics(dt);
   if(window.VehicleSystem)VehicleSystem.update(dt);
   if(k.a)yaw+=1.8*dt;if(k.e&&!(window.VehicleSystem&&VehicleSystem.isDriving()))yaw-=1.8*dt;
+  if(camKey.up)pitch=Math.max(CAM_PITCH_MIN,pitch-1.6*dt);if(camKey.down)pitch=Math.min(CAM_PITCH_MAX,pitch+1.6*dt);   // Page ↑ : camera vers le bas (regard relevé) · Page ↓ : caméra vers le haut (regard vers le sol)
   if(window.touchInput&&touchInput.look){yaw-=touchInput.lx*2.6*dt;pitch=Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,pitch+touchInput.ly*1.5*dt));}   // joystick droit : caméra
   let ix=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0), iz=(k.z||k.w||k.arrowup?1:0)-(k.s||k.arrowdown?1:0);
   if(window.VehicleSystem&&VehicleSystem.isDriving())ix=iz=0;
@@ -488,9 +503,10 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   ST.shake*=Math.exp(-9*dt);const sh=Math.sin(ST.t*70)*ST.shake;
   const tx=ST.camX,ty=ST.camY,tz=ST.camZ;
   pitch=Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,pitch));   // bornes d'inclinaison (souris, tactile, manette)
-  // Bras de la caméra : il ne descend pas sous le sol (la tête n'est qu'à ~3 tenons au-dessus). Au-delà de cette limite, la caméra
-  // reste au ras du sol et c'est le REGARD qui continue de se lever (voir plus bas) : on peut ainsi mettre la caméra tout en bas.
-  const armLimit=-Math.asin(Math.min(.8,2/Math.max(dist,3))),armPitch=Math.max(pitch,armLimit),tiltUp=armPitch-pitch;
+  // Bras de la caméra : l'angle n'est plus limité par le sol. Si le terrain gêne, cameraClearDistance() raccourcit simplement le bras : la caméra
+  // se rapproche du personnage en frôlant le sol (comme vers le haut sous un plafond) au lieu de s'arrêter net. Elle revient en douceur dès que
+  // la voie est libre. Plus elle est basse, plus on vise le milieu du personnage (qui reste centré) plutôt que sa tête.
+  const armPitch=pitch;
   const cdx=Math.sin(yaw)*Math.cos(armPitch),cdy=Math.sin(armPitch),cdz=Math.cos(yaw)*Math.cos(armPitch);
   // distance libre jusqu'au premier obstacle : la caméra se rapproche aussitôt, puis revient en douceur quand la voie est libre
   const wantLen=Math.max(Math.min(dist,CAM_MIN_LEN),Math.min(dist,cameraClearDistance(tx,ty,tz,cdx,cdy,cdz,dist)));
@@ -508,12 +524,7 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   const firstTarget=_v5.copy(eye).addScaledVector(viewDir,12);
   cam.position.copy(orbitPos.lerp(firstPos,fp));
   const lookTarget=_v6.set(tx,ty,tz).lerp(firstTarget,fp);
-  const tilt=tiltUp*(1-fp);
-  if(tilt>.001){   // regard relevé de `tilt` radians par rapport à la direction caméra → personnage
-    const dx=lookTarget.x-cam.position.x,dy=lookTarget.y-cam.position.y,dz=lookTarget.z-cam.position.z,hz=Math.hypot(dx,dz);
-    if(hz>1e-4){const len=Math.hypot(dx,dy,dz),el=Math.min(1.5,Math.atan2(dy,hz)+tilt);
-      lookTarget.set(cam.position.x+dx/hz*Math.cos(el)*len,cam.position.y+Math.sin(el)*len,cam.position.z+dz/hz*Math.cos(el)*len);}
-  }
+  if(armPitch<0)lookTarget.y-=Math.min(1.4,-armPitch*3.5)*(1-fp);   // caméra basse : on vise le milieu du personnage, pas sa tête
   cam.lookAt(lookTarget);
   // Cycle complet de 8 minutes : soleil blanc-chaud en journée, heure dorée (soleil orangé, brume rose),
   // puis la lune prend le relais comme source d'ombres, ciel étoilé, reflets du plastique recalculés.
@@ -567,7 +578,7 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
     // La carte est régénérée (6 faces + convolution) : coûteux sur une petite machine, donc plus rare quand les images sont lentes.
     // Le soleil ne bouge que de 0,75° par seconde : l'écart reste invisible.
     const envEvery=perfEma>.030?10:perfEma>.020?6:3.5;
-    if((DAYFX.envT+=dt)>envEvery&&dt<.030){DAYFX.envT=0;refreshEnvironment();}
+    if(gfxEnv&&(DAYFX.envT+=dt)>envEvery&&dt<.030){DAYFX.envT=0;refreshEnvironment();}
   }
 
   syncWaterChunks();syncExtensionChunks();
@@ -577,18 +588,20 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   if(window.NPCs&&!window.__worldLoading)NPCs.update(dt);   // PNJ qui se promènent (npc.js)
   frameN++;if((frameN&3)===0)updateStudVisibility();
   if(++shN>=(dt>.040?3:dt>.022?2:1)){shN=0;renderer.shadowMap.needsUpdate=true;}
+  scene.updateMatrixWorld();sceneMatricesFresh=true;   // unique mise à jour des matrices pour le rendu principal (voir core.js)
   if(composer&&useFX){
     try{composer.render(dt);}catch(e){composer=null;ui();renderer.render(scene,cam);}
     // Machine lente (moyenne lissée sous ~28 i/s pendant plus de 2,5 s, hors chargement) : d'abord on retire le SSAO seul, puis, si
     // cela ne suffit pas, tous les effets. Une machine rapide ne passe jamais ici. Réactiver « effets » repart du niveau complet.
-    if(ST.t>8&&!window.__worldLoading){
+    if(gfxAuto&&ST.t>8&&!window.__worldLoading){
       perfSlow=perfEma>.036?perfSlow+rawDt:Math.max(0,perfSlow-rawDt*2);
       if(perfSlow>2.5){
         perfSlow=0;perfEma=.025;
-        if(fxApi&&fxApi.stage===0){fxApi.set(1);console.info('[Rendu] machine lente : SSAO retiré (étalonnage conservé).');}
+        if(fxApi&&fxApi.stage===0){fxApi.set(1);if(window.GFX)GFX.sync();console.info('[Rendu] machine lente : SSAO retiré (étalonnage conservé).');}
         else if(useFX){useFX=false;ui();console.info('[Rendu] machine lente : effets coupés.');}
       }
     }
   }else renderer.render(scene,cam);
+  sceneMatricesFresh=false;   // les rendus suivants (médaillon…) recalculent leurs matrices
   hudRender(dt);
 })();

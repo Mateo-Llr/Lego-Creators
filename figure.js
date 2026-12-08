@@ -90,11 +90,18 @@ function drawImageFace(image,crop=null,patchHeight=.65){
   const h=patchHeight*fscale,th=Math.min(1.3,width/height*h/2/.675);
   face.geometry.dispose();face.geometry=new THREE.CylinderGeometry(.675,.675,h,48,1,true,-th,2*th);
 }
+// Visibilité des éléments de tête : en première personne ils restent masqués (la caméra est DANS la tête) et la valeur voulue est mémorisée
+// pour la sortie de ce mode. Avant, un changement de tête / coiffure / casque, ou la fin d'un chargement, pendant la vue subjective
+// rendait l'objet visible devant la caméra (« l'objet sur la tête qui change »).
+function setVisFp(object,visible){
+  if(!object)return;
+  if(window.__fpVisual===true){object.userData.fpPreviousVisible=visible;object.visible=false;}else object.visible=visible;
+}
 function drawFace(){
   const activeHead=faceI<FACES.length?faceI:initialHeadIndex;
-  headModels.forEach((model,index)=>{model.visible=index===activeHead;});
+  headModels.forEach((model,index)=>setVisFp(model,index===activeHead));
   const imported=faceI>=FACES.length&&!!customImg;
-  face.visible=imported;backFace.visible=false;
+  setVisFp(face,imported);setVisFp(backFace,false);
   if(imported)drawImageFace(customImg);
 }
 async function selectCharacterHead(index,imported=false){
@@ -111,14 +118,14 @@ async function selectCharacterHead(index,imported=false){
     console.error('[Têtes] Raccord de la tête au cou impossible :',HEAD_MODELS[index].file,error);
     return false;
   }
-  headModels.forEach(head=>{head.visible=false;});
-  model.visible=true;
+  headModels.forEach(head=>setVisFp(head,false));
+  setVisFp(model,true);
   faceI=requestedFaceI=imported?FACES.length:index;
   // Les têtes moulées (cheveux/forme intégrés) ne sont pas compatibles avec les casques.
   // Désélectionne aussi le casque actif : le menu et le personnage restent synchronisés.
   if(hasIntegratedHeadHair())selectedHelmetFile='none';
   updateHairVisibility();
-  face.visible=!!imported;backFace.visible=false;
+  setVisFp(face,!!imported);setVisFp(backFace,false);
   if(imported)drawImageFace(customImg);
   if(window.hudInvalidate){
     window.hudInvalidate(true);
@@ -241,18 +248,18 @@ function hasIntegratedHeadHair(){
 function updateHairVisibility(){
   const showHair=!hasIntegratedHeadHair();
   hairGroups.forEach((group,name)=>{
-    group.visible=showHair&&selectedHelmetFile==='none'&&group.userData.loaded&&name===selectedHairStyle;
+    setVisFp(group,showHair&&selectedHelmetFile==='none'&&group.userData.loaded&&name===selectedHairStyle);
   });
   helmetGroups.forEach((group,file)=>{
     if(file===selectedHelmetFile&&group.userData.loaded)try{snapLDrawHairToHead(group);}catch(error){
       console.warn('Raccord du casque impossible :',file,error);
     }
-    group.visible=group.userData.loaded&&file===selectedHelmetFile;
+    setVisFp(group,group.userData.loaded&&file===selectedHelmetFile);
   });
 }
 let firstPersonVisual=false;
 window.setCharacterFirstPerson=active=>{
-  active=!!active;firstPersonVisual=active;
+  active=!!active;firstPersonVisual=active;window.__fpVisual=active;
   const set=object=>{if(!object)return;if(active){if(!Object.prototype.hasOwnProperty.call(object.userData,'fpPreviousVisible'))object.userData.fpPreviousVisible=object.visible;object.visible=false;}else if(Object.prototype.hasOwnProperty.call(object.userData,'fpPreviousVisible')){object.visible=object.userData.fpPreviousVisible;delete object.userData.fpPreviousVisible;}};
   headModels.forEach(set);
   neckModels.forEach(set);
@@ -1309,7 +1316,7 @@ async function loadCharacterModels(){
   if(HEAD_MODELS.length){
     const headModel=await loadHeadModel(initialHeadIndex);
     if(headModel){
-      headModel.visible=true;
+      setVisFp(headModel,true);
       faceI=requestedFaceI=initialHeadIndex;
       drawFace();
       updateHairVisibility();
@@ -1473,7 +1480,7 @@ function ensureHairLoaded(style){
     registerColorZones(object,'hair',style,hairMaterial);
     group.add(object);
     group.userData.loaded=true;group.userData.loading=false;
-    group.visible=selectedHairStyle===style&&!hasIntegratedHeadHair();
+    setVisFp(group,selectedHairStyle===style&&!hasIntegratedHeadHair());
     return group;
   }).catch(error=>{
     group.userData.loading=false;group.userData.promise=null;
@@ -1512,7 +1519,7 @@ async function ensureHelmetLoaded(file){
     registerColorZones(object,'helmet',file,hairMaterial);
     group.add(object);
     group.userData.loaded=true;group.userData.loading=false;
-    group.visible=selectedHelmetFile===file;
+    setVisFp(group,selectedHelmetFile===file);
     return group;
   }).catch(error=>{
     group.userData.loading=false;group.userData.promise=null;
@@ -1551,6 +1558,12 @@ const pl={x:0,y:BASE,z:6,vy:0,heading:0,walk:0};
 // Contrôles
 const k={};let yaw=0.4,pitch=.45,dist=16,build=false,type=1,color=0,rot=false,firstPersonVisualActive=false;
 const FIRST_PERSON_DIST=1.02;
+// Plage d'inclinaison de la caméra, partagée par la souris (glisser ou verrouillage), le tactile et le clavier (app.js).
+// pitch > 0 : on regarde vers le bas (3e personne : caméra au-dessus) · pitch < 0 : on regarde vers le haut (caméra sous la tête).
+// ±1,5 rad (≈ ±86°) : la verticale exacte est évitée pour ne pas perdre le lacet. Avant : 3e personne 0,05…1,4 (impossible de passer
+// sous l'horizontale) et 1re personne ±1,35.
+const CAM_PITCH_MIN=-1.5,CAM_PITCH_MAX=1.5;
+const clampPitch=p=>Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,p));
 const isFirstPerson=()=>dist<=FIRST_PERSON_DIST;
 function syncFirstPersonVisual(){const active=isFirstPerson();firstPersonVisualActive=active;if(window.setCharacterFirstPerson)window.setCharacterFirstPerson(active);document.body.classList.toggle('first-person',active);}
 function requestFirstPersonLock(){if(isFirstPerson()&&document.pointerLockElement!==renderer.domElement&&renderer.domElement.requestPointerLock){try{const result=renderer.domElement.requestPointerLock();if(result&&typeof result.catch==='function')result.catch(()=>{});}catch(e){}}}
@@ -1583,9 +1596,9 @@ let down=null;const mouse=new THREE.Vector2(),rc=new THREE.Raycaster();
 renderer.domElement.addEventListener('pointerdown',e=>{mouse.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);if(isFirstPerson()&&e.pointerType!=='touch'){requestFirstPersonLock();down=null;return;}down={x:e.clientX,y:e.clientY,b:e.button,m:0};});   // clic dans la vue subjective : capture de la souris
 addEventListener('pointermove',e=>{
   mouse.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);
-  if(document.pointerLockElement===renderer.domElement){yaw-=e.movementX*.0026;pitch=Math.max(-1.35,Math.min(1.35,pitch+e.movementY*.0026));return;}
+  if(document.pointerLockElement===renderer.domElement){yaw-=e.movementX*.0026;pitch=clampPitch(pitch+e.movementY*.0026);return;}
   if(down){const dx=e.clientX-down.x,dy=e.clientY-down.y;down.m+=Math.abs(dx)+Math.abs(dy);
-    yaw-=dx*.006;pitch=Math.max(.05,Math.min(1.4,pitch+dy*.005));down.x=e.clientX;down.y=e.clientY;}});
+    yaw-=dx*.006;pitch=clampPitch(pitch+dy*.005);down.x=e.clientX;down.y=e.clientY;}});
 addEventListener('pointercancel',()=>{down=null;});
 addEventListener('pointerup',()=>{
   if(down&&down.m<6&&build){down.b===2?removeAt():place();} down=null;});
@@ -1669,3 +1682,23 @@ const settingsPanel=document.getElementById('settingsPanel'),fxToggle=document.g
 const rotationToggle=document.getElementById('rotationToggle');
 const typeOptions=document.getElementById('typeOptions'),colorOptions=document.getElementById('colorOptions');
 const typeButtons=[],colorButtons=[];
+// Diagnostic de performance des personnages : dans la console, `__charStats()` affiche pour le joueur (et `__charStats(objet3D)` pour
+// n'importe quelle figurine) le nombre de maillages visibles, d'appels de dessin (un par groupe de matériau), de triangles et de
+// matériaux, plus les compteurs du dernier rendu (renderer.info). Un appel de dessin de figurine est payé à chaque passe : ombre,
+// image, normales SSAO (et profondeur selon la version de three.js).
+window.__charStats=function(root){
+  root=root||(typeof fig!=='undefined'?fig:null);
+  if(!root){console.warn('[Perf] aucune figurine.');return null;}
+  const shown=o=>{for(;o;o=o.parent){if(!o.visible)return false;if(o===root)return true;}return true;};
+  const materials=new Set();let meshes=0,calls=0,tris=0;
+  root.traverse(o=>{
+    if(!o.isMesh||!shown(o))return;
+    meshes++;const g=o.geometry,count=g.index?g.index.count:g.attributes.position.count;
+    const groups=Array.isArray(o.material)?(g.groups&&g.groups.length?g.groups.length:o.material.length):1;
+    calls+=groups;tris+=count/3;
+    (Array.isArray(o.material)?o.material:[o.material]).forEach(m=>materials.add(m));
+  });
+  const r=renderer.info.render,out={maillages:meshes,appelsParPasse:calls,triangles:Math.round(tris),materiaux:materials.size,
+    sceneDernierRendu:{appels:r.calls,triangles:r.triangles},geometries:renderer.info.memory.geometries,programmes:renderer.info.programs?renderer.info.programs.length:0};
+  console.table(out);return out;
+};

@@ -94,6 +94,9 @@ button.on{color:var(--gold)}
 .setting-row:hover span{color:var(--gold)}
 /* case à cocher remplacée par « Oui / Non » comme dans les options des jeux */
 .setting-row input{appearance:none;-webkit-appearance:none;margin:0;width:auto;height:auto;cursor:pointer;background:none;border:0;font:inherit;text-shadow:var(--outline)}
+.setting-row select{flex:none;max-width:55%;padding:5px 8px;border:2px solid rgba(255,255,255,.4);border-radius:8px;background:rgba(255,255,255,.1);color:#fff;font:inherit;font-size:15px;text-shadow:var(--outline);cursor:pointer}
+.setting-row select:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.setting-row select option{color:#000;text-shadow:none}
 .setting-row input::after{content:"Non";color:#fff}
 .setting-row input:checked::after{content:"Oui";color:var(--gold)}
 .setting-row input:disabled{opacity:.4;cursor:not-allowed}

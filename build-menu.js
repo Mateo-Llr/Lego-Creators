@@ -80,7 +80,8 @@
   background:radial-gradient(circle at 50% 30%,#33489f,#1c2a6e 55%,#0a1033 100%)}
 .bm-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:4px;box-sizing:border-box;transition:opacity .2s,filter .2s;pointer-events:none;-webkit-user-drag:none}
 .bm-card.stale .bm-thumb img{opacity:.4;filter:saturate(.5)}
-.bm-thumb.pending::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.14) 50%,transparent 70%);background-size:220% 100%;animation:bm-shimmer 1.3s linear infinite}
+.bm-thumb.pending::after{content:"";position:absolute;top:0;bottom:0;left:0;width:220%;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.14) 50%,transparent 70%);transform:translateX(-65.45%)}
+.bm-card.near .bm-thumb.pending::after{animation:bm-shimmer 1.3s linear infinite;will-change:transform}
 .bm-thumb.error{display:grid;place-items:center;color:#ff8a8a;font:700 26px sans-serif}
 .bm-thumb.error::before{content:"!"}
 .bm-name{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.3em;
@@ -94,16 +95,17 @@
 #buildCaption .bm-tags{display:flex;flex-wrap:wrap;gap:5px;justify-content:center;margin-top:6px}
 #buildCaption .bm-tag{padding:2px 9px;border-radius:999px;background:#1c2a6e;color:#cfe0ff;font:600 12px 'Bree Serif',serif}
 #buildCaption .bm-hint{display:block;margin-top:4px;color:#8fa4d8;font:600 12px 'Bree Serif',serif}
-@keyframes bm-shimmer{from{background-position:120% 0}to{background-position:-120% 0}}
-@media (prefers-reduced-motion:reduce){.bm-card,.bm-thumb img{transition:none}.bm-thumb.pending::after{animation:none}}
+@keyframes bm-shimmer{from{transform:translateX(-65.45%)}to{transform:translateX(65.45%)}}
+@media (prefers-reduced-motion:reduce){.bm-card,.bm-thumb img{transition:none}.bm-card.near .bm-thumb.pending::after{animation:none}}
 `;
   if(!$('buildMenuStyle')){const s=document.createElement('style');s.id='buildMenuStyle';s.textContent=CSS;document.head.appendChild(s);}
 
   // ---------- rendu des miniatures (même méthode que tiles.js : cible hors écran, linéaire → sRGB) ----------
-  const PX=256,FOV=30,TAN=Math.tan(THREE.MathUtils.degToRad(FOV/2)),FILL=1.07,toSRGB=new Uint8ClampedArray(256);
+  const PX=128,FOV=30,TAN=Math.tan(THREE.MathUtils.degToRad(FOV/2)),FILL=1.07,toSRGB=new Uint8ClampedArray(256);
   for(let i=0;i<256;i++){const v=i/255;toSRGB[i]=255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055);}
   const VIEW=new THREE.Vector3(.62,.66,1).normalize(),hold=new THREE.Color();
-  let stage=null,cam=null,target=null,canvas=null;
+  let stage=null,cam=null,target=null,canvas=null,ctx2d=null,imgData=null;
+  const readBuf=new Uint8Array(PX*PX*4);   // réutilisé : avant, 256 Ko alloués à chaque miniature
   function ensureStage(){
     if(stage)return;
     stage=new THREE.Scene();stage.environment=scene.environment;
@@ -140,7 +142,7 @@
     const pts=[],v=new THREE.Vector3();
     object.traverse(node=>{
       const a=node.isMesh&&node.geometry&&node.geometry.attributes.position;if(!a)return;
-      const step=Math.max(1,Math.ceil(a.count/20000));   // grosses pièces : un sommet sur step suffit pour le cadrage
+      const step=Math.max(1,Math.ceil(a.count/8000));   // grosses pièces : un sommet sur step suffit pour le cadrage
       for(let i=0;i<a.count;i+=step){v.fromBufferAttribute(a,i).applyMatrix4(node.matrixWorld).sub(center);pts.push(v.x,v.y,v.z);}
     });
     let near=.01,far=100;
@@ -152,65 +154,118 @@
       near=Math.max(.005,dist-radius*1.5);far=dist+radius*3;
     }
     cam.near=near;cam.far=far;cam.updateProjectionMatrix();
-    let url=null;
+    let pending=null;
     const prevTarget=renderer.getRenderTarget(),prevAlpha=renderer.getClearAlpha();renderer.getClearColor(hold);
     try{
       renderer.setRenderTarget(target);renderer.setClearColor(0x000000,0);renderer.clear();renderer.render(stage,cam);
-      const data=new Uint8Array(PX*PX*4);renderer.readRenderTargetPixels(target,0,0,PX,PX,data);
-      const g=canvas.getContext('2d'),img=g.createImageData(PX,PX);
+      renderer.readRenderTargetPixels(target,0,0,PX,PX,readBuf);
+      if(!ctx2d){ctx2d=canvas.getContext('2d');imgData=ctx2d.createImageData(PX,PX);}
+      const data=readBuf,out=imgData.data;
       for(let y=0;y<PX;y++){
         const s=(PX-1-y)*PX*4,t=y*PX*4;
-        for(let x=0;x<PX*4;x+=4){img.data[t+x]=toSRGB[data[s+x]];img.data[t+x+1]=toSRGB[data[s+x+1]];img.data[t+x+2]=toSRGB[data[s+x+2]];img.data[t+x+3]=data[s+x+3];}
+        for(let x=0;x<PX*4;x+=4){out[t+x]=toSRGB[data[s+x]];out[t+x+1]=toSRGB[data[s+x+1]];out[t+x+2]=toSRGB[data[s+x+2]];out[t+x+3]=data[s+x+3];}
       }
-      g.putImageData(img,0,0);url=canvas.toDataURL('image/png');
+      ctx2d.putImageData(imgData,0,0);
+      // PNG encodé hors du fil principal (toBlob) puis servi par une URL d'objet : avant, toDataURL bloquait l'image pendant l'encodage
+      // et chaque vignette pesait ~100 Ko de texte en mémoire. Même image, sans perte.
+      pending=new Promise(resolve=>{
+        const fallback=canvas.toDataURL.bind(canvas);   // seulement si toBlob échoue
+        try{canvas.toBlob(blob=>resolve(blob?URL.createObjectURL(blob):fallback('image/png')),'image/png');}
+        catch(_){resolve(fallback('image/png'));}
+      });
     }finally{
       renderer.setRenderTarget(prevTarget);renderer.setClearColor(hold,prevAlpha);
       stage.remove(object);
     }
-    return url;
+    return pending;
   }
   async function renderPart(id,hex){
-    const object=await BrickBuilder.previewObject(id,hex);
-    try{return snapshot(object);}
+    const key=id+'|'+hex,pre=prefetched.get(key);prefetched.delete(key);
+    const object=await(pre?pre.p:BrickBuilder.previewObject(id,hex));
+    try{return await snapshot(object);}
     finally{   // matériaux clonés pour la miniature ; les géométries appartiennent au modèle et restent
       object.traverse(node=>{if(node.isMesh)(Array.isArray(node.material)?node.material:[node.material]).forEach(m=>m&&m.dispose());});
     }
   }
 
+  // Préchargement : le chargement / l'analyse du fichier .dat de plusieurs pièces à venir se fait en parallèle pendant que la vignette
+  // courante est rendue (avant : une pièce à la fois, le rendu attendait chaque chargement). Les objets préchargés devenus inutiles
+  // (couleur changée) sont libérés.
+  const prefetched=new Map(),PREFETCH=4;
+  function prefetch(item,hex){
+    const key=item.part.id+'|'+hex;
+    if(prefetched.has(key))return;
+    const p=Promise.resolve(BrickBuilder.previewObject(item.part.id,hex));
+    p.catch(()=>{});
+    prefetched.set(key,{hex,p});
+  }
+  function dropStalePrefetch(hex){
+    prefetched.forEach((entry,key)=>{
+      if(entry.hex===hex)return;
+      prefetched.delete(key);
+      entry.p.then(object=>object.traverse(node=>{if(node.isMesh)(Array.isArray(node.material)?node.material:[node.material]).forEach(m=>m&&m.dispose());})).catch(()=>{});
+    });
+  }
   // ---------- file d'attente des miniatures ----------
   let running=false;
   const showing=()=>!panel.hidden&&tab==='parts';
-  function nextStale(hex){
-    const stale=items.filter(item=>!item.failed&&!item.hidden&&item.key!==hex);
-    if(!stale.length)return null;
+  // Seules les cartes visibles (+ une marge) sont rendues : avant, TOUTES les vignettes de la liste étaient refaites à chaque ouverture
+  // et à chaque changement de couleur. Les autres se feront au fil du défilement (le gestionnaire de défilement relance la file).
+  // « near » est tenu à jour par un IntersectionObserver (aucune lecture de mise en page, donc pas de recalcul forcé).
+  const HAS_IO=typeof IntersectionObserver==='function';
+  let observer=null,observerVis=null;
+  // Jusqu'à `max` cartes à (re)dessiner : d'abord celles réellement à l'écran, puis celles de la marge.
+  function candidates(hex,max){
+    const out=[];
+    if(HAS_IO){
+      for(const flag of ['vis','near'])for(let i=0;i<items.length&&out.length<max;i++){
+        const it=items[i];if(it[flag]&&!it.failed&&!it.hidden&&it.key!==hex&&!out.includes(it))out.push(it);
+      }
+      return out;
+    }
+    const stale=items.filter(item=>!item.failed&&!item.hidden&&item.key!==hex);   // sans IntersectionObserver : comme avant
+    if(!stale.length)return out;
     const box=body.getBoundingClientRect();
-    return stale.find(item=>{const r=item.button.getBoundingClientRect();return r.bottom>box.top&&r.top<box.bottom;})||stale[0];   // cartes visibles d'abord
+    out.push(stale.find(item=>{const r=item.button.getBoundingClientRect();return r.bottom>box.top&&r.top<box.bottom;})||stale[0]);
+    return out;
+  }
+  // Laisse respirer le jeu : une image d'attente au minimum, davantage si les images deviennent lentes (moyenne lissée de la boucle principale).
+  async function pace(){
+    await frame();
+    const t=typeof perfEma==='number'?perfEma:0;
+    if(t>.030){await frame();await frame();}else if(t>.022)await frame();
   }
   async function runPreviews(){
     if(running||!showing())return;
     running=true;
     try{
+      let t0=performance.now();
       while(showing()){
-        const hex=COLORS[color],item=nextStale(hex);
+        const hex=COLORS[color];
+        dropStalePrefetch(hex);
+        const list=candidates(hex,PREFETCH),item=list[0];
         if(!item)break;
+        list.forEach(it=>prefetch(it,hex));   // les suivantes se chargent pendant qu'on rend celle-ci
         try{
           const url=await renderPart(item.part.id,hex);
-          if(hex!==COLORS[color])continue;   // la couleur a changé pendant le rendu : image périmée
+          if(hex!==COLORS[color]){if(url&&url.startsWith('blob:'))URL.revokeObjectURL(url);continue;}   // la couleur a changé pendant le rendu : image périmée
           if(!item.img){
             item.img=document.createElement('img');item.img.alt='';item.img.setAttribute('aria-hidden','true');item.img.draggable=false;
             item.slot.appendChild(item.img);item.slot.classList.remove('pending');
           }
-          item.img.src=url;item.key=hex;item.button.classList.remove('stale');
+          if(item.url&&item.url.startsWith('blob:'))URL.revokeObjectURL(item.url);
+          item.img.src=url;item.url=url;item.key=hex;item.button.classList.remove('stale');
         }catch(error){
           console.warn('[Menu construction] miniature impossible :',item.part.name,error);
           item.failed=true;item.error=String(error&&error.message||error);
           item.slot.classList.remove('pending');item.slot.classList.add('error');
           item.button.classList.remove('stale');item.button.title=item.part.name+' — indisponible : '+item.error;
         }
-        await frame();
+        // Jeu fluide : on enchaîne les vignettes dans un budget d'environ 8 ms par image ; sinon on rend la main (une image ou plus).
+        if((typeof perfEma==='number'&&perfEma>.022)||performance.now()-t0>8){await pace();t0=performance.now();}
       }
     }finally{running=false;}
-    if(showing()&&nextStale(COLORS[color]))runPreviews();
+    if(showing()&&candidates(COLORS[color],1).length)runPreviews();
   }
   let scrollTimer=0;
   body.addEventListener('scroll',()=>{clearTimeout(scrollTimer);scrollTimer=setTimeout(runPreviews,80);},{passive:true});   // de nouvelles cartes deviennent visibles
@@ -291,6 +346,20 @@
     if(built)return;
     const parts=BrickBuilder.list();if(!parts.length)return;
     built=true;typeHost.textContent='';items.length=0;byId.clear();sections.length=0;chips.clear();
+    if(observer){observer.disconnect();observer=null;}
+    if(observerVis){observerVis.disconnect();observerVis=null;}
+    if(HAS_IO){
+      observerVis=new IntersectionObserver(entries=>{
+        let gained=false;
+        for(const e of entries){const it=e.target.__bmItem;if(!it)continue;it.vis=e.isIntersecting;if(it.vis)gained=true;}
+        if(gained&&showing())runPreviews();
+      },{root:body,rootMargin:'0px'});
+      observer=new IntersectionObserver(entries=>{
+        let gained=false;
+        for(const e of entries){const it=e.target.__bmItem;if(!it)continue;it.near=e.isIntersecting;it.button.classList.toggle('near',it.near);if(it.near)gained=true;}
+        if(gained&&showing())runPreviews();
+      },{root:body,rootMargin:'360px 0px'});
+    }
 
     // barre d'outils (collante en haut du défilement)
     const tools=el('div','bm-tools',typeHost),row=el('div','bm-row',tools);
@@ -334,6 +403,7 @@
         el('span','bm-name',button).textContent=part.name;
         const item={part,button,slot,img:null,key:'',failed:false,error:'',hidden:false,home:grid,hay:(part.name+' '+part.id+' '+part.category).toLowerCase()};
         items.push(item);byId.set(part.id,item);section.items.push(item);
+        button.__bmItem=item;if(observer)observer.observe(button);if(observerVis)observerVis.observe(button);
         button.onclick=()=>{
           button.disabled=true;button.setAttribute('aria-busy','true');
           BrickBuilder.select(part.id).then(()=>{rememberRecent(part.id);if(typeof ui==='function')ui();})
@@ -388,15 +458,23 @@
   panel.addEventListener('wheel',e=>e.stopPropagation(),{passive:true});
 
   // ---------- mise à jour (appelée par ui()) ----------
+  let lastSel,lastHex=null;
+  const mark=(item,on)=>{item.button.classList.toggle('on',on);item.button.setAttribute('aria-pressed',String(on));};
   function refresh(){
     if(!built)return;
     const selected=BrickBuilder.selectedId,hex=COLORS[color];
     if(selected&&selected!==lastSelected){if(lastSelected!==null)rememberRecent(selected);lastSelected=selected;}   // aussi quand la pièce change au clavier (1-4)
-    items.forEach(item=>{
-      const on=item.part.id===selected;
-      item.button.classList.toggle('on',on);item.button.setAttribute('aria-pressed',String(on));
-      item.button.classList.toggle('stale',!!item.img&&item.key!==hex);
-    });
+    // seules les cartes concernées sont touchées (avant : toutes les cartes à chaque appel de ui())
+    if(selected!==lastSel){
+      const was=lastSel&&byId.get(lastSel),now=selected&&byId.get(selected);
+      if(was)mark(was,false);
+      if(now)mark(now,true);
+      lastSel=selected;
+    }
+    if(hex!==lastHex){
+      items.forEach(item=>item.button.classList.toggle('stale',!!item.img&&item.key!==hex));
+      lastHex=hex;
+    }
     if(dot)dot.style.backgroundColor=hexOf(color);
     showCaption(null);
     if(showing())runPreviews();

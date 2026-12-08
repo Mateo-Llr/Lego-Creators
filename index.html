@@ -12,7 +12,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bree+Serif&family=Lilita+One&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=20261208-gfx">
 </head><body>
 <div id="vig"></div>
 <div id="hud">
@@ -42,8 +42,19 @@
     <label class="setting-row"><span>Habitants (PNJ)</span><input id="npcToggle" type="checkbox" checked></label>
     <details class="help-details">
       <summary>Commandes</summary>
-      <div class="help-content">ZQSD / flèches : marcher · Maj : courir · Espace : sauter (maintenir = plus haut)<br>Glisser : caméra (ou A / E) · Molette : zoom<br>Le monde s'étend en explorant : proche détaillé, horizon lointain progressivement simplifié.<br><b>B</b> : mode construction · clic : poser · clic droit : retirer<br>1-4 : pièce · C : couleur · T / F : texture suivante · <b>I</b> : objet suivant (réappuyer pour libérer) · <b>R</b> maintenu : roue des commandes (relâcher sur un disque) · appui bref : tourner la pièce de 90° (mode construction) · G : effets · glisser un PNG sur la page pour importer un visage (+ / − : taille) · N : nouveau monde<br>Multijoueur : <b>Inviter</b> pour créer une partie, <b>Rejoindre</b> pour saisir le code reçu.<br>Des habitants (PNJ) se promènent : approche-toi, certains te salueront.<br>Conduite : approche-toi d'un volant monté sur un véhicule puis <b>E</b> ; <b>Z/S</b> accélérer/reculer, <b>Q/D</b> tourner, <b>E</b> descendre.<br>Pièces à ramasser : gris 10 · or 100 · bleu 1 000 · violet 10 000<br><small id="seed"></small></div>
+      <div class="help-content">ZQSD / flèches : marcher · Maj : courir · Espace : sauter (maintenir = plus haut)<br>Glisser : caméra (ou A / E) · Molette : zoom<br>Le monde s'étend en explorant : proche détaillé, horizon lointain progressivement simplifié.<br><b>B</b> : mode construction · clic : poser · clic droit : retirer<br>1-4 : pièce · C : couleur · T / F : texture suivante · <b>I</b> : objet suivant (réappuyer pour libérer) · <b>R</b> maintenu : roue des commandes (relâcher sur un disque) · appui bref : tourner la pièce de 90° (mode construction) · G : effets · <b>F3</b> : infos de performance · glisser un PNG sur la page pour importer un visage (+ / − : taille) · N : nouveau monde<br>Multijoueur : <b>Inviter</b> pour créer une partie, <b>Rejoindre</b> pour saisir le code reçu.<br>Des habitants (PNJ) se promènent : approche-toi, certains te salueront.<br>Conduite : approche-toi d'un volant monté sur un véhicule puis <b>E</b> ; <b>Z/S</b> accélérer/reculer, <b>Q/D</b> tourner, <b>E</b> descendre.<br>Pièces à ramasser : gris 10 · or 100 · bleu 1 000 · violet 10 000<br><small id="seed"></small></div>
     </details>
+    <div class="settings-section" id="gfxSection">
+      <h3>Performances</h3>
+      <label class="setting-row"><span>Préréglage</span><select id="gfxPreset"><option value="high">Élevé</option><option value="balanced">Équilibré</option><option value="eco">Économe</option><option value="custom" disabled>Personnalisé</option></select></label>
+      <label class="setting-row"><span>Résolution</span><select id="gfxRes"><option value="high">Haute</option><option value="normal">Normale</option><option value="low">Basse</option></select></label>
+      <label class="setting-row"><span>Ombres</span><select id="gfxShadows"><option value="high">Nettes</option><option value="normal">Standard</option><option value="off">Désactivées</option></select></label>
+      <label class="setting-row"><span>Occlusion ambiante (SSAO)</span><input id="gfxSSAO" type="checkbox"></label>
+      <label class="setting-row"><span>Lueur (bloom)</span><input id="gfxBloom" type="checkbox"></label>
+      <label class="setting-row"><span>Vernis brillant du plastique</span><input id="gfxCoat" type="checkbox"></label>
+      <label class="setting-row"><span>Reflets du ciel dynamiques</span><input id="gfxEnv" type="checkbox"></label>
+      <label class="setting-row"><span>Réduction auto si ça rame</span><input id="gfxAuto" type="checkbox"></label>
+    </div>
     <div class="settings-section">
       <h3>Multijoueur</h3>
       <button id="settingsInviteBtn" class="settings-action" type="button"><span class="ico" aria-hidden="true">👥</span> Inviter un ami</button>
@@ -116,7 +127,7 @@
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/SSAOPass.js"></script>
 <script src="palette.js"></script>
-<script src="core.js?v=20261208-sun"></script>
+<script src="core.js?v=20261208-perf2"></script>
 <script src="connectors.js"></script>
 <script src="assets/heads/catalog.js"></script>
 <script src="assets/custom_heads/catalog.js"></script>
@@ -128,7 +139,7 @@
 <script src="assets/body/catalog.js"></script>
 <script src="character-presets.js"></script>
 <script src="item-colors.js"></script>
-<script src="figure.js?v=20261207-headfit3"></script>
+<script src="figure.js?v=20261208-cam"></script>
 <script src="brick-catalog.js"></script>
 <script src="part-traits.js"></script>
 <script src="part-builder.js"></script>
@@ -137,13 +148,15 @@
 <script src="hud.js?v=20261208-fp"></script>
 <script src="money.js"></script>
 <script src="vehicle.js"></script>
-<script src="app.js?v=20261208-sun"></script>
-<script src="build-menu.js"></script>
+<script src="app.js?v=20261208-perf2"></script>
+<script src="gfx-settings.js?v=20261208-perf2"></script>
+<script src="build-menu.js?v=20261208-perf2"></script>
 <script src="connector-debug.js"></script>
 <script src="library.js"></script>
-<script src="npc.js"></script>
+<script src="npc.js?v=20261208-perf"></script>
 <script src="customize.js"></script>
 <script src="touch.js"></script>
 <script src="network.js"></script>
 <script src="wheel.js"></script>
+<script src="perf-debug.js"></script>
 </body></html>

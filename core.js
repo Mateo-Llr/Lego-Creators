@@ -21,6 +21,19 @@ const LOOK={sun:.94,hemi:.48,fill:.24,exposure:1.035,knee:.84,saturation:1.065,c
   dayStart:215};        // la partie démarre à ce temps (s) du cycle de 480 s : 0 = minuit, 120 = aube, 240 = midi (soleil au zénith), 360 = crépuscule
 const R=.45, STEP=.45, BASE=P, HALF=48;
 
+// Vernis brillant (clearcoat) : dans three r128 le shader des MeshPhysicalMaterial garde TOUT le code du vernis même quand clearcoat vaut 0,
+// donc mettre la valeur à 0 ne coûte pas moins cher. Pour le désactiver vraiment, on retire la directive #define CLEARCOAT du shader
+// (réglage « Vernis brillant » dans les paramètres). Les matériaux concernés s'enregistrent ici ; ceux créés plus tard suivent l'état courant.
+let COAT_ON=true;const COAT_MATS=new Set();
+function coatPatch(m){
+  m.onBeforeCompile=sh=>{   // TRANSMISSION : code mort ici (transmission = 0 → alpha inchangé), retiré en permanence sans aucun effet visuel
+    sh.fragmentShader=sh.fragmentShader.replace('#define TRANSMISSION','');
+    if(!COAT_ON)sh.fragmentShader=sh.fragmentShader.replace('#define CLEARCOAT','');
+  };
+  m.customProgramCacheKey=()=>COAT_ON?'coat1t0':'coat0t0';
+  COAT_MATS.add(m);return m;
+}
+function setCoat(on){on=!!on;if(on===COAT_ON)return;COAT_ON=on;COAT_MATS.forEach(m=>{m.needsUpdate=true;});}
 const renderer=new THREE.WebGLRenderer({antialias:false,powerPreference:'high-performance',stencil:false});   // GPU dédié si disponible ; le stencil n'est jamais utilisé
 renderer.setPixelRatio(Math.min(devicePixelRatio,1.2));
 renderer.shadowMap.enabled=true; renderer.outputEncoding=THREE.sRGBEncoding;
@@ -33,6 +46,12 @@ const scene=new THREE.Scene(); scene.fog=new THREE.Fog(lin(LOOK.fogDay),LOOK.fog
 const FREEZE_MATRICES=true;
 if(FREEZE_MATRICES){
   scene.matrixAutoUpdate=false;
+  scene.autoUpdate=false;   // renderer.render() ne reparcourt plus l'arbre à chaque appel : la boucle d'app.js met les matrices à jour UNE fois par image
+  // Sécurité : tout autre rendu de la scène (médaillon du HUD, calibrage, captures de têtes…) déplace des objets juste avant de dessiner ;
+  // tant que la boucle principale n'a pas marqué l'image comme « fraîche », on recalcule donc les matrices comme avant.
+  var sceneMatricesFresh=false;
+  const baseRender=renderer.render.bind(renderer);
+  renderer.render=function(s,c){if(s===scene&&!sceneMatricesFresh)scene.updateMatrixWorld();return baseRender(s,c);};
   const sceneAdd=scene.add;
   scene.add=function(){sceneAdd.apply(this,arguments);for(let i=0;i<arguments.length;i++){const o=arguments[i];if(o&&o.isObject3D)o.matrixWorldNeedsUpdate=true;}return this;};   // tout objet ajouté est calculé au moins une fois
 }
@@ -261,7 +280,7 @@ function shellOf(src,sphere){
 const liteMats={};
 function liteMat(color){return liteMats[color]||(liteMats[color]=Object.assign(new THREE.MeshStandardMaterial({color:lin(color),roughness:.48,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));}
 const richChunkMats={};
-function richChunkMat(color){return richChunkMats[color]||(richChunkMats[color]=Object.assign(new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.43,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));}
+function richChunkMat(color){return richChunkMats[color]||(richChunkMats[color]=Object.assign(coatPatch(new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.43,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap})),{userData:{shared:true}}));}
 const ZERO_M=new THREE.Matrix4().makeScale(0,0,0);
 function brickMesh(w,d,h,color,ghost,lite,tile=false){
   const g=new THREE.Group(),geo=tile?(geoCache['TILE:'+w+'x'+d]||brickGeo(w,d,h)):brickGeo(w,d,h);
@@ -494,9 +513,28 @@ function updateStudVisibility(){   // appelée toutes les quelques images : un c
   const lim2=(STUD_DIST+18+24)*(STUD_DIST+18+24);
   waterBlocks.forEach(m=>{const c=m.geometry.boundingSphere.center,dx=c.x-pl.x,dz=c.z-pl.z;m.visible=dx*dx+dz*dz<lim2;});
 }
-const terrainMat=new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.62,clearcoat:.08,clearcoatRoughness:.38,envMapIntensity:LOOK.envMap*.8});
-const terrainMergedMat=new THREE.MeshPhysicalMaterial({color:0xffffff,vertexColors:true,roughness:.62,clearcoat:.08,clearcoatRoughness:.38,envMapIntensity:LOOK.envMap*.8});
+const terrainMat=coatPatch(new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.62,clearcoat:.08,clearcoatRoughness:.38,envMapIntensity:LOOK.envMap*.8}));
+const terrainMergedMat=coatPatch(new THREE.MeshPhysicalMaterial({color:0xffffff,vertexColors:true,roughness:.62,clearcoat:.08,clearcoatRoughness:.38,envMapIntensity:LOOK.envMap*.8}));
 const terrainLowMat=new THREE.MeshLambertMaterial({color:0xffffff,vertexColors:true,side:THREE.DoubleSide});
+// Terrain lointain : un grain procédural (bruit de valeur en 3 fréquences, en coordonnées monde) casse les aplats de couleur ; il s'estompe
+// avec la distance (pas de scintillement à l'horizon). Aucune texture, un seul matériau partagé, coût négligeable dans le fragment shader.
+const FAR_GRAIN=true;   // false : terrain lointain sans shader personnalisé (matériau Lambert standard) au cas où le grain poserait problème
+if(FAR_GRAIN)terrainLowMat.onBeforeCompile=sh=>{
+  sh.vertexShader=sh.vertexShader.replace('#include <common>','#include <common>\nvarying vec3 vWP;\nvarying float vLwD;')
+    .replace('#include <begin_vertex>','#include <begin_vertex>\nvWP=(modelMatrix*vec4(transformed,1.0)).xyz;\nvLwD=length((modelViewMatrix*vec4(transformed,1.0)).xyz);');
+  sh.fragmentShader=sh.fragmentShader.replace('#include <common>',`#include <common>
+varying vec3 vWP;
+varying float vLwD;
+float lwH(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float lwN(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(lwH(i),lwH(i+vec2(1.,0.)),f.x),mix(lwH(i+vec2(0.,1.)),lwH(i+vec2(1.,1.)),f.x),f.y);}`)
+    .replace('#include <color_fragment>',`#include <color_fragment>
+{
+  float g=(lwN(vWP.xz*.11)-.5)*.16+(lwN(vWP.xz*.55+7.)-.5)*.12+(lwN(vWP.xz*2.1+19.)-.5)*.10+(lwN(vWP.xz*.9+vWP.y*.7)-.5)*.06;
+  float fade=1.-.65*smoothstep(110.,420.,vLwD);
+  diffuseColor.rgb*=1.+g*fade;
+}`);
+};
+if(FAR_GRAIN)terrainLowMat.customProgramCacheKey=()=>'terrainLowGrain2';
 const LIN_CACHE={};
 function linRGB(hex){let c=LIN_CACHE[hex];if(!c){const o=lin(hex);c=LIN_CACHE[hex]=[o.r,o.g,o.b];}return c;}
 // Surface LEGO : le dessus de chaque niveau est toujours coiffé de vraies plates LDraw,
@@ -629,12 +667,12 @@ function disposeMesh(m){
   if(g.userData&&g.userData.shell){g.attributes={};g.index=null;}   // tampons partagés avec geoCache : ne jamais les libérer (seul le VAO du chunk l'est)
   g.dispose();if(m.dispose)m.dispose();
 }   // m.dispose() libère aussi les buffers d'instances (fuite GPU avant)
-const waterTileMat=new THREE.MeshPhysicalMaterial({color:lin(G.water),roughness:.48,clearcoat:.18,clearcoatRoughness:.3,envMapIntensity:.25});
+const waterTileMat=coatPatch(new THREE.MeshPhysicalMaterial({color:lin(G.water),roughness:.48,clearcoat:.18,clearcoatRoughness:.3,envMapIntensity:.25}));
 // Eau : vraies tuiles LDraw jusqu'à WATER_RADIUS chunks (le damier y est encore visible) ; au-delà, un seul grand plan à la même
 // hauteur et avec le même matériau remplace des centaines de chunks de tuiles (avant : jusqu'à ~1000 chunks d'eau, jamais écartés
 // par le culling, soit des milliers d'appels de dessin et des millions de triangles pour une surface plane).
 const waterChunks=new Map(),WATER_RADIUS=Math.min(RENDER_RADIUS,LOD_TIERS[2].max+.5);
-const waterFarMat=waterTileMat.clone();
+const waterFarMat=coatPatch(waterTileMat.clone());
 waterFarMat.polygonOffset=true;waterFarMat.polygonOffsetFactor=1;waterFarMat.polygonOffsetUnits=1;   // coplanaire avec les tuiles : les tuiles gagnent toujours
 const waterFar=new THREE.Mesh(new THREE.PlaneGeometry(2*RENDER_RADIUS*CS+64,2*RENDER_RADIUS*CS+64).rotateX(-Math.PI/2),waterFarMat);
 waterFar.position.y=P/2;waterFar.frustumCulled=false;waterFar.visible=false;waterFar.renderOrder=5;   // après le terrain : le test de profondeur évite de l'ombrer là où il est caché
@@ -752,14 +790,40 @@ function makeLowPolyChunk(cx,cz,chunk,step){
     for(const v of [a,b,c,d]){positions.push(v[0],v[1],v[2]);colors.push(rgb[0],rgb[1],rgb[2]);}
     indices.push(n,n+1,n+2,n,n+2,n+3);
   };
-  const levelAt=(x,z)=>cellL(sx+x,sz+z);
-  for(let z=0;z<CS;z+=step)for(let x=0;x<CS;x+=step){
-    const w=Math.min(step,CS-x),d=Math.min(step,CS-z),L=lv[Math.min(CS-1,z+(d>>1))*CS+Math.min(CS-1,x+(w>>1))];
+  // Relief lointain : maillage à sommets PARTAGÉS (normales douces, couleurs interpolées) au lieu d'un carré plat par cellule.
+  // La résolution du maillage est plus fine que le pas des paliers (4→2, 8→4, 16/32→8) : silhouettes de montagnes sans gros blocs.
+  const ms=step>=16?8:step>=8?4:step>=4?2:step,n=CS/ms+1,skirtFix=[];
+  const cityFar=[0,1,2].map(k=>(linRGB(CITY_ASPHALT)[k]+linRGB(CITY_SIDEWALK)[k])/2);   // rues : gris moyen (échantillons trop espacés pour du marquage)
+  const base0=positions.length/3;
+  for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+    const gx=sx+i*ms,gz=sz+j*ms,L=cellL(gx,gz),Lc=L<1?1:L;
+    const rgb=terrainType(gx,gz,Lc)>=11?cityFar:linRGB(terrainHex(gx,gz,Lc));
+    positions.push(gx-HALF,(L<0?0:L)*P,gz-HALF);colors.push(rgb[0],rgb[1],rgb[2]);
+  }
+  const drawn=new Uint8Array((n-1)*(n-1));
+  for(let j=0;j<n-1;j++)for(let i=0;i<n-1;i++){
+    const x=i*ms,z=j*ms,L=lv[Math.min(CS-1,z+(ms>>1))*CS+Math.min(CS-1,x+(ms>>1))];
     if(L<1)continue;
-    const x0=sx+x-HALF,z0=sz+z-HALF,x1=x0+w,z1=z0+d;
-    const y00=levelAt(x,z)*P,y10=levelAt(x+w,z)*P,y11=levelAt(x+w,z+d)*P,y01=levelAt(x,z+d)*P;
-    const rgb=linRGB(terrainHex(sx+x+(w>>1),sz+z+(d>>1),L));
-    pushQuad([x0,y00,z0],[x1,y10,z0],[x1,y11,z1],[x0,y01,z1],rgb);
+    drawn[j*(n-1)+i]=1;
+    const a=base0+j*n+i,b=a+1,c=a+n+1,d=a+n;
+    indices.push(a,b,c,a,c,d);
+  }
+  // Jupes sur les bords du chunk : elles cachent les fissures entre deux paliers de résolution différents.
+  const drop=ms*.6+2;
+  const skirt=(ia,ib,ox,oz)=>{
+    const A=ia*3,B=ib*3,v=positions.length/3;
+    const ax=positions[A],ay=positions[A+1],az=positions[A+2],bx=positions[B],by=positions[B+1],bz=positions[B+2];
+    positions.push(ax,ay,az,bx,by,bz,bx,by-drop,bz,ax,ay-drop,az);
+    for(const k of [ia,ib,ib,ia])colors.push(colors[k*3],colors[k*3+1],colors[k*3+2]);
+    const front=(bz-az)*ox-(bx-ax)*oz>0;     // la face est-elle vue de face depuis l'extérieur ? on veut l'inverse (comme le dessus du terrain, rendu en double face)
+    if(front)indices.push(v,v+2,v+1,v,v+3,v+2);else indices.push(v,v+1,v+2,v,v+2,v+3);
+    skirtFix.push([v,ia],[v+1,ib],[v+2,ib],[v+3,ia]);
+  };
+  for(let k=0;k<n-1;k++){
+    if(drawn[k])skirt(base0+k,base0+k+1,0,-1);                                   // bord nord
+    if(drawn[(n-2)*(n-1)+k])skirt(base0+(n-1)*n+k,base0+(n-1)*n+k+1,0,1);        // bord sud
+    if(drawn[k*(n-1)])skirt(base0+k*n,base0+(k+1)*n,-1,0);                       // bord ouest
+    if(drawn[k*(n-1)+n-2])skirt(base0+k*n+n-1,base0+(k+1)*n+n-1,1,0);            // bord est
   }
   // Silhouettes des villes : un volume par bâtiment, fusionné dans le buffer du chunk.
   const city=chunkCities(cx,cz),base=CITY_LEVEL*P;
@@ -784,7 +848,9 @@ function makeLowPolyChunk(cx,cz,chunk,step){
   const geo=new THREE.BufferGeometry();
   geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
-  geo.setIndex(indices);geo.computeVertexNormals();geo.computeBoundingSphere();
+  geo.setIndex(indices);geo.computeVertexNormals();
+  {const nr=geo.attributes.normal;for(const [v,t] of skirtFix)nr.setXYZ(v,nr.getX(t),nr.getY(t),nr.getZ(t));}   // les jupes s'éclairent comme le terrain qu'elles prolongent
+  geo.computeBoundingSphere();
   const mesh=new THREE.Mesh(geo,terrainLowMat);mesh.matrixAutoUpdate=false;
   mesh.castShadow=false;mesh.receiveShadow=false;mesh.frustumCulled=true;
   scene.add(mesh);chunk.meshes.push(mesh);

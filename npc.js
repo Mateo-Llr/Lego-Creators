@@ -326,10 +326,26 @@ function update(dt){
   }
   const hazards=collectHazards();
   if(hazards.length)for(const n of list.slice())hazardInteract(n,hazards,dt);   // véhicules & co : esquive, choc, dégâts
+  frameNo++;
   for(let i=0;i<list.length;i++){
     const n=list[i];
-    updateNpc(n,dt);
-    if(n.hitFlash>0){const t=n.hitFlash/.34;n.mats.forEach((m,j)=>{if(!m.color)return;if(!n.baseColors[j])n.baseColors[j]=m.color.clone();m.color.copy(n.baseColors[j]).lerp(hitRedMaterial,Math.min(1,t*1.7));});}else if(n.baseColors)n.mats.forEach((m,j)=>{if(m.color&&n.baseColors[j])m.color.copy(n.baseColors[j]);});
+    // Cadence adaptative : un PNJ hors champ ou lointain n'a pas besoin d'une IA / d'une animation à 60 Hz. Il est mis à jour une image
+    // sur 4 (hors champ) ou sur 2 (loin mais visible) avec le temps cumulé (plafonné), ce qui conserve sa vitesse. Les PNJ proches ou
+    // blessés / en fuite / touchés gardent la cadence pleine : aucun changement visible près du joueur.
+    const dd=Math.hypot(n.x-pl.x,n.z-pl.z);
+    let every=1;
+    if(dd>16&&!n.hitFlash&&n.state!=='flee'&&!n.air&&!(n.knockTime>0)&&n.wave<=0){
+      if(!onScreen(n.x,n.y,n.z))every=4;else if(dd>42)every=2;
+    }
+    n.accDt=(n.accDt||0)+dt;
+    if(every===1||((frameNo+i)%every)===0){
+      const step=Math.min(n.accDt,.07);n.accDt=0;
+      updateNpc(n,step);
+    }
+    // restauration des couleurs seulement quand elles ont été modifiées (clignotement de coup) : avant, copie de toutes les couleurs de
+    // tous les matériaux de tous les PNJ à chaque image
+    if(n.hitFlash>0){n.flashed=true;const t=n.hitFlash/.34;n.mats.forEach((m,j)=>{if(!m.color)return;if(!n.baseColors[j])n.baseColors[j]=m.color.clone();m.color.copy(n.baseColors[j]).lerp(hitRedMaterial,Math.min(1,t*1.7));});}
+    else if(n.flashed&&n.baseColors){n.flashed=false;n.mats.forEach((m,j)=>{if(m.color&&n.baseColors[j])m.color.copy(n.baseColors[j]);});}
     const far=Math.hypot(n.x-pl.x,n.z-pl.z)>LEASH;
     if(far||n.stuck>1){
       const s=findSpot(n,SPAWN_MIN,false)||(n.stuck>3?findSpot(n,SPAWN_MIN,true):null);   // hors champ si possible
@@ -339,6 +355,7 @@ function update(dt){
 }
 
 const debris=[];
+let frameNo=0;
 function breakNpc(n){
   n.root.updateMatrixWorld(true);
   n.root.traverse(mesh=>{if(!mesh.isMesh||!mesh.visible)return;const center=new THREE.Vector3();mesh.geometry.computeBoundingBox();mesh.geometry.boundingBox.getCenter(center);const part=mesh.clone();part.geometry=mesh.geometry.clone();if(part.geometry.attributes.aLegMask)part.geometry.deleteAttribute('aLegMask');part.geometry.translate(-center.x,-center.y,-center.z);part.material=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();(Array.isArray(part.material)?part.material:[part.material]).forEach(m=>{m.transparent=true;m.depthWrite=false;});part.position.copy(center.applyMatrix4(mesh.matrixWorld));mesh.matrixWorld.decompose(new THREE.Vector3(),part.quaternion,part.scale);scene.add(part);debris.push({mesh:part,vx:(Math.random()-.5)*5,vy:3+Math.random()*4,vz:(Math.random()-.5)*5,rx:(Math.random()-.5)*9,ry:(Math.random()-.5)*9,rz:(Math.random()-.5)*9,life:2.4});});

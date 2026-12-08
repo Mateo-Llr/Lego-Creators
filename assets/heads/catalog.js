@@ -20,11 +20,6 @@ window.BRICKWORLD_HEADS = Object.freeze([
     "library": "unofficial"
   },
   {
-    "file": "12611.dat",
-    "name": "Minifig Head Rat",
-    "library": "unofficial"
-  },
-  {
     "file": "19729p02.dat",
     "name": "Minifig Head Cuboid with Minecraft Steve Pattern",
     "library": "official"
