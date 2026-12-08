@@ -29,17 +29,10 @@
     brake:42,            // freinage (u/s²), borné par l'adhérence
     coast:1.2,           // résistance au roulement quand on lâche l'accélérateur (pour une roue de rayon rollRef)
     rollRef:1.5,         // rayon de roue de référence : une grande roue roule mieux, une petite freine plus
-    revSpeed:50,         // plafond de rapport de boîte = revSpeed × R^(1+revRadiusExp) (R = rayon des roues motrices ; la vitesse réelle est plus basse : voir enginePower et airDrag)
-    revRadiusExp:.5,     // les grandes roues montent plus haut en rapport que proportionnellement : une F1 (R=1,5) peut aller bien plus vite qu'une petite voiture (R=0,9), pas seulement 1,7 fois
-    revFalloff:4,        // raideur de l'extinction du moteur près du plafond des roues : 1-(v/vRev)^revFalloff (4 = pleine poussée presque jusqu'au bout)
-    enginePower:2600,    // puissance du moteur par unité de masse (u²/s³) : au-delà de enginePower/engine u/s la poussée tombe en P/v (comme un vrai moteur).
-                         // C'est la traînée de l'air (Cx·S/volume) qui décide alors de la vitesse de pointe : v³ ≈ enginePower / dragK
-    airDrag:.05,         // traînée de l'air : décélération = airDrag × (Cx·S / volume) × v², Cx·S et volume venant de analyzeShape
-                         // (les réglages de vitesse sont calés ensemble : revSpeed, enginePower, airDrag, airDownforce, groundEffect, fovRef ; pour changer l'échelle
-                         //  de toutes les vitesses d'un facteur k : revSpeed×k, enginePower×k², airDrag÷k, airDownforce÷k², groundEffect÷k², fovRef×k)
-    fovRef:60,           // vitesse de référence (u/s), commune à tous les véhicules, pour l'ouverture du champ de vision de la caméra
-    airDownforce:.2,     // appui des ailerons : accélération vers le sol = airDownforce × (Cz·S / volume) × v²
-    groundEffect:.00075, // appui de base du plancher, pour toute voiture (u/s² par (u/s)²) : tient la route à vitesse élevée
+    revSpeed:36,         // régime maxi des roues motrices : vitesse maxi sans air = revSpeed × rayon^0,75 (de plus grandes roues vont plus vite, sans excès)
+    airDrag:.07,         // traînée de l'air : décélération = airDrag × (Cx·S / volume) × v², Cx·S et volume venant de analyzeShape
+    airDownforce:1.2,     // appui des ailerons : accélération vers le sol = airDownforce × (Cz·S / volume) × v²
+    groundEffect:.003,   // appui de base du plancher, pour toute voiture (u/s² par (u/s)²) : tient la route à vitesse élevée
     tireWidthRef:1.4,    // largeur de pneu de référence : plus large = un peu plus d'adhérence (racine quatrième, bornée)
     hold:22,             // frein de parking à l'arrêt
     grip:1.7,            // adhérence des pneus (coefficient de frottement)
@@ -79,7 +72,10 @@
   function isWheelPart(o){
     const declared=traitsOf(o).wheel;
     if(declared!==undefined)return !!declared;
-    return connectorsOf(o).some(c=>c.type==='whole'&&c.role==='input')&&isDiscShaped(o);
+    // Jante (trou de roue) OU pneu (alésage de pneu, connecteur 'tyre') : les deux doivent faire partie de la roue. Avant, seule la jante était
+    // reconnue : le pneu restait fixé au châssis (« root ») pendant que la jante suivait la suspension, le braquage et la rotation, d'où des pneus
+    // qui se décollaient dès l'entrée dans la voiture. Même chose pour toute pièce qui s'emboîte sur la jante par le connecteur 'rim'.
+    return connectorsOf(o).some(c=>(c.type==='whole'||c.type==='tyre')&&c.role==='input')&&isDiscShaped(o);
   }
   const isSteeringPart=o=>!!traitsOf(o).steering;
   // Axe de rotation d'une roue, dans le repère local de la pièce (0 = X, 1 = Y, 2 = Z ; les axes du jeu sont ceux de LDraw, aux signes près).
@@ -152,7 +148,8 @@
       const c=centerOf(o);
       if(wheelCenters.some(w=>w.distanceTo(c)<1.2)){members.push(o);wheelCenters.push(c);}
     });
-    const wheels=members.filter(isWheelPart);
+    // Une entrée par ROUE (jante + pneu = une seule), et non par pièce : « au moins deux roues » ne doit pas être satisfait par une seule jante et son pneu.
+    const wheels=clusterWheels(members.filter(isWheelPart)).map(cl=>cl.objects[0]);
     return {steering,origin,members,wheels,virtual:!isSteeringPart(steering)};
   }
 
@@ -358,15 +355,6 @@
     };
   }
 
-  // Accélération motrice (u/s², avant adhérence) à la vitesse avant v pour un véhicule dont les roues plafonnent à vRev :
-  //  · plafonnée à TUNE.engine (couple) tant que la puissance suffit, puis limitée par la puissance : accélération = enginePower / v ;
-  //  · éteinte progressivement près du plafond de rapport des roues (vRev = revSpeed × rayon).
-  // Utilisée à la fois pour calculer la vitesse de pointe (computeSpec) et pour la poussée réelle (boucle de conduite) : les deux concordent.
-  function engineAccel(v,vRev){
-    const a=Math.min(TUNE.engine,TUNE.enginePower/Math.max(v,.5));
-    return a*Math.max(0,1-Math.pow(Math.max(0,v)/vRev,TUNE.revFalloff));
-  }
-
   // Profil de performance du véhicule, calculé une fois à la construction : forme (analyzeShape) + roues + masse.
   function computeSpec(root,members,wheelObjects,physical,forward,leftDir,comLocal,hitBox){
     root.updateMatrixWorld(true);
@@ -392,24 +380,21 @@
     }
     const V=Math.max(1,a.V);
     let R=physical.reduce((s,w)=>s+w.radius*w.drive,0);R=clamp(R,.3,8);
-    const dragK=clamp(TUNE.airDrag*a.CdA/V,.0003,.2);   // bornes larges : l'ancienne borne haute (.03) écrasait toutes les voitures « carrées » au même niveau
+    const dragK=clamp(TUNE.airDrag*a.CdA/V,.0008,.03);
     const wingK=clamp(TUNE.airDownforce*a.ClS/V,-.004,.02),floorK=TUNE.groundEffect;
     // Centre de poussée de l'appui : décalage avant/arrière par rapport au centre de masse (les ailerons avant chargent l'avant, etc.)
     const cpRel=new THREE.Vector3();
     if(a.cp)cpRel.copy(leftDir).multiplyScalar(a.cp[0]).addScaledVector(UPV,a.cp[1]).addScaledVector(forward,a.cp[2]).sub(comLocal);
     cpRel.addScaledVector(leftDir,-cpRel.dot(leftDir));   // pas de décalage latéral : l'appui ne doit pas faire rouler la voiture
     const dragRel=new THREE.Vector3(0,clamp(a.centroidY-comLocal.y,-3,3),0);
-    const vRev=TUNE.revSpeed*R*Math.pow(R,TUNE.revRadiusExp),coast=TUNE.coast*clamp(Math.sqrt(TUNE.rollRef/R),.6,1.5);
-    // vitesse de pointe : là où la poussée du moteur (limitée par la puissance, éteinte vers vRev) égale roulement + traînée
+    const vRev=TUNE.revSpeed*Math.pow(R,.75),coast=TUNE.coast*clamp(Math.sqrt(TUNE.rollRef/R),.6,1.5);
+    // vitesse de pointe : là où la poussée du moteur (qui s'éteint vers vRev) égale roulement + traînée
     let lo=0,hi=vRev;
-    for(let i=0;i<40;i++){const v=(lo+hi)/2;if(engineAccel(v,vRev)-coast-dragK*v*v>0)lo=v;else hi=v;}
-    // vitesse de pointe sans air, pour le journal : mesure ce que la forme coûte réellement
-    let lo0=0,hi0=vRev;
-    for(let i=0;i<40;i++){const v=(lo0+hi0)/2;if(engineAccel(v,vRev)-coast>0)lo0=v;else hi0=v;}
-    const spec={shape:a,mass:0,R,vRev,topSpeed:Math.max(4,lo),topReverse:clamp(.15*vRev,5,16),coast,dragK,wingK,floorK,downK:wingK+floorK,
+    for(let i=0;i<40;i++){const v=(lo+hi)/2;if(TUNE.engine*(1-Math.pow(v/vRev,1.5))-coast-dragK*v*v>0)lo=v;else hi=v;}
+    const spec={shape:a,mass:0,R,vRev,topSpeed:Math.max(4,lo),topReverse:clamp(.3*vRev,5,16),coast,dragK,wingK,floorK,downK:wingK+floorK,
       cpRel:[cpRel.x,cpRel.y,cpRel.z],dragRel:[dragRel.x,dragRel.y,dragRel.z]};
     if(typeof console!=='undefined'&&console.info)console.info('[Véhicule] profil : S='+a.A.toFixed(1)+' Cx='+a.Cd.toFixed(2)+' (Cx·S/volume='+(a.CdA/V).toFixed(3)+') ailerons='+(a.wings||0)+
-      ' appui à vitesse maxi='+(spec.downK*spec.topSpeed*spec.topSpeed/26).toFixed(2)+' g · roues R='+R.toFixed(2)+' → vitesse maxi ≈ '+spec.topSpeed.toFixed(0)+' u/s (sans air : '+lo0.toFixed(0)+' u/s, plafond roues : '+vRev.toFixed(0)+' u/s)');
+      ' appui à vitesse maxi='+(spec.downK*spec.topSpeed*spec.topSpeed/26).toFixed(2)+' g · roues R='+R.toFixed(2)+' → vitesse maxi ≈ '+spec.topSpeed.toFixed(0)+' u/s');
     return spec;
   }
 
@@ -812,8 +797,8 @@
       let jLong;
       if(locked){jLong=-vLong/kf;}                                // roue bloquée : seul le frottement (borné plus bas) la freine
       else if(throttle){
-        const accel=throttle>0?engineAccel(vf,spec.vRev):TUNE.engineReverse*Math.max(0,1-Math.pow(Math.max(0,-vf/spec.topReverse),1.5));
-        jLong=throttle*accel*b.mass*w.drive*h+resistance;
+        const ratio=throttle>0?vf/spec.vRev:-vf/spec.topReverse,power=Math.max(0,1-Math.pow(Math.max(0,ratio),1.5));
+        jLong=throttle*(throttle>0?TUNE.engine:TUNE.engineReverse)*power*b.mass*w.drive*h+resistance;
       }else{
         const holding=clamp(1-Math.abs(vf)/3,0,1);              // à l'arrêt ou presque, le véhicule se tient en pente
         const limit=(braking?TUNE.brake:TUNE.coast+(TUNE.hold-TUNE.coast)*holding)*share*h;
@@ -909,7 +894,7 @@
     const fwd=RB.mulMV(b.R,state.fwdLocal),fh=norm([fwd[0],0,fwd[2]]),lh=[fh[2],0,-fh[0]];
     const speed=Math.hypot(b.v[0],b.v[2]),vf=dot(b.v,fh),vl=dot(b.v,lh);
     // le volant se tourne vite, et revient plus vite encore ; plus lentement à grande vitesse (précision)
-    const rate=(steerInput===0||steerInput*state.steer<0?13:9)/(1+speed/90);
+    const rate=(steerInput===0||steerInput*state.steer<0?13:9)/(1+speed/45);
     state.steer+=(steerInput-state.steer)*Math.min(1,dt*rate);
     // angle maxi = ce que l'adhérence permet (rayon de virage v²/(μg)), avec une marge pour pouvoir sur-braquer et glisser
     const gripAngle=Math.atan(state.wheelbase*TUNE.grip*(b.gravity+Math.max(0,state.spec.downK)*speed*speed)*1.05/(speed*speed+4));   // l'appui permet de braquer plus à haute vitesse
@@ -974,7 +959,7 @@
     const b=state.body;
     if(!state.driving||!b)return null;
     const sp=Math.hypot(b.v[0],b.v[2]);
-    return {x:b.v[0],z:b.v[2],fov:Math.min(1,sp/TUNE.fovRef)*11+state.slide*2};   // même référence pour tous : 20 u/s ouvre moins le champ qu'à 28 u/s, d'un véhicule à l'autre
+    return {x:b.v[0],z:b.v[2],fov:Math.min(1,sp/(state.spec?state.spec.topSpeed:TUNE.topSpeed))*11+state.slide*2};
   }
 
   // ---------- conducteur : assis, mains sur le volant ----------

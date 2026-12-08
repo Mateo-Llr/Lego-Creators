@@ -179,10 +179,14 @@
     }
     return pending;
   }
+  // Démarre la vignette : charge la pièce, la rend dans la cible hors écran (synchrone), libère aussitôt les matériaux, et renvoie {pending},
+  // la promesse du PNG. L'encodage (toBlob) se termine en arrière-plan : avant, on l'attendait avant de commencer la vignette suivante, ce qui
+  // sérialisait tout (charger → rendre → encoder → pièce suivante). toBlob prend l'image du canvas au moment de l'appel : le canvas est réutilisable
+  // tout de suite. On renvoie un objet (et non la promesse seule) pour qu'un `await` n'attende pas l'encodage.
   async function renderPart(id,hex){
     const key=id+'|'+hex,pre=prefetched.get(key);prefetched.delete(key);
     const object=await(pre?pre.p:BrickBuilder.previewObject(id,hex));
-    try{return await snapshot(object);}
+    try{return {pending:snapshot(object)};}
     finally{   // matériaux clonés pour la miniature ; les géométries appartiennent au modèle et restent
       object.traverse(node=>{if(node.isMesh)(Array.isArray(node.material)?node.material:[node.material]).forEach(m=>m&&m.dispose());});
     }
@@ -225,7 +229,7 @@
     }));
     return list.filter(it=>it.cacheMiss===hex&&it.key!==hex);
   }
-  const prefetched=new Map(),PREFETCH=4;
+  const prefetched=new Map(),PREFETCH=12;   // chargements .dat en parallèle ; la file ci-dessous rend ensuite plusieurs vignettes par image
   function prefetch(item,hex){
     const key=item.part.id+'|'+hex;
     if(prefetched.has(key))return;
@@ -239,6 +243,12 @@
       prefetched.delete(key);
       entry.p.then(object=>object.traverse(node=>{if(node.isMesh)(Array.isArray(node.material)?node.material:[node.material]).forEach(m=>m&&m.dispose());})).catch(()=>{});
     });
+  }
+  function failThumb(item,error){
+    console.warn('[Menu construction] miniature impossible :',item.part.name,error);
+    item.failed=true;item.error=String(error&&error.message||error);
+    item.slot.classList.remove('pending');item.slot.classList.add('error');
+    item.button.classList.remove('stale');item.button.title=item.part.name+' — indisponible : '+item.error;
   }
   // ---------- file d'attente des miniatures ----------
   let running=false;
@@ -281,21 +291,26 @@
         if(!list.length)break;
         const misses=await serveFromCache(list,hex);
         if(!misses.length)continue;            // tout venait du cache (ou la couleur a changé) : on recalcule la liste
-        const item=misses[0];
-        misses.forEach(it=>prefetch(it,hex));   // les suivantes se chargent pendant qu'on rend celle-ci
-        try{
-          const result=await renderPart(item.part.id,hex);
-          writeThumb(item.part.id,hex,result.blob);
-          if(hex!==COLORS[color]){if(result.url.startsWith('blob:'))URL.revokeObjectURL(result.url);continue;}   // la couleur a changé pendant le rendu : image périmée
-          showThumb(item,result.url,hex);
-        }catch(error){
-          console.warn('[Menu construction] miniature impossible :',item.part.name,error);
-          item.failed=true;item.error=String(error&&error.message||error);
-          item.slot.classList.remove('pending');item.slot.classList.add('error');
-          item.button.classList.remove('stale');item.button.title=item.part.name+' — indisponible : '+item.error;
+        // Vignettes déjà rendues dont le PNG s'encode encore : à ne pas refaire (sinon elles seraient reprises à chaque tour).
+        const todo=misses.filter(it=>it.rendering!==hex);
+        if(!todo.length){await pace();continue;}
+        todo.forEach(it=>prefetch(it,hex));   // tout le lot se charge en parallèle pendant qu'on rend les premières
+        // Plusieurs vignettes par passage (budget ~8 ms par image) : avant, une seule était rendue puis on recalculait la liste (lectures du cache
+        // comprises) : les vignettes arrivaient au compte-gouttes.
+        for(const item of todo){
+          if(!showing()||hex!==COLORS[color])break;
+          item.rendering=hex;
+          try{
+            const {pending}=await renderPart(item.part.id,hex);
+            pending.then(result=>{
+              writeThumb(item.part.id,hex,result.blob);
+              if(hex!==COLORS[color]){if(result.url.startsWith('blob:'))URL.revokeObjectURL(result.url);return;}   // la couleur a changé pendant le rendu : image périmée
+              showThumb(item,result.url,hex);
+            }).catch(error=>failThumb(item,error));
+          }catch(error){failThumb(item,error);}
+          // Jeu fluide : on enchaîne les vignettes dans un budget d'environ 8 ms par image ; sinon on rend la main (une image ou plus).
+          if((typeof perfEma==='number'&&perfEma>.022)||performance.now()-t0>8){await pace();t0=performance.now();}
         }
-        // Jeu fluide : on enchaîne les vignettes dans un budget d'environ 8 ms par image ; sinon on rend la main (une image ou plus).
-        if((typeof perfEma==='number'&&perfEma>.022)||performance.now()-t0>8){await pace();t0=performance.now();}
       }
     }finally{running=false;}
     if(showing()&&candidates(COLORS[color],1).length)runPreviews();

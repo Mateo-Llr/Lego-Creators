@@ -1,5 +1,5 @@
 // === AUTO-DISPONIBILITÉ:DÉBUT (généré par tools/ldraw-tool.mjs — ne pas modifier à la main) ===
-window.BRICKWORLD_UNAVAILABLE_PARTS=["13195pb01.dat","3626cpb0892.dat","3626cpb1029.dat","3626cpb1892.dat","3626cpr1960.dat","3626pb0532.dat","3626pb0888.dat","3626pb1888.dat","3626pb1889.dat","3626pb2447.dat","3678bpb056.dat","970c00pb0104.dat","970c00pb0283.dat","970c00pb0787.dat","970c00pb0794.dat","970c00pb0915.dat","970c00pb1895.dat","970c02pb12.dat","970c155pb07.dat","970c85pb32.dat","973c03h12pr2713.dat","973c26h20pr2367.dat","973pb2113c01.dat","973pb3398c01.dat","973ptn.dat"];
+window.BRICKWORLD_UNAVAILABLE_PARTS=["12611.dat","13195pb01.dat","3626cpb0892.dat","3626cpb1029.dat","3626cpb1892.dat","3626cpr1960.dat","3626pb0532.dat","3626pb0888.dat","3626pb1888.dat","3626pb1889.dat","3626pb2447.dat","3678bpb056.dat","970c00pb0104.dat","970c00pb0283.dat","970c00pb0787.dat","970c00pb0794.dat","970c00pb0915.dat","970c00pb1895.dat","970c02pb12.dat","970c155pb07.dat","970c85pb32.dat","973c03h12pr2713.dat","973c26h20pr2367.dat","973pb2113c01.dat","973pb3398c01.dat","973ptn.dat"];
 // === AUTO-DISPONIBILITÉ:FIN ===
 
 // Catalogue des personnages complets. Les noms de fichiers correspondent aux pièces LDraw.

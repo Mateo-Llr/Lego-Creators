@@ -422,7 +422,29 @@
     // Une cellule vide de marge autour de la géométrie permet de distinguer les cavités ouvertes
     // (habitacle, passage de roue, évidement de châssis) des volumes réellement enfermés.
     // Pièces Technic : grille alignée sur des multiples du pas (les faces réelles sont à des cotes paires), pas sur le coin de la pièce.
-    const min=rawMin.map(v=>technic?Math.floor((v-VOXEL)/VOXEL)*VOXEL:v-VOXEL),max=rawMax.map(v=>v+VOXEL);
+    // Phase de la grille, axe par axe : calée pour que le plus de FACES planes (pondérées par leur aire) tombent sur une limite de cellule.
+    // Une face en milieu de cellule était gonflée jusqu'à une demi-cellule : une pose qui ne fait qu'effleurer la voisine était refusée
+    // (18974 : face à z = 0 devenue z = 2,2 car le coin de la pièce est à z = -29,85, arche arrondie). Candidats : phase du coin de la pièce
+    // (comportement historique, retenue à égalité) puis multiples de 1 LDU. Pièces Technic : inchangé.
+    const gridPhase=axis=>{
+      const planes=new Map();
+      kept.forEach(([ia,ib,ic])=>{
+        const A=vertices[ia].point,B=vertices[ib].point,C=vertices[ic].point;
+        const n=new THREE.Vector3().subVectors(B,A).cross(new THREE.Vector3().subVectors(C,A)),area=n.length()/2;
+        if(area<1e-6||Math.abs(n.getComponent(axis))<.999*n.length())return;
+        const c=Math.round(A.getComponent(axis)*20)/20;
+        planes.set(c,(planes.get(c)||0)+area);
+      });
+      const corner=(((rawMin[axis]-VOXEL)%VOXEL)+VOXEL)%VOXEL;
+      const score=ph=>{let e=0;planes.forEach((area,c)=>{let d=(((c-ph)%VOXEL)+VOXEL)%VOXEL;d=Math.min(d,VOXEL-d);e+=area*d;});return e;};
+      let best=corner,bestScore=score(corner);
+      for(let k=0;k<VOXEL;k++){const sc=score(k);if(sc<bestScore-1e-6){best=k;bestScore=sc;}}
+      return best;
+    };
+    const min=rawMin.map((v,a)=>{
+      if(technic)return Math.floor((v-VOXEL)/VOXEL)*VOXEL;
+      const ph=gridPhase(a);return Math.floor((v-VOXEL-ph)/VOXEL)*VOXEL+ph;
+    }),max=rawMax.map(v=>v+VOXEL);
     const dims=[0,1,2].map(a=>Math.max(3,Math.ceil((max[a]-min[a]-1e-6)/VOXEL))),[nx,ny,nz]=dims;
     if(nx*ny*nz>180000)return [{min:rawMin,max:rawMax}];
     const total=nx*ny*nz,cell=new Uint8Array(total),id=(x,y,z)=>(y*nz+z)*nx+x;
@@ -485,9 +507,17 @@
     // de detect() (plan de la boîte englobante, profondeur jusqu'au plafond) n'est pas au même plan que le creux mesuré, et survivait.
     const sameCavity=(a,b)=>a.type===b.type&&a.role===b.role&&a.axis.every((v,i)=>Math.abs(v-b.axis[i])<1e-6)&&
       [0,1,2].every(i=>Math.abs(a.axis[i])>.5||Math.abs(a.position[i]-b.position[i])<1);
-    const offGridSockets=detected.filter(c=>c.type==='socket'&&c.role==='input'&&
+    const offGridCandidates=detected.filter(c=>c.type==='socket'&&c.role==='input'&&
       (Number(c.depth)||0)>=CAVITY_MIN_DEPTH&&
       !gridSockets.some(g=>sameCavity(g,c)));
+    // Creux de la grille de la boîte englobante (latticeSockets) qui chevauche un vrai creux de tenon sans être sur le même axe : phantôme.
+    // Sur une pièce à partie basse déportée (99781 : voile 12 LDU sous la plaque), la face basse de la boîte englobante est le bas du voile ;
+    // la grille s'y centre sur la boîte entière et donne des « creux » à 4 LDU des vrais, 12 LDU trop bas, profonds de 16 : la pièce se posait
+    // sur ces faux creux, décalée et flottante. Deux creux de tenons Ø12 ne peuvent pas être à moins de 12 LDU l'un de l'autre sans coïncider.
+    const lateralGap=(a,b)=>Math.hypot(...[0,1,2].filter(i=>Math.abs(a.axis[i])<.5).map(i=>a.position[i]-b.position[i]));
+    const phantomLattice=c=>/^socket-[xyz]-(min|max)-\d+-\d+$/.test(c.name||'')&&gridSockets.some(g=>
+      g.axis.every((v,i)=>Math.abs(v-c.axis[i])<1e-6)&&lateralGap(g,c)>=1&&lateralGap(g,c)<2*STUD_RADIUS);
+    const offGridSockets=offGridCandidates.filter(c=>!phantomLattice(c));
     offGridSockets.forEach(c=>{c.offGrid=true;c.confidence=Math.max(.6,Number(c.confidence)||0);});
     const uniqueDetectedStuds=uniqueStuds.filter(c=>!detected.some(d=>d.type==='stud'&&d.position.every((v,i)=>Math.abs(v-c.position[i])<.1)));
     const connectors=detected.filter(c=>c.type!=='socket').concat(uniqueDetectedStuds,offGridSockets,gridSockets);
@@ -712,7 +742,7 @@
     const {vertices,triangles,minimum,maximum}=data,center=minimum.map((v,i)=>(v+maximum[i])/2),out=[];
     // Deux familles de cylindres : rayon 6 (pions Technic, trous de pion) et rayon 4 (pions de roue / trous à encoche).
     const FAMILIES=[
-      {R:STUD_RADIUS,tol:RADIAL_TOLERANCE,minPin:3.5,minHole:3.5,wheel:false},   // un tenon creux (stud4) a une paroi intérieure de 4 LDU : ce n'est pas un trou de pion ; minHole 5,5 et non 6,5 : le trou central des poutres minces (6632) ne mesure que 6 LDU entre ses deux lamages de rayon 8
+      {R:STUD_RADIUS,tol:RADIAL_TOLERANCE,minPin:5,minHole:3.5,wheel:false},   // minPin 5 (et non 3,5) : un tenon ordinaire (stud.dat) est un cylindre de rayon 6 et de hauteur 4 ; avec 3,5 chaque tenon était pris pour un « pion » (rod) qui, placé en tête de deduplicate(), remplaçait le vrai tenon (28 « pins » sur une plaque 2x14) ; un vrai pion Technic mesure ≥ 8 LDU. // un tenon creux (stud4) a une paroi intérieure de 4 LDU : ce n'est pas un trou de pion ; minHole 5,5 et non 6,5 : le trou central des poutres minces (6632) ne mesure que 6 LDU entre ses deux lamages de rayon 8
       {R:WHEEL_RADIUS,tol:WHEEL_TOLERANCE,minPin:6,minHole:6,wheel:true}
     ];
     for(const family of FAMILIES){
@@ -764,7 +794,7 @@
           const last=runs[runs.length-1];
           if(last&&lo<=last[1]+.2)last[1]=Math.max(last[1],hi);else runs.push([lo,hi]);
         });
-        runs.forEach(([lo0,hi0])=>{
+        runs.forEach(([lo0,hi0],runIndex)=>{
           let lo=lo0,hi=hi0;let length=hi-lo;
           if(length<(group.kind==='pin'?family.minPin:family.minHole))return;
           // Trou court (3,5–5,5 LDU) : accepté seulement s'il perce un renflement coaxial de rayon ≥ 7,5 (moyeu central d'une brique ronde, ex. 17485,
@@ -824,7 +854,10 @@
             if(family.wheel)make(options[0],'wpin','output','wpin',seatDepth(vertices,axis,ra,group,options[0]<0?lo:hi,options[0],length));
             else make(options[0],'stud','output','pin',length);
           }else{
-            [-1,1].filter(freeEnd).forEach(sign=>{
+            // Trou de roue en plusieurs tronçons coaxiaux (évidement central, rainure) : seules les deux ouvertures EXTÉRIEURES existent.
+            // L'extrémité qui donne sur l'évidement n'est pas une entrée : à qualité égale elle passait avant la vraie et plaçait le pion au milieu.
+            const outer=sign=>!(family.wheel&&runs.length>1&&(sign<0?runIndex>0:runIndex<runs.length-1));
+            [-1,1].filter(freeEnd).filter(outer).forEach(sign=>{
               if(family.wheel)make(sign,'whole','input','whole',length);else make(sign,'socket','input','hole',length);
             });
           }
@@ -1031,7 +1064,9 @@
       const along=point.getComponent(axis);
       if(along<lo-.2||along>hi+.2)continue;
       const u=point.getComponent(ra[0])-group.u,v=point.getComponent(ra[1])-group.v,d=Math.hypot(u,v);
-      if(d<=WHEEL_RADIUS+.15||d>5.3)continue;
+      // Pion : tête 4,2–4,3, collerette ~5. Trou : encoches et évidement de la jante vont bien plus loin (11208 : évidement central à 5,75,
+      // encoches à 6,5) ; la fenêtre étroite (5,3) faisait rejeter ce trou, ensuite vu comme une simple pince incompatible avec le pion 6157.
+      if(d<=WHEEL_RADIUS+.15||d>(facing<0?6.9:5.3))continue;
       // Parois de la tête / collerette tournées vers l'extérieur (pion) ou parois d'encoche tournées vers l'axe (trou).
       if((normal.getComponent(ra[0])*u+normal.getComponent(ra[1])*v)/d*facing<.2)continue;
       if(++count>=4)return true;

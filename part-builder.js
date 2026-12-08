@@ -161,6 +161,12 @@ const RigidBody=(()=>{
   const fallingAssemblies=new Set();
   const remotePending=new Set(),remoteRemoved=new Set(),remoteLatest=new Map();
   const PHYSICS={gravity:26,maxFall:40,connectorTolerance:.22,supportTolerance:.06,maxLift:2.4,anchorTolerance:.3};
+  // UNE seule définition de « deux connecteurs sont emboîtés », partagée par la collision (collides), la connectivité (connectedComponents)
+  // et le glissement Technic. Avant : .28 / .10 d'un côté, .22 / .055 de l'autre : une pose acceptée comme emboîtée pouvait être jugée
+  // « non connectée » juste après, et la pièce tombait. LINK_ALIGN : produit scalaire maximal des axes (opposés) ; l'ancien −0,72
+  // acceptait 44° d'écart.
+  const LINK_FLOOR=PHYSICS.connectorTolerance,LINK_PAD=.055,LINK_ALIGN=-.9;
+  const JOINT_SLACK=.15;      // enfoncement toléré au-delà de la profondeur d'un couple tenon / creux
   const dynamicObjects=new WeakSet();   // pièces en mouvement hors du système de pose (véhicule en conduite)
   const activeDynamic=new Set();        // idem, énumérable : sert au compteur de version (synchronisation réseau)
   let activeTick=0;
@@ -400,6 +406,12 @@ const RigidBody=(()=>{
           if(exact.unknown.length)console.warn('[Construction] '+entry.name+' : sous-fichiers illisibles pour le scan exact : '+exact.unknown.slice(0,6).join(', '));
         }catch(error){console.warn('[Construction] scan exact indisponible pour '+entry.name+' :',error&&error.message||error);}
       }
+      // Tenons du .dat = vérité terrain : retire les faux creux (tenons ouverts vus comme des trous) et ajoute les tenons manquants.
+      try{
+        const fix=reconcileStudSites(analysis,studSitesFromSource(sourceText));
+        if(fix.removed.length||fix.added)console.info('[Construction] '+entry.name+' : '+fix.removed.length+' faux creux retiré(s) sur des tenons du .dat'+
+          (fix.removed.length?' ('+fix.removed.join(' ; ')+')':'')+' ; '+fix.added+' tenon(s) ajouté(s) depuis le .dat');
+      }catch(error){console.warn('[Construction] lecture des tenons du .dat impossible pour '+entry.name+' :',error&&error.message||error);}
       let incomplete='';
       if(/stu[dg]/i.test(sourceText)&&!analysis.connectors.some(c=>c.type==='stud'||c.type==='socket')){
         const absent=await missingDependencies(entry,sourceText);
@@ -489,6 +501,88 @@ const RigidBody=(()=>{
       if(!found)absent.push(ref);
     }
     return absent;
+  }
+
+  // ---------- Studs lus dans la structure du .dat (vérité terrain) ----------
+  // Un stud « ouvert » (stud2.dat, groupes stug2-AxB.dat : creux au sommet du tenon, ex. les 2 tenons latéraux du voile de la 99781) a, vu
+  // dans le maillage, un trou au sommet : la détection par maillage peut le prendre pour un CREUX d'emboîtement. La pièce se posait alors
+  // sur la face de ce voile, c.-à-d. sur la tranche. Or le .dat dit sans ambiguïté que c'est un tenon (sortie), pas un creux.
+  // On lit donc les références de primitives de tenons du fichier principal (position et sens exacts, matrices LDraw) ; ces tenons
+  // sont ajoutés s'ils manquent et tout creux détecté AU MÊME ENDROIT, sur la même droite, est retiré (faux creux).
+  // Convention des groupes : stug-AxB / stug2-AxB = A tenons selon z, B tenons selon x, pas de 20 LDU (stug-1x2 : x = ±10 ; stug2-2x1 : z = ±10).
+  function studSitesFromSource(text){
+    const sites=[];
+    String(text||'').split(/\r?\n/).forEach(line=>{
+      const t=line.trim().split(/\s+/);
+      if(t[0]!=='1'||t.length<15)return;
+      const n=t.slice(2,14).map(Number);
+      if(n.some(v=>!Number.isFinite(v)))return;
+      const file=t.slice(14).join(' ').replace(/\\/g,'/').split('/').pop().toLowerCase();
+      let locals=null;
+      let m=/^stug2?-(\d+)x(\d+)\.dat$/.exec(file);
+      if(m){
+        const A=+m[1],B=+m[2];locals=[];
+        if(A<1||B<1||A*B>64)return;
+        for(let j=0;j<A;j++)for(let i=0;i<B;i++)locals.push([(i-(B-1)/2)*20,0,(j-(A-1)/2)*20]);
+      }else if(/^stud2?\.dat$/.test(file))locals=[[0,0,0]];
+      if(!locals)return;
+      const [x,y,z,a,b,c,d,e,f,g,h,i]=n;
+      const axis=[-b,-e,-h];                       // « haut » local (0,−1,0) vu dans le repère de la pièce
+      const len=Math.hypot(...axis);
+      if(len<1e-6)return;
+      const ax=axis.map(v=>v/len);
+      locals.forEach(p=>sites.push({
+        position:[a*p[0]+b*p[1]+c*p[2]+x,d*p[0]+e*p[1]+f*p[2]+y,g*p[0]+h*p[1]+i*p[2]+z],
+        axis:ax,open:/stug2|stud2/.test(file)
+      }));
+    });
+    return sites;
+  }
+  function perpendicularTo(axis){
+    const v=new THREE.Vector3(...axis),u=Math.abs(v.y)<.9?new THREE.Vector3(0,1,0):new THREE.Vector3(1,0,0);
+    u.addScaledVector(v,-u.dot(v)).normalize();
+    return u.toArray();
+  }
+  // Retire les creux détectés sur un tenon du .dat et ajoute les tenons manquants. Renvoie {removed, added} pour le journal.
+  function reconcileStudSites(analysis,sites){
+    const out={removed:[],added:0};
+    if(!sites.length)return out;
+    const A=sites.map(s=>new THREE.Vector3(...s.axis)),P=sites.map(s=>new THREE.Vector3(...s.position));
+    analysis.connectors=analysis.connectors.filter(c=>{
+      if(!(c.type==='socket'||c.role==='input'))return true;
+      const cp=new THREE.Vector3(...c.position),ca=new THREE.Vector3(...c.axis);
+      for(let k=0;k<sites.length;k++){
+        if(Math.abs(ca.dot(A[k]))<.9)continue;
+        const v=cp.clone().sub(P[k]),along=v.dot(A[k]),lateral=v.addScaledVector(A[k],-along).length();
+        // le creux d'un tenon ouvert est dans le tenon (0…4 LDU le long de son axe), sur sa droite ; ceux de la plaque (≈ 8 LDU en arrière) restent
+        if(lateral<4&&along>-1.5&&along<5.5){out.removed.push((c.name||c.type)+' @ '+c.position.map(v=>Math.round(v*10)/10).join(','));return false;}
+      }
+      return true;
+    });
+    // Un tenon déjà présent (maillage, LDrawScan ou catalogue) ne doit JAMAIS être ajouté une seconde fois. Le test précédent exigeait
+    // !c.rod et une position identique à 0,5 LDU près : or le scan exact marque ses tenons rod:true (journal : « pins » = « studs »,
+    // ex. 28 / 28 sur la plaque 2x14), donc aucun n'était reconnu et chaque tenon existait en double. On compare maintenant la
+    // géométrie seule : même sens, même droite (écart latéral < 2 LDU), position le long de l'axe à ±6 LDU (base ou sommet du tenon),
+    // quel que soit le drapeau rod / la profondeur / la confiance.
+    const present=s=>{
+      const sa=new THREE.Vector3(...s.axis),sp=new THREE.Vector3(...s.position);
+      return analysis.connectors.some(c=>{
+        if(c.type!=='stud'||c.role!=='output')return false;
+        const ca=new THREE.Vector3(...c.axis);
+        if(ca.dot(sa)<.95)return false;
+        const v=new THREE.Vector3(...c.position).sub(sp),along=v.dot(sa);
+        return v.addScaledVector(sa,-along).length()<2&&Math.abs(along)<6;
+      });
+    };
+    sites.forEach((s,k)=>{
+      if(present(s))return;
+      analysis.connectors.push({
+        name:'dat-stud-'+k,face:'dat',type:'stud',role:'output',position:s.position,axis:s.axis,up:perpendicularTo(s.axis),
+        radius:6,diameter:12,depth:4,confidence:1,hole:false,rod:false,fit:0
+      });
+      out.added++;
+    });
+    return out;
   }
 
   // Connecteurs déclarés dans catalog.json (voir README) : complètent ou remplacent la détection automatique.
@@ -654,6 +748,40 @@ const RigidBody=(()=>{
     }
     const span=verticalSpan(box,x,z);
     return span&&span.hi<=limit?span.hi:-Infinity;
+  }
+  // Dessous de `box` sous la verticale (x, z) : un nombre, Infinity si la verticale rate la boîte.
+  function boxBottomAt(box,x,z,tol=0){
+    if(boxIsAxisAligned(box)){
+      if(x>=box.min.x-tol&&x<=box.max.x+tol&&z>=box.min.z-tol&&z<=box.max.z+tol)return box.min.y;
+      return Infinity;
+    }
+    const span=verticalSpan(box,x,z);
+    return span?span.lo:Infinity;
+  }
+
+  // ---------- Plan d'appui d'une pièce à partie basse déportée ----------
+  // Équerres « Down » (ex. 99781), supports en L… : la plaque qui porte les creux d'emboîtement est bien plus HAUT que le bas de la pièce,
+  // car un voile descend à CÔTÉ de la colonne des tenons (ex. 99781 : voile à 10–14 LDU de l'axe des tenons, 12 LDU plus bas que le dessous
+  // de la plaque). Caler la pièce sur le point le plus bas de sa boîte englobante (ancien comportement des poses libres et de
+  // liftAboveTerrain) la fait donc flotter : le voile touche le sol, la plaque reste en l'air, décalée du tenon visé.
+  // Le plan d'appui est le dessous des boîtes qui recouvrent un creux de grille (socket) ; une boîte nettement plus basse que ce plan
+  // est une « partie basse déportée » : elle ne doit jamais servir de référence de hauteur, elle doit seulement être libre de collision.
+  // Pour une brique ordinaire (creux sur toute l'empreinte, rien sous le plan) : hang=false et seat = point le plus bas, donc inchangé.
+  const HANG_MIN=.1;   // ≈ 2 LDU : en dessous, c'est une saillie (tenon, nervure), pas une partie basse déportée
+  function seatInfo(object,boxes){
+    if(!boxes.length)return {seat:0,hang:false,hangBoxes:[]};
+    const lowest=boundsOf(boxes).min.y,plain={seat:lowest,hang:false,hangBoxes:[]};
+    const cols=connectorRecords(object).filter(r=>{
+      const c=r.connector;
+      return c.type==='socket'&&c.role==='input'&&!c.hole&&Math.abs(r.axis.y)>.9;
+    });
+    if(!cols.length)return plain;
+    let seat=Infinity;
+    for(const p of cols)for(const b of boxes){const y=boxBottomAt(b,p.position.x,p.position.z,.01);if(y<seat)seat=y;}
+    if(!Number.isFinite(seat)||seat<=lowest+HANG_MIN)return plain;
+    // Toute boîte dont le dessous est sous le plan d'appui ne recouvre, par construction, aucune colonne de creux.
+    const hangBoxes=boxes.filter(b=>b.min.y<seat-HANG_MIN);
+    return hangBoxes.length?{seat,hang:true,hangBoxes}:plain;
   }
 
   // Intersection exacte entre une boîte locale transformée (OBB) et une AABB monde.
@@ -908,7 +1036,7 @@ const RigidBody=(()=>{
   function recordsLinked(a,b,floor,pad){
     if(a.object===b.object||!BrickConnectors.canConnect(a.connector,b.connector))return false;
     if(isSlidePair(a.connector,b.connector))return false;      // axe dans un trou : liaison coulissante (voir slideEngaged)
-    if(a.axis.dot(b.axis)>-.72)return false;
+    if(a.axis.dot(b.axis)>LINK_ALIGN)return false;
     // connect() enfonce les deux connecteurs d'une profondeur commune : on tolère précisément cette profondeur.
     const insertion=Math.min(a.connector.depth||0,b.connector.depth||0);
     return a.position.distanceTo(b.position)<=Math.max(floor,insertion*1.35+pad);
@@ -918,12 +1046,40 @@ const RigidBody=(()=>{
     if(!data.records){data.records=connectorRecords(object);data.grid=recordGrid(data.records);data.recordMatrix=object.matrixWorld.elements.slice();}
     return data;
   }
-  function hasPhysicalConnectorEngagement(obstacleObject,childRecords,known){
+  // Couple tenon / creux ordinaire (pas un axe, une pince, une barre, une roue…) : son recouvrement doit rester minime.
+  const isPlainJoint=(a,b)=>!a.rod&&!a.hole&&!b.rod&&!b.hole&&((a.type==='stud'&&b.type==='socket')||(a.type==='socket'&&b.type==='stud'));
+  // Emboîtements entre la pièce candidate et une pièce posée : null si aucun ; sinon {loose, joints}.
+  //  · joints : les couples tenon / creux, avec l'axe de la liaison et sa profondeur ;
+  //  · loose  : au moins une liaison d'un autre type (barre / pince / pion…) : la collision est alors laissée à ce type de liaison.
+  // Avant, UN SEUL connecteur aligné suffisait à ignorer TOUTE collision avec la pièce voisine : le fantôme pouvait traverser son corps
+  // (flasque d'une équerre, aile, plaque entière) tant qu'un tenon tombait juste, et la pose était acceptée.
+  function connectorEngagement(obstacleObject,childRecords,known){
     const data=placedRecords(obstacleObject,known);
     // Un connecteur à plus de CONN_CELL de la pièce ne peut pas s'y emboîter : inutile de fouiller la grille.
     if(!data.linkBounds)data.linkBounds=data.bounds.clone().expandByScalar(CONN_CELL+.5);
-    const zone=data.linkBounds;
-    return childRecords.some(child=>zone.containsPoint(child.position)&&forNearbyRecords(data.grid,child.position,other=>recordsLinked(other,child,.28,.10)));
+    const zone=data.linkBounds;let found=null;
+    for(const child of childRecords){
+      if(!zone.containsPoint(child.position))continue;
+      forNearbyRecords(data.grid,child.position,other=>{
+        if(!recordsLinked(other,child,LINK_FLOOR,LINK_PAD))return false;
+        if(!found)found={loose:false,joints:[]};
+        if(isPlainJoint(other.connector,child.connector))found.joints.push({axis:other.axis,depth:Math.min(other.connector.depth||0,child.connector.depth||0)});
+        else found.loose=true;
+        return false;
+      });
+    }
+    return found;
+  }
+  const _jSize=new THREE.Vector3();
+  // Ce recouvrement est-il celui d'un tenon dans son creux (court, le long de l'axe de la liaison) ?
+  function jointAllows(box,entryBox,exact,shrunkBox,entryShrunk,joints){
+    for(const j of joints){
+      let penetration;
+      if(exact===null){shrunkBox.clone().intersect(entryShrunk).getSize(_jSize);penetration=Math.abs(j.axis.x)*_jSize.x+Math.abs(j.axis.y)*_jSize.y+Math.abs(j.axis.z)*_jSize.z;}
+      else penetration=orientedOverlapAlong(box,entryBox,j.axis,EPS,.015);
+      if(penetration<=j.depth+JOINT_SLACK)return true;
+    }
+    return false;
   }
 
   // Le sous-ensemble axe / trou d'une pièce posée est mis en cache avec ses autres données de collision.
@@ -1023,7 +1179,7 @@ const RigidBody=(()=>{
     // il ne faut pas traiter ces tenons comme des collisions simplement parce que
     // les boîtes voxelisées remplissent approximativement les cavités internes.
     const sockets=(childObject&&childObject.userData.partConnectors||[])
-      .filter(c=>c.type==='socket'&&c.role==='input')
+      .filter(c=>c.type==='socket'&&c.role==='input'&&!c.hole)   // un trou de pion n'est pas un logement de tenon
       .map(c=>worldConnector(childObject,c).position);
     return {connected,sockets};
   }
@@ -1123,7 +1279,9 @@ const RigidBody=(()=>{
       // Un emboîtement compatible et réellement aligné est une liaison mécanique : les boîtes de collision
       // remplissent les creux, on ne rejette donc pas la pose à cause de la pièce qui la supporte.
       if(!childRecords)childRecords=connectorRecords(object);
-      if(hasPhysicalConnectorEngagement(obstacle.object,childRecords,obstacle)||slideEngagedWith(obstacle.object,childRecords,obstacle))continue;
+      const engagement=connectorEngagement(obstacle.object,childRecords,obstacle);
+      if((engagement&&engagement.loose)||slideEngagedWith(obstacle.object,childRecords,obstacle))continue;   // barre / pince / axe : liaison à recouvrement libre
+      const joints=engagement&&engagement.joints.length?engagement.joints:null;   // tenons / creux : recouvrement borné par la profondeur
       for(let bi=0;bi<candidateBoxes.length;bi++){
         const box=candidateBoxes[bi];
         if(!box.intersectsBox(obstacle.bounds))continue;
@@ -1133,6 +1291,7 @@ const RigidBody=(()=>{
           // OBB contre OBB : exact quel que soit l'angle du modèle porteur (voir orientedBoxesIntersect).
           const exact=orientedBoxesIntersect(box,entry.box,marginSelf,marginOther);
           if(exact===null?!orientedBoxIntersectsAABB(entry.box,shrunkBox,.015):!exact)continue;
+          if(joints&&jointAllows(box,entry.box,exact,shrunkBox,entry.shrunk,joints))continue;
           if(jointAxis&&obstacle.object===parentObject){
             let penetration;
             if(exact===null){
@@ -1430,10 +1589,18 @@ const RigidBody=(()=>{
   // Soulève une pièce posée sur le relief pour qu'elle repose sur la case la PLUS HAUTE de son empreinte
   // (avant, un 4x10 était refusé dès que le sol n'était pas plat).
   function liftAboveTerrain(ghostObject,context){
-    let need=0;
-    for(const box of worldBoxes(ghostObject)){
-      need=Math.max(need,terrainHeightForBox(box,context.terrainCache)-box.min.y);
+    const boxes=worldBoxes(ghostObject);
+    let need=0,needSeat=0;
+    const seat=seatInfo(ghostObject,boxes),hung=seat.hang?new Set(seat.hangBoxes):null;
+    for(const box of boxes){
+      const n=terrainHeightForBox(box,context.terrainCache)-box.min.y;
+      need=Math.max(need,n);
+      if(!hung||!hung.has(box))needSeat=Math.max(needSeat,n);
     }
+    // Pièce à partie basse déportée (équerre « Down » 99781…) : si c'est ELLE seule qui force la remontée (son voile descend sous le
+    // relief, à côté de la colonne des tenons), remonter la pièce la décollerait du tenon visé et la ferait flotter. Ce n'est pas
+    // un relief irrégulier sous l'appui : la pose emboîtée est impossible ici, on la refuse au lieu de la déplacer.
+    if(hung&&need>needSeat+.02){rejectReason='partie basse sous le relief';return false;}
     if(need>PHYSICS.maxLift)return false;
     if(need>.0005){ghostObject.position.y+=need;ghostObject.updateMatrixWorld(true);}
     return true;
@@ -1457,7 +1624,58 @@ const RigidBody=(()=>{
 
   // Visée d'un flanc de pièce : on cherche d'abord un emboîtement avec les connecteurs proches du point visé (toutes faces confondues :
   // dessous d'une plaque, tenon voisin…). S'il n'y en a pas de compatible ou de posable, on retombe sur l'ancienne pose à côté, au sol.
+  // Ancrage sur un tenon VOISIN : quand le curseur est sur une surface lisse (tuile) ou sur une pièce sans connecteur compatible, aucun
+  // emboîtement n'était proposé, car seuls les connecteurs de la pièce visée étaient essayés. Or une pièce peut ne tenir que par UN tenon
+  // (le coin d'une plate 2x2 corner sur un tenon, le reste posé sur des tuiles lisses). On cherche donc, autour du curseur, les connecteurs
+  // tournés vers la face visée de TOUTES les pièces posées voisines, et on les essaie comme parents. La pose n'est retenue que si elle est
+  // réellement emboîtée, sans collision, et si la pièce recouvre le point visé ; sinon l'ancien comportement (pose libre) reste inchangé.
+  const NEIGHBOUR_ANCHOR_MAX=2.5;   // rayon maximal de recherche, en tenons
+  function neighbourTarget(target,ghostObject){
+    if(!target||target.kind!=='part'||!target.object||!target.hit||!target.hit.face||!target.hit.object)return null;
+    const normal=target.hit.face.normal.clone().transformDirection(target.hit.object.matrixWorld).normalize();
+    if(normal.y<.5)return null;                                   // surface supérieure seulement
+    const aim=(target.point||target.hit.point).clone();
+    let radius=1.5;
+    try{
+      const size=boundsOf(worldBoxes(ghostObject)).getSize(new THREE.Vector3());
+      radius=Math.min(NEIGHBOUR_ANCHOR_MAX,Math.max(1.2,Math.hypot(size.x,size.z)/2+.5));
+    }catch(_){}
+    const list=[];
+    placed.forEach(object=>{
+      if(object===ghostObject||(dynamicObjects.has(object)&&object!==target.object))return;
+      let data;try{data=placedDataFor(object);}catch(_){return;}
+      if(!data||!data.bounds||data.bounds.isEmpty()||!data.bounds.clone().expandByScalar(radius).containsPoint(aim))return;
+      cachedConnectorRecords(object).forEach(r=>{
+        const c=r.connector;
+        if(c.rod||c.hole||r.axis.dot(normal)<.7)return;
+        if(Math.abs(r.position.y-aim.y)>1.5)return;              // même niveau que la surface visée (un tenon sort de ~0,2 au-dessus)
+        if(Math.hypot(r.position.x-aim.x,r.position.z-aim.z)>radius)return;
+        list.push({connector:c,position:r.position,object});
+      });
+    });
+    if(!list.length)return null;
+    list.sort((a,b)=>a.position.distanceToSquared(aim)-b.position.distanceToSquared(aim));
+    return {...target,connectors:list.slice(0,32),flank:false,neighbour:true};
+  }
   function chooseCandidate(target,ghostObject){
+    const result=chooseCandidateBase(target,ghostObject);
+    if(!selected||!target||target.neighbour||target.kind!=='part')return result;
+    if(result&&!result.blocked&&!result.free)return result;      // vrai emboîtement déjà trouvé : rien à changer
+    const childConnectors=ghostObject.userData.partConnectors||[];
+    const alt=neighbourTarget(target,ghostObject);
+    if(!alt||!alt.connectors.some(r=>childConnectors.some(c=>BrickConnectors.canConnect(r.connector,c))))return result;
+    const saved={p:ghostObject.position.clone(),q:ghostObject.quaternion.clone(),s:ghostObject.scale.clone()};
+    const near=chooseCandidateCore(alt,ghostObject);
+    const aim=(target.point||target.hit.point);
+    if(near&&!near.blocked&&!near.free&&near.parent&&near.child&&ghostCoversAim(ghostObject,aim)){
+      if(lastReport)lastReport.notes.push('ancrage sur un tenon voisin : '+near.parent.name+' ↔ '+near.child.name);
+      return near;
+    }
+    // rien de mieux : on rétablit l'état du fantôme et on rend le résultat d'origine
+    ghostObject.position.copy(saved.p);ghostObject.quaternion.copy(saved.q);ghostObject.scale.copy(saved.s);ghostObject.updateMatrixWorld(true);
+    return chooseCandidateBase(target,ghostObject);
+  }
+  function chooseCandidateBase(target,ghostObject){
     if(!selected||!target||!target.flank)return chooseCandidateCore(target,ghostObject);
     const childConnectors=ghostObject.userData.partConnectors||[];
     const compatible=target.connectors.some(r=>childConnectors.some(c=>BrickConnectors.canConnect(r.connector,c)));
@@ -1564,7 +1782,7 @@ const RigidBody=(()=>{
       // Seuls les connecteurs de la face visée sont candidats. Sans ce filtre, la pose « brique branchée sous la base »
       // (dans le sol, donc toujours refusée) était plus proche du curseur que la pose « brique sur la base » et
       // épuisait la liste d'essais avant que la bonne ne soit testée.
-      const records=target.connectors.map(c=>({...worldConnector(target.object,c.connector),object:target.object}));
+      const records=target.connectors.map(c=>({...worldConnector(c.object||target.object,c.connector),object:c.object||target.object}));   // c.object : tenon d'une pièce VOISINE (voir neighbourTarget)
       const face=target.flank?null:aimedFace(target,records,aim);   // flanc : toutes les faces proches sont candidates
       let list=records;
       if(face){
@@ -1704,19 +1922,23 @@ const RigidBody=(()=>{
     }
 
     // 2) …puis n'essayer que l'orientation la plus naturelle disponible, la pose la plus proche du curseur d'abord.
-    const bestTilt=Math.min(...poses.map(p=>p.tilt));
-    const ordered=poses.filter(p=>p.tilt===bestTilt).sort((a,b)=>a.distance-b.distance);
+    // Orientation la plus naturelle d'abord, puis les suivantes (côté, envers) UNIQUEMENT si les poses naturelles sont toutes gênées par une
+    // autre pièce. Avant, seules les poses de l'orientation naturelle étaient essayées : dès qu'elles étaient bloquées, la pièce se
+    // posait « librement » sur la grille, sans emboîtement, alors qu'un emboîtement par le côté (équerre, brique à tenon latéral) existait.
+    const ordered=poses.slice().sort((a,b)=>(a.tilt-b.tilt)||(a.distance-b.distance));
     let firstBlocked=null;
     const poseStart=performance.now();
     let tried=0;
     for(const pose of ordered.slice(0,96)){
       // Garde-fou pour les pièces complexes : on a déjà un emboîtement « bloqué » à afficher et le budget est dépassé.
       if(firstBlocked&&tried>=POSE_MIN_TRIES&&performance.now()-poseStart>POSE_BUDGET_MS){report.notes.push('essais interrompus (budget de temps) après '+tried+' poses');break;}
+      if(pose.tilt!==ordered[0].tilt&&!(firstBlocked&&/^pièce posée/.test(firstBlocked.reason||'')))break;   // autre orientation : seulement si une pièce posée gêne
       tried++;
       BrickConnectors.connect(pose.owner,pose.parent,ghostObject,pose.child,pose.roll);
       if(pose.slide){ghostObject.position.addScaledVector(pose.slide.n,pose.slide.delta);ghostObject.updateMatrixWorld(true);}
+      rejectReason='';
       if(onTerrain&&!pose.slide&&!liftAboveTerrain(ghostObject,context)){
-        rejectReason='relief trop haut';
+        rejectReason=rejectReason||'relief trop haut';
         if(report.tried.length<12)report.tried.push({parent:pose.parent.name,child:pose.child.name,reason:rejectReason});
         if(!firstBlocked)firstBlocked={parent:pose.parent,child:pose.child,owner:pose.owner,reason:rejectReason,pos:ghostObject.position.clone(),quat:ghostObject.quaternion.clone()};
         continue;
@@ -1798,10 +2020,14 @@ const RigidBody=(()=>{
     ghostObject.scale.set(1,1,1);
     ghostObject.updateMatrixWorld(true);
 
-    const initial=boundsOf(worldBoxes(ghostObject));
+    const initialBoxes=worldBoxes(ghostObject);
+    const initial=boundsOf(initialBoxes);
     if(initial.isEmpty())return null;
     const size=initial.getSize(new THREE.Vector3());
     const centre=initial.getCenter(new THREE.Vector3());
+    // Hauteur d'appui : dessous de la plaque à creux pour une pièce à partie basse déportée (équerre « Down »), sinon point le plus bas
+    // (voir seatInfo). Sans cela le voile touchait la surface et la plaque flottait au-dessus du support.
+    const seatMin=seatInfo(ghostObject,initialBoxes).seat;
     // Grille LEGO à demi-pas : les pièces « jumper » (ex. 1745, 1x2 à tenon central)
     // doivent pouvoir être décalées d'un demi-tenon par rapport au corps de la pièce support.
     // L'ancien snap dépendait de la parité de la boîte englobante et verrouillait ces pièces
@@ -1819,7 +2045,7 @@ const RigidBody=(()=>{
     }
     ghostObject.position.set(
       snap(aim.x,size.x)-centre.x,
-      surface-initial.min.y,
+      surface-seatMin,
       snap(aim.z,size.z)-centre.z
     );
     ghostObject.updateMatrixWorld(true);
@@ -1853,9 +2079,12 @@ const RigidBody=(()=>{
     ghostObject.position.set(snap(ref.x,size.x)-centre.x,0,snap(ref.z,size.z)-centre.z);
     ghostObject.updateMatrixWorld(true);
     alignToLattice(ghostObject,ref,anchored?{x:ref.x,z:ref.z}:supportPhase(target,ref));
-    const placedBounds=boundsOf(worldBoxes(ghostObject));
+    const placedBoxes=worldBoxes(ghostObject);
+    const placedBounds=boundsOf(placedBoxes);
     const ground=terrainTop(placedBounds.min.x,placedBounds.min.z,placedBounds.max.x,placedBounds.max.z);
-    ghostObject.position.y+=Math.max(ground,anchored?target.object.position.y:0)-placedBounds.min.y;
+    // Même calage que freeSurfacePose : sur le plan d'appui (dessous de la plaque à creux), pas sur le bas d'un voile déporté.
+    // Si ce voile descend sous le relief, collides() refuse la pose (« relief ») au lieu de la laisser flotter.
+    ghostObject.position.y+=Math.max(ground,anchored?target.object.position.y:0)-seatInfo(ghostObject,placedBoxes).seat;
     ghostObject.updateMatrixWorld(true);
     context.freeGround=true;
     rejectReason='';
@@ -2300,7 +2529,7 @@ const RigidBody=(()=>{
       return root;
     };
     records.forEach(a=>forNearbyRecords(grid,a.position,b=>{
-      if(a.object!==b.object&&recordsLinked(a,b,PHYSICS.connectorTolerance,.055)){
+      if(a.object!==b.object&&recordsLinked(a,b,LINK_FLOOR,LINK_PAD)){
         const ra=find(a.object),rb=find(b.object);
         if(ra!==rb)parent.set(ra,rb);
       }
@@ -2642,7 +2871,7 @@ const RigidBody=(()=>{
       {
         // Revalidation complète (le joueur a pu bouger) : toutes les pièces, pas seulement la première.
         const context=createCollisionContext(),pose=lastCandidate;
-        context.freeGround=!!pose.candidate.free||!!pose.candidate.lifted;   // remonté : il ne repose plus sur le tenon visé
+        context.freeGround=(!!pose.candidate.free&&!pose.candidate.surface)||!!pose.candidate.lifted;   // remonté : il ne repose plus sur le tenon visé
         if(collides(ghost,pose.target.object,pose.candidate.parent,pose.candidate.child,context))return false;
         if(assemblyCollides(context))return false;
       }
@@ -2657,7 +2886,7 @@ const RigidBody=(()=>{
       pendingAssembly=null;clearAssemblyGhosts();
       if(ghost)ghost.visible=false;
       lastCandidate=null;lastGhostState='';
-      Promise.all(specs.map(spec=>addRemote(spec,{allowDuplicate:true}))).then(results=>{
+      addRemoteBatch(specs,{allowDuplicate:true}).then(results=>{
         const placedCount=results.filter(Boolean).length;
         if(placedCount!==count)console.error('[Construction] Assemblage incomplet : '+placedCount+'/'+count);
         placementRevision++;lastCandidate=null;lastGhostState='';
@@ -2686,7 +2915,7 @@ const RigidBody=(()=>{
 
     // Réutilise les calculs de collision de la prévisualisation si rien n'a changé depuis.
     const collisionContext=(revision===placementRevision&&candidate.collisionContext)||createCollisionContext();
-    collisionContext.freeGround=!!candidate.free;
+    collisionContext.freeGround=!!candidate.free&&!candidate.surface;   // pose libre sur une PIÈCE : les tenons du terrain restent testés, comme dans l'aperçu
 
     // Le joueur peut avoir bougé depuis la dernière prévisualisation.
     collisionContext.playerBox.set(
@@ -2818,6 +3047,37 @@ const RigidBody=(()=>{
     settleSoon(600);   // rafale de pièces distantes / restauration : un seul calcul d'équilibre, une fois la rafale terminée
 
     return object;
+  }
+
+  // ---------- Chargement groupé ----------
+  // Charger un type de pièce (loadPart : .dat, analyse des connecteurs, scan exact, boîtes de collision) est le gros du temps. addRemote() pose
+  // une pièce dès que SON type est prêt : appelée pièce par pièce (restauration d'une partie, objet venu du réseau), la scène se remplissait donc
+  // au compte-gouttes, au rythme de la CPU, alors qu'un assemblage (prepareAssembly) charge tout avant de poser et apparaît d'un coup.
+  // preloadParts : charge les types distincts en parallèle (au plus `limit` à la fois : l'analyse est synchrone, plus de parallélisme n'accélère rien).
+  async function preloadParts(ids,limit=6){
+    if(!parts.length)await initialize();
+    const unique=[...new Set((ids||[]).filter(id=>typeof id==='string'))].filter(id=>!templates.has(id)&&parts.some(p=>p.id===id));
+    let next=0;
+    await Promise.all(Array.from({length:Math.min(limit,unique.length)},async()=>{
+      while(next<unique.length){
+        const id=unique[next++];
+        try{await loadPart(id);}catch(error){console.warn('[Construction] préchargement impossible pour '+id+' :',error&&error.message||error);}
+      }
+    }));
+  }
+  // addRemoteBatch : charge d'abord TOUS les types, puis pose toutes les pièces dans le même tour (aucune image dessinée entre deux pièces,
+  // un seul calcul d'équilibre à la fin). Grands lots : par tranches de BATCH_SLICE, pour ne pas figer l'écran plus d'un instant.
+  const BATCH_SLICE=300;
+  async function addRemoteBatch(specs,options={}){
+    const list=Array.isArray(specs)?specs.slice():[];
+    await preloadParts(list.map(s=>s&&s.id));
+    const results=[];
+    for(let i=0;i<list.length;i+=BATCH_SLICE){
+      const slice=list.slice(i,i+BATCH_SLICE);
+      results.push(...await Promise.all(slice.map(spec=>addRemote(spec,options).catch(error=>{console.error('[Construction] pièce ignorée :',error&&error.message||error);return null;}))));
+      if(i+BATCH_SLICE<list.length)await new Promise(resolve=>requestAnimationFrame(resolve));
+    }
+    return results;
   }
 
   function updateRemote(spec){
@@ -2993,7 +3253,7 @@ const RigidBody=(()=>{
     const grid=recordGrid(records),parent=new Map(objects.map(o=>[o,o]));
     const find=o=>{let r=o;while(parent.get(r)!==r)r=parent.get(r);while(parent.get(o)!==r){const n=parent.get(o);parent.set(o,r);o=n;}return r;};
     const join=(a,b)=>{const ra=find(a),rb=find(b);if(ra!==rb)parent.set(ra,rb);};
-    records.forEach(a=>forNearbyRecords(grid,a.position,b=>{if(a.object!==b.object&&recordsLinked(a,b,PHYSICS.connectorTolerance,.055))join(a.object,b.object);return false;}));
+    records.forEach(a=>forNearbyRecords(grid,a.position,b=>{if(a.object!==b.object&&recordsLinked(a,b,LINK_FLOOR,LINK_PAD))join(a.object,b.object);return false;}));
     edges.forEach(e=>{if(!parallel(e))join(e.rodObject,e.holeObject);});
     const root=find(object),moving=objects.filter(o=>find(o)===root),movingSet=new Set(moving);
     if(moving.length>SLIDE_MAX_PARTS)return {reason:'trop de pièces liées ('+moving.length+')'};
@@ -3270,7 +3530,7 @@ const RigidBody=(()=>{
     describeBody,getWorld:currentWorld,RigidBody,
     toggleEyedropper(){setEyedropper(!eyedropper);return eyedropper;},isEyedropper(){return eyedropper;},
     renderOptions,refreshOptions,updateGhost,updatePhysics,
-    place,removeAt,serialize,addRemote,updateRemote,removeRemote,prepareAssembly,cancelAssembly,clear,
+    place,removeAt,serialize,addRemote,addRemoteBatch,preloadParts,updateRemote,removeRemote,prepareAssembly,cancelAssembly,clear,
     blocksPlayer,groundHeight,holdSettle,isRigidMatrix,
     setDebug(on){debugOn=!!on;lastLogged='';return debugOn;},
     // --- Menu « Jonctions » (connector-debug.js) ---
