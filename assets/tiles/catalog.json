@@ -14263,6 +14263,181 @@
       "category": "Briques",
       "file": "61409b.dat",
       "library": "official"
+    },
+    {
+      "id": "2807",
+      "name": "Tyre Minifig Bicycle (Needs Work)",
+      "category": "Pièces spéciales",
+      "file": "2807.dat",
+      "library": "official"
+    },
+    {
+      "id": "4720",
+      "name": "Wheel Minifig Bicycle",
+      "category": "Pièces spéciales",
+      "file": "4720.dat",
+      "library": "official"
+    },
+    {
+      "id": "4176",
+      "name": "Windscreen  2 x  6 x  2",
+      "category": "Pièces spéciales",
+      "file": "4176.dat",
+      "library": "official"
+    },
+    {
+      "id": "80177",
+      "name": "Slope Brick Curved  3 x  2 with Cutout Left",
+      "category": "Briques",
+      "file": "80177.dat",
+      "library": "official"
+    },
+    {
+      "id": "80178",
+      "name": "Slope Brick Curved  3 x  2 with Cutout Right",
+      "category": "Briques",
+      "file": "80178.dat",
+      "library": "official"
+    },
+    {
+      "id": "3659",
+      "name": "Arch  1 x  4",
+      "category": "Pièces spéciales",
+      "file": "3659.dat",
+      "library": "official"
+    },
+    {
+      "id": "3668",
+      "name": "Plate  2 x  6 with Side Bricks  1 x  2 x  1.333 with Axlehole with Underside Ridges",
+      "category": "Plaques",
+      "file": "3668.dat",
+      "library": "official"
+    },
+    {
+      "id": "47720",
+      "name": "Plate  2 x  2 with Wishbone Suspension Arms and Pins",
+      "category": "Plaques",
+      "file": "47720.dat",
+      "library": "official"
+    },
+    {
+      "id": "47975",
+      "name": "Hinge Brick 1 x 2 Locking with Dual Finger Horiz. Single Vert.",
+      "category": "Briques",
+      "file": "47975.dat",
+      "library": "official"
+    },
+    {
+      "id": "73109",
+      "name": "Technic Brick  1 x  2 with Plate  1 x  2",
+      "category": "Briques",
+      "file": "73109.dat",
+      "library": "official"
+    },
+    {
+      "id": "7975",
+      "name": "Tile  4 x  4 Triangular",
+      "category": "Tuiles",
+      "file": "7975.dat",
+      "library": "official"
+    },
+    {
+      "id": "79756",
+      "name": "Brick  1 x  4 x  0.667 with Curved Top",
+      "category": "Briques",
+      "file": "79756.dat",
+      "library": "official"
+    },
+    {
+      "id": "99021",
+      "name": "Technic Pneumatic Hose Connector with Bush",
+      "category": "Pièces spéciales",
+      "file": "99021.dat",
+      "library": "official"
+    },
+    {
+      "id": "13670",
+      "name": "Technic Axle  3 with Stud",
+      "category": "Pièces spéciales",
+      "file": "13670.dat",
+      "library": "official"
+    },
+    {
+      "id": "24505",
+      "name": "Technic Gear 24 Tooth with Single Axle Hole",
+      "category": "Pièces spéciales",
+      "file": "24505.dat",
+      "library": "official"
+    },
+    {
+      "id": "32073",
+      "name": "Technic Axle  5",
+      "category": "Pièces spéciales",
+      "file": "32073.dat",
+      "library": "official"
+    },
+    {
+      "id": "51739",
+      "name": "Wing  2 x  4",
+      "category": "Pièces spéciales",
+      "file": "51739.dat",
+      "library": "official"
+    },
+    {
+      "id": "98302",
+      "name": "Plate  1 x  2 with Jet Engine with Axle Hole and Slot",
+      "category": "Plaques",
+      "file": "98302.dat",
+      "library": "official"
+    },
+    {
+      "id": "1750",
+      "name": "Brick  2 x  2 x  1 with Curved Bottom",
+      "category": "Briques",
+      "file": "1750.dat",
+      "library": "official"
+    },
+    {
+      "id": "41750",
+      "name": "Slope Brick Round  3 x  8 x  2 Left",
+      "category": "Briques",
+      "file": "41750.dat",
+      "library": "official"
+    },
+    {
+      "id": "42020",
+      "name": "Slope Brick Round  3 x  8 x  2 Left",
+      "category": "Briques",
+      "file": "42020.dat",
+      "library": "official"
+    },
+    {
+      "id": "4585",
+      "name": "Bracket  2 x  1 -  2 x 1 Up Centred",
+      "category": "Supports et équerres",
+      "file": "4585.dat",
+      "library": "official"
+    },
+    {
+      "id": "5847",
+      "name": "Brick  1 x  2 x  1 with Curved Bottom",
+      "category": "Briques",
+      "file": "5847.dat",
+      "library": "official"
+    },
+    {
+      "id": "5853",
+      "name": "Brick  4 x  2 x  1 with Curved Bottom",
+      "category": "Briques",
+      "file": "5853.dat",
+      "library": "official"
+    },
+    {
+      "id": "5066",
+      "name": "Plate  2 x  2 with Horizontal T-Bar Below",
+      "category": "Plaques",
+      "file": "5066.dat",
+      "library": "official"
     }
   ]
 }

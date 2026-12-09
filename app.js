@@ -46,7 +46,7 @@ function ui(){
   const selectedPart=window.BrickBuilder&&BrickBuilder.selectedPart();
   pieceName.textContent=selectedPart?selectedPart.name:'Chargement des pièces…';   // le détail des connecteurs est dans la légende du menu
   if(window.BuildMenu)BuildMenu.refresh();
-  colorName.textContent=NAMES[color];colorChip.style.backgroundColor=Palette.css(COLORS[color]);
+  colorName.textContent=NAMES[color];Palette.paint(colorChip,COLORS[color]);
   fxToggle.checked=useFX;fxToggle.disabled=!composer;
   rotationToggle.checked=!!rot;
   colorPalette.refresh();
@@ -60,7 +60,8 @@ const SSAO_HALF=true;
 const DAYFX={envT:99,white:new THREE.Color(.98,.91,.79),dusk:new THREE.Color(1,.52,.26),moon:new THREE.Color(.50,.64,1),
   skyDusk:new THREE.Color(1,.74,.72),skyNight:new THREE.Color(.20,.28,.56),ground:new THREE.Color(0x9bb26a),groundDusk:new THREE.Color(.62,.44,.34),
   fillDusk:new THREE.Color(.70,.55,.95),fogWarm:new THREE.Color(0xFFB27F),fogNight:new THREE.Color(0x080D24).convertSRGBToLinear(),
-  a:new THREE.Vector3(),b:new THREE.Vector3(),c:new THREE.Vector3(),d:new THREE.Vector3(),e:new THREE.Vector3(),f:new THREE.Vector3()};
+  a:new THREE.Vector3(),b:new THREE.Vector3(),c:new THREE.Vector3(),d:new THREE.Vector3(),e:new THREE.Vector3(),f:new THREE.Vector3(),
+  envSun:new THREE.Vector3(),envNight:0,envWarm:0,envFirst:true};
 function setupFX(){
   try{
     if(!(THREE.EffectComposer&&THREE.RenderPass&&THREE.SSAOPass&&THREE.ShaderPass&&THREE.UnrealBloomPass&&THREE.FXAAShader))return;
@@ -83,6 +84,23 @@ function setupFX(){
       window.__brickSSAONormalMaterial=swap('normalMaterial','normal');
       swap('depthMaterial','depth');
       console.info('[Rendu] SSAO : three r'+THREE.REVISION+', passe de profondeur séparée : '+(ssao.depthMaterial?'oui':'non'));
+    }
+    // La passe de normales du SSAO redessine TOUTE la scène une seconde fois. Au-delà de SSAO_SKIP_TIER (par défaut > 6,5 chunks, soit plus de
+    // 200 unités) l'occlusion ambiante est invisible (noyau de 2 unités, brume déjà présente) : ces chunks sont masqués pour cette passe seulement,
+    // ce qui retire des centaines d'appels de dessin. Leurs pixels sont traités comme le ciel (pas d'occlusion) ; l'image principale reste identique.
+    // Mettre 1 pour gagner davantage (le terrain à pastilles « mid » perd alors aussi son occlusion), 99 pour désactiver.
+    const SSAO_SKIP_TIER=2;
+    if(typeof ssao.renderOverride==='function'){
+      const baseOverride=ssao.renderOverride,hiddenMeshes=[];
+      ssao.renderOverride=function(){
+        hiddenMeshes.length=0;
+        if(typeof extensionChunks!=='undefined')extensionChunks.forEach(c=>{
+          if(c.tier<SSAO_SKIP_TIER)return;
+          const ms=c.meshes;for(let i=0;i<ms.length;i++){const m=ms[i];if(m.visible){m.visible=false;hiddenMeshes.push(m);}}
+        });
+        try{return baseOverride.apply(this,arguments);}
+        finally{for(let i=0;i<hiddenMeshes.length;i++)hiddenMeshes[i].visible=true;hiddenMeshes.length=0;}
+      };
     }
     if(SSAO_HALF){
       const baseSetSize=ssao.setSize.bind(ssao);
@@ -407,6 +425,13 @@ addEventListener('keydown',e=>{
 });
 addEventListener('keyup',e=>{if(e.key==='PageUp')camKey.up=false;else if(e.key==='PageDown')camKey.down=false;});
 addEventListener('blur',()=>{camKey.up=camKey.down=false;});
+// Mesure : taper perfReport() dans la console du navigateur. Affiche les appels de dessin / triangles de la dernière passe et le nombre de chunks par niveau.
+window.perfReport=function(){
+  const i=renderer.info,tiers={};
+  if(typeof extensionChunks!=='undefined')extensionChunks.forEach(c=>{const t=tiers[c.lod]||(tiers[c.lod]={chunks:0,meshes:0});t.chunks++;t.meshes+=c.meshes.length+(c.batches?c.batches.length:0);});
+  console.log('[Perf] appels de dessin (dernière passe) :',i.render.calls,'· triangles :',i.render.triangles,'· géométries :',i.memory.geometries,'· textures :',i.memory.textures,'· programmes :',i.programs?i.programs.length:'?');
+  console.table(tiers);return {calls:i.render.calls,triangles:i.render.triangles,tiers};
+};
 (function loop(){
   requestAnimationFrame(loop);const rawDt=clock.getDelta(),dt=Math.min(.05,rawDt);
   if(window.__worldLoading&&window.__loadPos){pl.x=__loadPos.x;pl.y=__loadPos.y;pl.z=__loadPos.z;pl.vy=0;vel.x=vel.z=0;}
@@ -578,7 +603,14 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
     // La carte est régénérée (6 faces + convolution) : coûteux sur une petite machine, donc plus rare quand les images sont lentes.
     // Le soleil ne bouge que de 0,75° par seconde : l'écart reste invisible.
     const envEvery=perfEma>.030?10:perfEma>.020?6:3.5;
-    if(gfxEnv&&(DAYFX.envT+=dt)>envEvery&&dt<.030){DAYFX.envT=0;refreshEnvironment();}
+    // Recalcul seulement si le ciel a réellement changé depuis la dernière carte (soleil déplacé, heure dorée, nuit) : en pleine nuit ou
+    // quand le temps est figé, on évite le micro-saccade de la convolution. Les reflets restent à jour là où l'œil peut le voir.
+    if(gfxEnv&&(DAYFX.envT+=dt)>envEvery&&dt<.030){
+      const ang=DAYFX.envSun.dot(sunDir)>=1?0:Math.acos(Math.max(-1,DAYFX.envSun.dot(sunDir)));
+      if(DAYFX.envFirst||ang>(nightK>.97?.14:.025)||Math.abs(nightK-DAYFX.envNight)>.03||Math.abs(warm-DAYFX.envWarm)>.03){
+        DAYFX.envT=0;DAYFX.envFirst=false;DAYFX.envSun.copy(sunDir);DAYFX.envNight=nightK;DAYFX.envWarm=warm;refreshEnvironment();
+      }else DAYFX.envT=envEvery*.5;   // rien n'a changé : on re-teste dans un moment
+    }
   }
 
   syncWaterChunks();syncExtensionChunks();

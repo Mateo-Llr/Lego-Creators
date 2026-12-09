@@ -36,9 +36,20 @@ const PAL=[
   [402,'Reddish Orange','Reddish Orange',0xCA4C0B],
   [422,'Sienna Brown','Sienna Brown',0x915C3C],[432,'Umber Brown','Umber Brown',0x543F33],[4,'Fabuland Brown','Fabuland Brown',0xD27744],
   [105,'Bright Yellowish Orange','Medium Orange',0xF58624],[103,'Light Grey','Very Light Gray',0xBCB4A5],
-  [13,'Red Orange','Fabuland Red',0xFF8014],[19,'Light Brown','Fabuland Orange',0xCF8A47],[14,'Pastel Green','Fabuland Lime',0x78FC78]
+  [13,'Red Orange','Fabuland Red',0xFF8014],[19,'Light Brown','Fabuland Orange',0xCF8A47],[14,'Pastel Green','Fabuland Lime',0x78FC78],
+  // Couleurs TRANSPARENTES (LDConfig.ldr, codes 33-57) : 5e colonne = opacité. Elles sont en fin de liste : les indices des couleurs existantes ne
+  // bougent pas. La teinte (hex) reste l'identifiant : le jeu mémorise et transmet les couleurs par valeur, la transparence se déduit donc de la valeur
+  // (Palette.alpha). Aucune de ces teintes ne doit être identique à une couleur pleine (sinon l'une masquerait l'autre) : vérifié au chargement.
+  [40,'Transparent','Trans-Clear',0xFCFCFC,.30],[41,'Transparent Red','Trans-Red',0xC91A09,.55],[182,'Transparent Bright Orange','Trans-Orange',0xF08F1C,.55],
+  [44,'Transparent Yellow','Trans-Yellow',0xF5CD2F,.55],[311,'Transparent Bright Green','Trans-Bright Green',0x56E646,.55],[48,'Transparent Green','Trans-Green',0x237841,.55],
+  [42,'Transparent Light Blue','Trans-Light Blue',0xAEE9EF,.50],[43,'Transparent Blue','Trans-Dark Blue',0x0020A0,.55],[126,'Transparent Bright Bluish Violet','Trans-Purple',0xA5A5CB,.55],
+  [113,'Transparent Medium Reddish Violet','Trans-Dark Pink',0xDF6695,.55],[47,'Transparent Fluorescent Reddish Orange','Trans-Neon Orange',0xFF800D,.55],
+  [49,'Transparent Fluorescent Green','Trans-Neon Green',0xC0FF00,.55],[111,'Transparent Brown','Trans-Black',0x635F52,.60]
 ];
 const COLORS=PAL.map(c=>c[3]), NAMES=PAL.map(c=>c[1]+' / '+c[2]+' ('+c[0]+')');
+// Opacité par teinte (1 = pleine). Les teintes doivent être uniques dans la palette.
+const TRANSPARENT=new Map(PAL.filter(c=>c[4]!==undefined).map(c=>[c[3],c[4]]));
+if(new Set(COLORS).size!==COLORS.length)console.error('[Palette] deux couleurs ont la même teinte : la transparence ou l\'indice serait ambigu(ë).');
 
 // ---------- 2. Outils ----------
 const Palette=(()=>{
@@ -53,11 +64,24 @@ const Palette=(()=>{
   };
   const index=value=>COLORS.indexOf(value);                       // indice exact, -1 si hors palette
   const has=value=>COLORS.includes(value);
-  const nearest=value=>{                                          // indice de la couleur de la palette la plus proche
+  const alpha=value=>TRANSPARENT.has(value)?TRANSPARENT.get(value):1;   // opacité de la couleur (1 = pleine)
+  const isTransparent=value=>TRANSPARENT.has(value);
+  const nearest=value=>{                                          // indice de la couleur de la palette la plus proche (une couleur pleine n'est jamais « arrondie » vers une transparente)
     const exact=COLORS.indexOf(value);if(exact>=0)return exact;
     let best=0,bestD=Infinity;
-    COLORS.forEach((c,i)=>{const d=distance(value,c);if(d<bestD){bestD=d;best=i;}});
+    COLORS.forEach((c,i)=>{if(TRANSPARENT.has(c))return;const d=distance(value,c);if(d<bestD){bestD=d;best=i;}});
     return best;
+  };
+  const solidColors=COLORS.filter(c=>!TRANSPARENT.has(c));
+  const randomSolid=()=>solidColors[Math.floor(Math.random()*solidColors.length)];   // tirages aléatoires (vêtements des PNJ…) : jamais de couleur transparente
+  // Pastille d'une couleur : pleine = aplat ; transparente = teinte semi-transparente sur damier (comme dans les logiciels de dessin).
+  const paint=(el,value)=>{
+    const a=alpha(value),s=el.style;
+    if(a>=1){s.backgroundColor=css(value);s.backgroundImage='';s.backgroundSize='';s.backgroundPosition='';return;}
+    const [r,g,b]=rgb(value),tint='rgba('+r+','+g+','+b+','+Math.min(1,a+.12).toFixed(2)+')';
+    s.backgroundColor='#ffffff';
+    s.backgroundImage='linear-gradient('+tint+','+tint+'),conic-gradient(#9aa3b5 25%,#e8ecf5 0 50%,#9aa3b5 0 75%,#e8ecf5 0)';
+    s.backgroundSize='auto,10px 10px';s.backgroundPosition='0 0,0 0';
   };
   const css=value=>'#'+value.toString(16).padStart(6,'0');        // 0xRRGGBB → '#rrggbb'
   const officialName=value=>PAL[nearest(value)][1];
@@ -92,7 +116,7 @@ const Palette=(()=>{
   // Anciens enregistrements : la peau était un indice dans cette liste
   const legacySkins=Object.freeze([0xFAC80A,0xF6D7B3,0xBB805A,0xAA7D55,0x5F3109,0x352100,0xD7BA8C,0x969696,0xA5CA18,0x469BC3,0xCDA4DE,0xC8509B]);
 
-  return Object.freeze({hex,hexes:names=>names.map(n=>hex(n)),index,has,nearest,css,rgb,distance,officialName,sortedByDistance,game,lists,defaults,legacySkins});
+  return Object.freeze({hex,hexes:names=>names.map(n=>hex(n)),index,has,nearest,css,rgb,distance,officialName,sortedByDistance,alpha,isTransparent,randomSolid,paint,game,lists,defaults,legacySkins});
 })();
 
 // ---------- 5. Composant d'interface : grille de briques ----------
@@ -114,6 +138,7 @@ function makePalette(host,get,pick){
     const [x,y,w,h]=rects[i],b=document.createElement('button');
     b.type='button';b.className='pal-brick';b.title=NAMES[i];b.setAttribute('aria-label',NAMES[i]);
     b.style.setProperty('--c','#'+c.toString(16).padStart(6,'0'));
+    if(Palette.isTransparent(c)){b.classList.add('pal-trans');Palette.paint(b,c);}   // brique transparente : teinte sur damier (le fond inline l'emporte sur la feuille de style)
     b.style.gridColumn=(x+1)+' / span '+w;b.style.gridRow=(y+1)+' / span '+h;
     b.onclick=()=>pick(i);
     b.onmouseenter=b.onfocus=()=>show(i);b.onmouseleave=b.onblur=()=>show(get());

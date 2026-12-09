@@ -70,3 +70,22 @@ Les fichiers JavaScript ont été contrôlés syntaxiquement. Le projet fourni n
 - Réseau routier légèrement ondulé avec une déformation continue déterministe, conservant la continuité entre chunks.
 - Répartition des îlots enrichie : ensembles en U autour d'une cour, rangées de maisons mitoyennes, quartiers pavillonnaires plus irréguliers, parcs et volumes urbains.
 - Variations supplémentaires des empreintes, positions et hauteurs des bâtiments, sans modifier la graine du monde ni le système de streaming.
+
+
+## Connecteurs — jante 6014a (2026-12-09)
+- Déclaration explicite du logement central de la Wheel Rim 12 x 11 with Round Hole (`6014a`) comme entrée `whole`, coaxiale à Z, rayon 4 LDU et profondeur 9 LDU.
+- La détection purement géométrique ne distinguait pas de façon fiable ce trou circulaire de simples évidements. La déclaration le rend compatible avec les pions de roue `wpin` des pièces comme `6157` / `12622`.
+
+## Connecteurs — pneus et jantes (2026-12-09, passe 2)
+- La détection des jantes ne dépend plus de la présence préalable d'un connecteur `whole`/`wpin` : cette dépendance empêchait notamment la reconnaissance des jantes à trou rond, dont le connecteur de moyeu est ajouté après l'analyse géométrique.
+- Les jantes sont désormais recherchées à partir de leur profil annulaire (lèvre extérieure, gorge étagée et alésage/moyeu intérieur), afin de réutiliser les surfaces réellement scannées plutôt que d'ajouter une exception par identifiant.
+- Les ajustements `tyre` ↔ `rim` disposent d'une tolérance de talon dédiée (1,5 LDU) ; les autres familles de connecteurs conservent leur tolérance stricte de 0,25 LDU.
+- Le résumé de pièce compte un siège de pneu/jante par interface physique et non deux fois pour ses deux directions opposées d'insertion.
+- Vérification effectuée : syntaxe JavaScript des fichiers modifiés et de l'ensemble des scripts du projet. La validation géométrique en jeu reste à effectuer avec les deux pièces chargées.
+- Référence de validation géométrique : le raccourci officiel LDraw `6014ac01.dat` place `6014a.dat` à l'origine et `6015.dat` à Z = -6. Les boîtes englobantes récursives des fichiers du projet donnent un centre Z de -6 pour la jante et 0 pour le pneu ; l'alignement des centres des sièges reproduit donc exactement le décalage officiel sans offset codé en dur.
+
+## Correctifs véhicules — 2026-12-09
+- Axe de rotation des roues : `vehicle.js` privilégie maintenant l'axe mécanique des connecteurs `tyre` / `rim` / `whole` lorsqu'il existe, avant de retomber sur la déduction par dimensions. Cela évite de faire tourner une roue autour d'un axe déduit d'une boîte englobante irrégulière.
+- Jante `6014a` et pneu `6015` : déclaration de l'axe natif LDraw Z pour que la paire 12/40 x 11 soit cohérente avec les pivots de roue.
+- Assise du conducteur : le choix du plan d'assise privilégie désormais la surface la plus proche de la hauteur attendue plutôt que systématiquement la surface la plus haute (capot / tableau de bord). Si le rig des bras n'est pas encore disponible, le point de repli se place derrière le volant au lieu du centre du véhicule.
+- Aucun changement apporté au moteur de conduite, aux forces, à la suspension ou aux contrôles.

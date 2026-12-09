@@ -63,7 +63,11 @@
               name:type+'-'+axisNames[axis]+'-'+(sign<0?'min':'max'),
               face:axis+':'+sign,
               type,role,position,axis:direction,up,radius,diameter:radius*2,
-              depth:measureDepth(vertices,position,direction,radialAxes,radius,role),
+              // Un tenon ne dépasse jamais d'environ 4 LDU. measureDepth() mesure jusqu'aux sommets de cylindres de même rayon situés DERRIÈRE le tenon :
+              // sur un tenon latéral (87609 : 4 tenons côte à côte), il lisait les autres tenons et rendait 36,3 LDU. connect() s'enfonce de min(profondeurs) :
+              // la pièce posée entrait de 0,4 à 0,6 dans son support, d'où des collisions et seules des poses « à l'envers » survivaient.
+              // Même plafond que pour les tenons intérieurs (stud-interior) plus bas.
+              depth:(role==='output'&&radius===6)?Math.min(4.25,measureDepth(vertices,position,direction,radialAxes,radius,role)):measureDepth(vertices,position,direction,radialAxes,radius,role),
               confidence:Math.abs(radialNormal)*(angleBins.size/16)+candidate.support/100
             });
           });
@@ -149,6 +153,15 @@
             clear=!!hit&&hit.front&&hit.t>=CAVITY_MIN_DEPTH;
           }
           if(!clear)continue;
+          // Un vrai creux est fermé latéralement : à mi-profondeur, un rayon dans chacune des 4 directions rencontre une paroi tournée vers lui.
+          // Sans ce test, le dessus bombé d'une pièce (30165) ou un surplomb de pente passait pour des « creux ». Seuil mesuré : faux creux = 1 paroi, vrais creux de plaques (même à coin coupé, 2450) = 2 à 4.
+          const midPoint=[0,0,0];midPoint[axis]=(endpoint+(start+middle.t*dir))/2;midPoint[a1]=u;midPoint[a2]=v;
+          let walls=0;
+          for(const lateral of [a1,a2])for(const direction of [-1,1]){
+            const wall=firstHit(vertices,triangles,lateral,midPoint[(lateral+1)%3],midPoint[(lateral+2)%3],midPoint[lateral],direction);
+            if(wall&&wall.front)walls++;
+          }
+          if(walls<2)continue;
           const position=[0,0,0];position[axis]=endpoint;position[a1]=u;position[a2]=v;
           const direction=[0,0,0];direction[axis]=sign;
           result.push({
@@ -346,6 +359,16 @@
             middle={t:sum/n,front:true};ringDepth=middle.t;
           }
           if(!ringDepth&&firstHit(vertices,triangles,axis,u,v,start,-dir))return null;
+          // Obstacle dans l'empreinte du tenon : la position vient de la phase des tenons opposés, mais un tube / une paroi qui affleure le plan
+          // d'ouverture à moins de 5 LDU de l'axe empêcherait le tenon d'entrer (30165 : tube central Ø16 et tenons du dessus à z = 0 donnaient des
+          // creux faux en (±10 ; 0) qui chassaient les vrais creux (±10 ; ±10) via phantomLattice).
+          {
+            const outsideStart=endpoint+sign*.1;
+            for(let k=0;k<16;k++){
+              const a=k*Math.PI/8,h=firstHit(vertices,triangles,axis,u+Math.cos(a)*5,v+Math.sin(a)*5,outsideStart,dir);
+              if(h&&h.front&&h.t<=.3)return null;
+            }
+          }
           const ceiling=start+middle.t*dir,plane=openingPlane(u,v,ceiling);
           // La pièce doit border l'ouverture : on cherche le bord sur le plan d'ouverture (et non sur le bord de la boîte englobante).
           if(!(plane===null?rim:rimAt(plane)).some(([x,y])=>Math.hypot(x-u,y-v)<=RIM))return null;
@@ -357,11 +380,11 @@
             if(h3&&h3.front&&h3.t>=CAVITY_MIN_DEPTH)r3++;
             if(h5&&h5.front&&h5.t>=CAVITY_MIN_DEPTH)r5++;
           }
-          // Tolérance légère : les bords chanfreinés et les parois fines de certaines pièces ne forment pas
-          // un anneau parfaitement continu à 3/5 LDU (cas de la 99207).
+          // Les anneaux à 3/5 LDU tolèrent les chanfreins et parois fines, mais le creux doit rester
+          // fermé sur ses quatre côtés. Un bord extérieur arrondi ne doit jamais compter comme une paroi de socket.
           // Un vrai creux est fermé sur les côtés. Sans ce test, un point EN PLEIN AIR au-dessus d'un bout bas (rayon qui frôle une pente, bord
           // de la boîte à moins de RIM) passait pour un creux : connecteur fantôme (11477 : « socket » à 8 LDU au-dessus de l'extrémité basse).
-          if(r3>=7&&r5>=3)return pocketSides(u,v,plane===null?endpoint:plane,ceiling)>=3?{middle,plane,ceiling}:null;
+          if(r3>=7&&r5>=3)return pocketSides(u,v,plane===null?endpoint:plane,ceiling)===4?{middle,plane,ceiling}:null;
           // Plafond ajouré (tuile « grille » 2412b, plaques à fentes) : les rayons de l'anneau traversent les fentes.
           // Le creux est accepté s'il est fermé latéralement : à mi-profondeur, un rayon dans chacune des 4 directions
           // du plan de la grille rencontre une paroi tournée vers le creux.
@@ -673,6 +696,10 @@
     for(let axis=0;axis<3;axis++){
       const ra=[(axis+1)%3,(axis+2)%3],levels=new Map();
       let reach=0,nearest=Infinity;
+      const axialSize=maximum[axis]-minimum[axis];
+      // Un moyeu de jante / alésage de pneu traverse une part importante de la largeur axiale.
+      // Une simple cavité courte sous une tuile ronde (ex. cinq logements de 14769) ne suffit pas.
+      const fullWidth=e=>(e.hi-e.lo)>=Math.max(5,axialSize*.65);
       vertices.forEach(({point,normal})=>{
         const u=point.getComponent(ra[0])-center[ra[0]],v=point.getComponent(ra[1])-center[ra[1]],d=Math.hypot(u,v);
         reach=Math.max(reach,d);nearest=Math.min(nearest,d);
@@ -696,12 +723,22 @@
       const outward=walls.filter(e=>e.score>0).sort((a,b)=>b.radius-a.radius),inward=walls.filter(e=>e.score<0).sort((a,b)=>b.radius-a.radius);
       // Alésage en deux niveaux (talons / milieu) : un niveau de rayon R1-4…R1-1 doit exister (parois mêlées comprises : sur une jante, la gorge
       // porte des parois dans les deux sens, son score radial moyen est donc faible).
-      const stepped=R1=>[...levels.values()].some(e=>e.radius>=R1-4&&e.radius<=R1-1&&e.count>=16&&e.bins.size>=8);
-      // Une jante porte toujours le trou à encoche du châssis (« whole ») ou le pion de roue sur son axe : cela la distingue d'une brique ronde.
-      const notched=cylinders.some(c=>(c.type==='whole'||c.type==='wpin')&&c.axis[axis]!==0);
+      const stepped=R1=>[...levels.values()].some(e=>e.radius>=R1-4&&e.radius<=R1-1&&e.count>=16&&e.bins.size>=8&&e.hi-e.lo>=Math.max(3,axialSize*.25));
+      // Reconnaissance d'une jante par sa géométrie annulaire, pas par son connecteur de moyeu.
+      // Le test historique `notched` ratait les jantes à trou rond (ex. 6014a) : leur connecteur
+      // `whole` est ajouté depuis les traits du catalogue APRÈS analyzeData(), donc il n'existait
+      // pas encore au moment du scan. Une jante doit présenter une lèvre extérieure, une gorge
+      // étagée et un moyeu/alésage nettement plus petit. On utilise le plus petit rayon intérieur
+      // pour le moyeu (inward est trié du plus grand au plus petit).
+      const outer=outward[0],hub=inward.length?inward[inward.length-1]:null;
+      const rimProfile=!!outer&&!!hub&&outer.radius>=8&&
+        Math.abs(outer.radius-reach)<=.8&&nearest<outer.radius*.5&&
+        outer.radius-hub.radius>=4&&hub.radius>=2&&fullWidth(hub)&&stepped(outer.radius);
       let type=null,R=0;
-      if(notched&&outward.length&&Math.abs(outward[0].radius-reach)<=.3&&outward[0].radius>=5&&nearest<outward[0].radius*.5){type='rim';R=outward[0].radius;}
-      else if(roundBody&&inward.length&&inward[0].radius>=5&&nearest>=inward[0].radius*.5&&reach>=inward[0].radius*1.4&&stepped(inward[0].radius)){type='tyre';R=inward[0].radius;}
+      if(rimProfile){type='rim';R=outer.radius;}
+      // Le profil intérieur d'un pneu doit lui aussi être continu sur la largeur : les parois courtes
+      // des creux de tenons d'une pièce ronde ne forment pas un alésage de pneu.
+      else if(roundBody&&inward.length&&inward[0].radius>=5&&fullWidth(inward[0])&&nearest>=inward[0].radius*.5&&reach>=inward[0].radius*1.4&&stepped(inward[0].radius)){type='tyre';R=inward[0].radius;}
       if(!type)continue;
       [-1,1].forEach(sign=>{
         const direction=[0,0,0];direction[axis]=sign;
@@ -1180,9 +1217,15 @@
     )===index);
   }
 
+  function radiusTolerance(first,second){
+    // Les interfaces pneu/jante sont des ajustements de talon, pas des cylindres rigides
+    // de même rayon : le rayon de la lèvre de jante peut différer légèrement du rayon
+    // mesuré sur l'alésage du pneu. Les autres familles gardent la tolérance précise.
+    return (first.type==='tyre'&&second.type==='rim')||(first.type==='rim'&&second.type==='tyre')?1.5:.25;
+  }
   function canConnect(first,second){
     const oppositeRoles=(first.role==='output'&&second.role==='input')||(first.role==='input'&&second.role==='output');
-    return oppositeRoles&&typesCompatible(first,second)&&Math.abs(first.radius-second.radius)<=.25;
+    return oppositeRoles&&typesCompatible(first,second)&&Math.abs(first.radius-second.radius)<=radiusTolerance(first,second);
   }
 
   // Pourquoi deux connecteurs ne s'emboîtent pas (liste vide = compatibles). Mêmes critères que canConnect().
@@ -1190,7 +1233,7 @@
     const reasons=[];
     if(first.role===second.role)reasons.push('deux connecteurs « '+first.role+' »');
     if(!typesCompatible(first,second))reasons.push('types incompatibles ('+first.type+' / '+second.type+')');
-    if(Math.abs(first.radius-second.radius)>.25)reasons.push('rayons différents ('+first.radius.toFixed(3)+' / '+second.radius.toFixed(3)+')');
+    if(Math.abs(first.radius-second.radius)>radiusTolerance(first,second))reasons.push('rayons différents ('+first.radius.toFixed(3)+' / '+second.radius.toFixed(3)+')');
     return reasons;
   }
 

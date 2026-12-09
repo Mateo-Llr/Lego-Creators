@@ -30,9 +30,12 @@ import path from 'node:path';
 import vm from 'node:vm';
 import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 // ------------------------------------------------------------------------------------------------ arguments
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
+const LDrawScan = require('./ldraw-scan.js');
 const argv = process.argv.slice(2);
 const flag = (...names) => names.some(n => argv.includes(n));
 const optValue = name => { const i = argv.indexOf(name); return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('-') ? argv[i + 1] : null; };
@@ -46,7 +49,7 @@ const BASE = (process.env.LDRAW_BASE || 'https://library.ldraw.org/library/').re
 const DELAY = Number(process.env.LDRAW_DELAY) || 400;
 const FORCE = flag('--force'), DRY = flag('--dry-run'), STRICT = flag('--strict'), VERBOSE = flag('--verbose', '-v');
 const positional = argv.filter((a, i) => !a.startsWith('-') && !['--root', '--dir'].includes(argv[i - 1]));
-const COMMAND = positional[0] && ['all', 'fetch', 'catalog', 'mirror', 'check', 'doctor', 'report', 'help'].includes(positional[0]) ? positional.shift() : null;   // la commande est retirée des arguments restants
+const COMMAND = positional[0] && ['all', 'fetch', 'catalog', 'mirror', 'check', 'doctor', 'scan', 'report', 'help'].includes(positional[0]) ? positional.shift() : null;   // la commande est retirée des arguments restants
 
 // Pièces du monde : garder identique à PARTS dans world-parts.js (+ 15570 : HUD / argent).
 const WORLD_PARTS = ['3024', '3005', '3003', '3001', '3002', '2456', '3020', '15570', '60474', '14769'];
@@ -470,6 +473,42 @@ async function cmdDoctor(ids = positional) {
   return rows;
 }
 
+
+// ------------------------------------------------------------------------------------------------ 4 bis. CONTRÔLE STRUCTUREL DES CONNECTEURS
+// Contrairement à « doctor », cette commande lit les primitives LDraw et calcule les positions.
+async function cmdScan(ids = positional) {
+  title('Scan structurel des connecteurs LDraw');
+  const { parts } = await loadBuildCatalog();
+  const wanted = ids.map(i => i.replace(/\.dat$/i, '').toLowerCase());
+  const selection = wanted.length
+    ? parts.filter(p => wanted.includes(String(p.id).toLowerCase()) || wanted.includes(p.file.replace(/\.dat$/i, '').toLowerCase()))
+    : parts;
+  if (!selection.length) throw new Error('Aucune pièce sélectionnée. Vérifie assets/tiles/catalog.json ou donne un identifiant.');
+  const resolve = async ref => {
+    const full = await resolveLocal(ref, 'official');
+    return full ? readText(full) : null;
+  };
+  let errors = 0;
+  for (const p of selection) {
+    const file = path.join(ASSETS, 'tiles', p.file);
+    if (!(await exists(file))) { say(`${BAD} ${p.id} : fichier pièce absent (${rel(file)})`); errors++; continue; }
+    const source = await readText(file);
+    const result = await LDrawScan.scan(source, resolve);
+    const counts = result.connectors.reduce((a, c) => (a[c.type] = (a[c.type] || 0) + 1, a), {});
+    const summary = Object.entries(counts).map(([k, v]) => `${k}=${v}`).join(' · ') || 'aucun connecteur';
+    say(`${result.unknown.length ? WARN : OK} ${C.b(p.id)} — ${p.name} : ${summary}${result.unknown.length ? ` · ${result.unknown.length} référence(s) non résolue(s)` : ''}`);
+    if (VERBOSE || wanted.length) result.connectors.forEach(c => {
+      say(`   ${c.type.padEnd(9)} pos=[${c.position.map(v => Number(v.toFixed(2))).join(', ')}] axe=[${c.axis.map(v => Number(v.toFixed(2))).join(', ')}] prof=${c.depth} ${c.source || ''}`);
+    });
+    if (result.unknown.length) {
+      errors++;
+      if (VERBOSE || wanted.length) result.unknown.forEach(ref => say(`   ${WARN} non résolu : ${ref}`));
+    }
+  }
+  if (errors) { console.log(`\n${WARN} ${errors} pièce(s) avec fichier absent ou référence LDraw non résolue.`); process.exitCode = 1; }
+  else console.log(`\n${OK} Scan structurel terminé : aucune dépendance manquante pour les pièces analysées.`);
+}
+
 // ------------------------------------------------------------------------------------------------ 5. CONTRÔLE DES PERSONNAGES (copie fidèle des règles de figure.js)
 const RE_TORSO = /^973[^/\\]*\.dat$/i, RE_ARM_L = /^3818[^/\\]*\.dat$/i, RE_ARM_R = /^3819[^/\\]*\.dat$/i, RE_HAND = /^3820[^/\\]*\.dat$/i;
 function torsoProblems(top) {
@@ -682,6 +721,7 @@ ${C.b('ldraw-tool.mjs')} — outil unique pour les assets LDraw
   ${C.cyan('mirror')}              copie sous-pièces et primitives dans assets/ldraw/
   ${C.cyan('check')}               contrôle les personnages et masque les préréglages inutilisables
   ${C.cyan('doctor')} [id…]        diagnostic des pièces de construction (arbre des dépendances)
+  ${C.cyan('scan')} [id…]          calcule les connecteurs depuis les primitives LDraw
   ${C.cyan('report')}              écrit ldraw-report.html
 
 Options : --force  --dry-run  --strict  --verbose  --no-color  --root <dossier>  --no-report
@@ -724,6 +764,7 @@ async function main() {
     case 'mirror': return cmdMirror();
     case 'check': return cmdCheck();
     case 'doctor': return cmdDoctor(positional);
+    case 'scan': return cmdScan(positional);
     case 'report': return cmdReport();
     case 'help': return help();
     default:

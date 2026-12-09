@@ -337,7 +337,7 @@ function flushChunkBatches(chunk){
   groups.forEach(g=>{
     const inst=new THREE.InstancedMesh(g.geo,g.mat,g.items.length);inst.matrixAutoUpdate=false;
     g.items.forEach((p,i)=>{m.makeTranslation(p.x,p.y,p.z);inst.setMatrixAt(i,m);p.inst=inst;p.index=i;});
-    inst.instanceMatrix.needsUpdate=true;const glassB=!!(g.mat.userData&&g.mat.userData.glass);inst.castShadow=!glassB&&chunk.tier<=1;inst.receiveShadow=!glassB&&chunk.tier<=2;if(glassB)inst.renderOrder=3;   // vitres : ni ombre portée ni ombre reçue, dessinées après le reste
+    inst.instanceMatrix.needsUpdate=true;const glassB=!!(g.mat.userData&&g.mat.userData.glass);inst.castShadow=!glassB&&chunk.tier===0;inst.receiveShadow=!glassB&&chunk.tier===0;   // la carte d'ombres ne couvre que ±28 unités autour du joueur : les chunks de niveau 1 (à plus de 90 unités) n'y entrent jamais, inutile d'y échantillonner des ombresif(glassB)inst.renderOrder=3;   // vitres : ni ombre portée ni ombre reçue, dessinées après le reste
     if(inst.computeBoundingSphere)inst.computeBoundingSphere();else inst.frustumCulled=false;   // l'ancienne version ne sait pas borner les instances
     scene.add(inst);chunk.batches.push(inst);
   });
@@ -1205,11 +1205,52 @@ function clearExtensionChunk(chunk){
   if(chunk.batches){chunk.batches.forEach(m=>{scene.remove(m);if(m.dispose)m.dispose();});chunk.batches.length=0;}   // géométries partagées (geoCache) : jamais libérées ici
   chunk.bricks.slice().forEach(removeBrick);
   chunk.meshes.forEach(disposeMesh);chunk.meshes.length=0;
+  if(chunk.heldDecor){disposeMesh(chunk.heldDecor);chunk.heldDecor=null;}
+}
+// Silhouettes d'arbres / cactus pour les chunks lointains (niveaux >= 1) : mêmes positions que decorateChunk(),
+// mais de simples boîtes fusionnées en un mesh par chunk, sans collision.
+function makeFarDecor(cx,cz,chunk,tier){
+  if(isStartingChunk(cx,cz))return;               // le décor de départ vient de startDecor
+  const sx=cx*CS,sz=cz*CS,lv=chunkLevels(cx,cz),positions=[],colors=[],indices=[];
+  const quad=(a,b,c,d,rgb)=>{const n=positions.length/3;
+    for(const v of [a,b,c,d]){positions.push(v[0],v[1],v[2]);colors.push(rgb[0],rgb[1],rgb[2]);}
+    indices.push(n,n+1,n+2,n,n+2,n+3);};
+  const box=(x0,y0,z0,x1,y1,z1,rgb)=>{
+    quad([x0,y0,z0],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0],rgb);
+    quad([x1,y0,z0],[x1,y0,z1],[x1,y1,z1],[x1,y1,z0],rgb);
+    quad([x1,y0,z1],[x0,y0,z1],[x0,y1,z1],[x1,y1,z1],rgb);
+    quad([x0,y0,z1],[x0,y0,z0],[x0,y1,z0],[x0,y1,z1],rgb);
+    quad([x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1],rgb);};
+  const cTrunk=linRGB(G.trunk),cLeafA=linRGB(G.leafLight),cLeafB=linRGB(G.leafDark),cCactus=linRGB(G.cactus);
+  for(let z=4;z<CS-4;z++)for(let x=4;x<CS-4;x++){
+    const ix=sx+x,iz=sz+z,roll=hsh(ix,iz,seed+101);
+    if(roll>=.04)continue;
+    const L=lv[z*CS+x];if(L<1)continue;
+    const type=terrainType(ix,iz,L),top=L*P,wx=ix-HALF+.5,wz=iz-HALF+.5,mo=climateAt(wx,wz).moisture;
+    if(cityInfo(wx,wz))continue;
+    if(type===0&&L>=2&&L<=9&&roll<(mo>.5?.004:mo>.38?.002:.0005)){
+      const h=6+Math.floor(hsh(ix,iz,seed+103)*3),leaf=hsh(ix,iz,seed+102)<.6?cLeafA:cLeafB;
+      box(wx-.5,top,wz-.5,wx+.5,top+h*H,wz+.5,cTrunk);                         // tronc
+      box(wx-2.5,top+h*H,wz-2.5,wx+3.5,top+(h+3)*H,wz+3.5,leaf);              // feuillage (silhouette)
+    }else if(tier<=3&&type===1&&mo<.46&&L<=9){                                  // cactus : invisibles au-delà, on les saute
+      const n=2+Math.floor(hsh(ix,iz,seed+104)*3);
+      box(wx-.5,top,wz-.5,wx+.5,top+n*H,wz+.5,cCactus);
+    }
+  }
+  if(!positions.length)return;
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+  geo.setIndex(indices);geo.computeVertexNormals();geo.computeBoundingSphere();
+  const mesh=new THREE.Mesh(geo,terrainLowMat);mesh.matrixAutoUpdate=false;
+  mesh.castShadow=false;mesh.receiveShadow=false;mesh.frustumCulled=true;
+  scene.add(mesh);chunk.meshes.push(mesh);chunk.farDecor=mesh;   // retenu par le chunk suivant tant que ses vraies briques ne sont pas posées
 }
 function createExtensionChunk(cx,cz,tier){
   const T=LOD_TIERS[tier],chunk={cx,cz,tier,lod:T.name,meshes:[],bricks:[],pending:[],batches:[],dead:false,clearing:false};
   if(tier===0)makeDetailedChunk(cx,cz,chunk);
   else makeFarBrickChunk(cx,cz,chunk,T.step);
+  if(tier>=1)makeFarDecor(cx,cz,chunk,tier);   // silhouettes d'arbres et de cactus au loin (sans collision)
   // Les bâtiments en vraies pièces restent présents jusqu'à l'anneau intermédiaire.
   // Leur matériau plastique complet évite l'aspect mat/étrange à proximité ; au loin,
   // makeLowPolyChunk() a déjà généré une silhouette fusionnée.
@@ -1260,7 +1301,13 @@ function processChunkQueue(ms){
 const job=chunkQueue.shift(),old=extensionChunks.get(job.key);
        if(old&&old.tier===job.tier)continue;
        const chunk=createExtensionChunk(job.cx,job.cz,job.tier);
-       extensionChunks.set(job.key,chunk);if(old)clearExtensionChunk(old);
+       extensionChunks.set(job.key,chunk);
+       if(old){
+         // Transition douce : en passant au niveau 0, les silhouettes de l'ancien chunk restent affichées jusqu'à ce que
+         // les vraies briques (posées plus tard par decorQueue) existent : l'arbre ne disparaît plus entre-temps.
+         if(job.tier===0&&old.farDecor){const i=old.meshes.indexOf(old.farDecor);if(i>=0)old.meshes.splice(i,1);chunk.heldDecor=old.farDecor;old.farDecor=null;}
+         clearExtensionChunk(old);
+       }
        if(job.tier===0)decorQueue.push({key:job.key,chunk});
        loadedThisFrame++;if(loadedThisFrame>=4)break;
     }else if(decorQueue.length){
@@ -1268,6 +1315,7 @@ const job=chunkQueue.shift(),old=extensionChunks.get(job.key);
       if(j.chunk.dead||extensionChunks.get(j.key)!==j.chunk)continue;
       activeChunkBuild=j.chunk;
       try{decorateChunk(j.chunk.cx,j.chunk.cz,j.chunk);flushChunkBatches(j.chunk);}finally{activeChunkBuild=null;}
+      if(j.chunk.heldDecor){disposeMesh(j.chunk.heldDecor);j.chunk.heldDecor=null;}   // les vraies briques sont là : on retire la silhouette dans la même image
     }else break;
   }while(performance.now()-t0<limit);
 }

@@ -12,7 +12,10 @@
     {v:1000,  css:'#1e5aa8',hex:0x1E5AA8,rough:.4,w:5.5},
     {v:10000, css:'#a23fd0',hex:0x8A2BC0,rough:.4,w:.5}
   ];
-  const TARGET=14,RMIN=4,RMAX=20,DESPAWN=46,PICK=1.3,FLIGHT_DURATION=.28,SFX_VOLUME=.25;
+  // Apparition sur toute la zone visible (cf. npc.js) : avant, 14 tenons dans un rayon de 20 autour du joueur, qui réapparaissaient dès qu'on en ramassait,
+  // à quelques pas devant lui. Maintenant tirage UNIFORME PAR SURFACE jusqu'à RMAX (densité identique partout, donc moins de tenons par endroit),
+  // retrait seulement au-delà de DESPAWN, et jamais d'apparition à l'écran en deçà de NEAR_POP.
+  const TARGET=40,RMIN=8,RMAX=170,DESPAWN=215,NEAR_POP=45,PICK=1.3,FLIGHT_DURATION=.28,SFX_VOLUME=.25;
 
   // ================= Compteur (HUD) =================
   const studsEl=document.getElementById('studs'),iconEl=document.getElementById('studIcon'),countEl=document.getElementById('studCount');
@@ -125,16 +128,31 @@
     it.m.rotation.x=Math.sin(t*17+it.wob)*.4*Math.min(1,Math.abs(it.vy)/6+.25);   // petit tournoiement en l'air
     return true;
   }
+  const _p=typeof THREE!=='undefined'?new THREE.Vector3():null;
+  const onScreen=(x,y,z)=>{if(!_p||typeof cam==='undefined')return false;_p.set(x,y,z).project(cam);return _p.z<1&&Math.abs(_p.x)<1.15&&Math.abs(_p.y)<1.15;};
+  // Terre ferme (pas d'eau) : près du joueur on exige en plus une surface qu'il peut atteindre ; au loin le relief varie de plusieurs niveaux,
+  // ce filtre aurait rejeté presque tous les points, et le tenon est ramassable quand on s'en approche.
+  function landHeight(x,z){   // hauteur du relief si c'est de la terre ferme (aucune case d'eau voisine), sinon null
+    if(typeof cellL!=='function'||typeof HALF==='undefined')return pl.y+STEP+.01;
+    const ix=Math.floor(x+HALF),iz=Math.floor(z+HALF),L=cellL(ix,iz);
+    if(L<1||cellL(ix+1,iz)<1||cellL(ix-1,iz)<1||cellL(ix,iz+1)<1||cellL(ix,iz-1)<1)return null;
+    return L*P+.01;
+  }
   function trySpawn(){
-    const a=Math.random()*6.283,r=RMIN+Math.random()*(RMAX-RMIN),x=pl.x+Math.cos(a)*r,z=pl.z+Math.sin(a)*r;
-    const g=ground(x,pl.y+STEP+.01,z);
-    if(typeof g!=='number'||!isFinite(g)||g>pl.y+STEP*2.5||g<pl.y-6)return;            // surface atteignable seulement
-    if(blocked(x,g+.1,z))return;                                                       // pas dans une brique
+    // Distance tirée par SURFACE : tirer r uniformément entassait les tenons près du joueur (densité ∝ 1/r).
+    const a=Math.random()*6.283,r=Math.sqrt(RMIN*RMIN+Math.random()*(RMAX*RMAX-RMIN*RMIN)),x=pl.x+Math.cos(a)*r,z=pl.z+Math.sin(a)*r;
+    const y0=landHeight(x,z);if(y0===null)return false;                               // pas dans l'eau
+    const g=ground(x,r<30?pl.y+STEP+.01:y0,z);                                         // loin : on part du relief du point, pas de la hauteur du joueur
+    if(typeof g!=='number'||!isFinite(g))return false;
+    if(r<30&&(g>pl.y+STEP*2.5||g<pl.y-6))return false;                                 // près : surface atteignable seulement
+    if(blocked(x,g+.1,z))return false;                                                 // pas dans une brique
+    if(r<NEAR_POP&&onScreen(x,g+1,z))return false;                                     // jamais un tenon qui surgit sous les yeux du joueur
     const tier=pickTier(),m=new THREE.Group(),tile=tileState==='ok',
           coin=new THREE.Mesh(tile?BrickTile.geometry:coinGeo,tierMat(tier)),y=g+(tile?BrickTile.size.x/2:4*MM)+.1;   // pièce debout : hauteur = diamètre
     coin.castShadow=true;coin.receiveShadow=true;coin.rotation.x=Math.PI/2;
     m.add(coin);m.position.set(x,y,z);m.rotation.y=Math.random()*6.283;scene.add(m);
     items.push({m,coin,tier,y,ph:Math.random()*6.283});
+    return true;
   }
   function remove(i){
     const it=items[i];
@@ -147,7 +165,10 @@
     if(typeof pl==='undefined'||typeof ground!=='function'||typeof blocked!=='function')return;
     t+=dt;
     spawnT-=dt;
-    if(spawnT<=0&&items.length<TARGET&&tileState!=='wait'){spawnT=.12;try{trySpawn();}catch(e){}}
+    if(spawnT<=0&&items.length<TARGET&&tileState!=='wait'){
+      spawnT=items.length<TARGET*.6?.04:.12;   // zone vaste : remplissage rapide au début, puis au goutte-à-goutte
+      try{for(let k=0;k<6;k++)if(trySpawn())break;}catch(e){}   // au loin beaucoup de points tombent dans l'eau ou un mur : plusieurs essais par tour
+    }
     for(let i=items.length-1;i>=0;i--){
       const it=items[i],m=it.m;
       if(it.flight!==undefined){

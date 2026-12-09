@@ -185,7 +185,7 @@
       const [region,file]=splitZoneKey(key);if(region==='head')return;   // la tête garde ses couleurs d'origine
       window.getCharacterColorZones(region,file).forEach(zone=>{
         if(Math.random()<.35)return;   // une partie des zones garde sa teinte d'origine
-        const pool=[look.torsoColor,look.sleeveColor,look.legsColor,look.hairColor,COLORS[Math.floor(Math.random()*COLORS.length)],COLORS[Math.floor(Math.random()*COLORS.length)]];
+        const pool=[look.torsoColor,look.sleeveColor,look.legsColor,look.hairColor,Palette.randomSolid(),Palette.randomSolid()];   // jamais de couleur transparente sur un habitant
         (out[key]=out[key]||{})[zone.id]=pool[Math.floor(Math.random()*pool.length)];
       });
     });

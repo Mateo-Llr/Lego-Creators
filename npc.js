@@ -1,11 +1,16 @@
 // npc.js — habitants (PNJ) qui se promènent tranquillement, chacun avec un style aléatoire.
 // Dépend des globales du jeu : THREE, scene, cam, pl, R, HALF, P, cellL, ground, blocked.
-// Les PNJ restent autour du joueur : ceux qui s'éloignent trop sont replacés (hors champ) près de lui.
+// Les PNJ sont répartis sur toute la zone chargée ; ceux qui s'éloignent au-delà de LEASH sont replacés (hors champ si proche) ailleurs dans cette zone.
 (function(){
 'use strict';
 if(typeof THREE==='undefined'||typeof scene==='undefined'||typeof ground!=='function'||typeof blocked!=='function')return;
 
-const MAX_NPC=8,CITY_MAX_NPC=20,SPAWN_MIN=14,SPAWN_MAX=44,LEASH=70,MIN_GAP=3;
+// Apparition : les habitants sont répartis sur TOUTE la zone visible, pas dans un anneau autour du joueur. La zone chargée fait RENDER_RADIUS = 18
+// chunks de 32 (~576 unités, relief détaillé jusqu'à ~110) : avec l'ancien anneau de 14 à 44, une foule se reformait en permanence juste à côté du
+// joueur et apparaissait presque sous ses yeux. Désormais : tirage UNIFORME PAR SURFACE entre SPAWN_MIN et SPAWN_MAX (la densité est la même partout :
+// plus la zone est grande, moins il y en a par endroit), et ils ne sont replacés que s'ils s'éloignent au-delà de LEASH.
+// NEAR_POP : en dessous de cette distance, on ne fait jamais apparaître quelqu'un à l'écran ; au-delà, un PNJ minuscule qui surgit n'est pas remarqué.
+const MAX_NPC=12,CITY_MAX_NPC=26,SPAWN_MIN=28,SPAWN_MAX=260,LEASH=320,NEAR_POP=110,MIN_GAP=3;
 const populationLimit=()=>window.BrickCities&&BrickCities.inCity(pl.x,pl.z)?CITY_MAX_NPC:MAX_NPC;
 // Vitesses calquées sur le joueur (marche 6,8 · course 11) : flâner ≈ marcher, fuir ≈ courir.
 const WALK_MIN=4.6,WALK_MAX=6.6,RUN_MIN=9.4,RUN_MAX=10.8,JUMP_V=10.5;
@@ -37,11 +42,12 @@ function spotHeight(x,z){   // hauteur du sol si le point convient (terre ferme,
 }
 function findSpot(self,minD,force){
   for(let i=0;i<18;i++){
-    const a=Math.random()*6.2832,d=rand(minD,SPAWN_MAX),x=pl.x+Math.cos(a)*d,z=pl.z+Math.sin(a)*d;
+    // Distance tirée par SURFACE (racine d'un tirage uniforme sur d²) : tirer d uniformément concentrait tout près du joueur (densité ∝ 1/d).
+    const a=Math.random()*6.2832,d=Math.sqrt(rand(minD*minD,SPAWN_MAX*SPAWN_MAX)),x=pl.x+Math.cos(a)*d,z=pl.z+Math.sin(a)*d;
     const g=spotHeight(x,z);if(g===null)continue;
-    // Dans une ville, la majorité des habitants apparaissent sur les avenues et trottoirs LEGO.
-    if(window.BrickCities&&BrickCities.inCity(pl.x,pl.z)&&Math.random()<.78&&!BrickCities.isRoad(x,z))continue;
-    if(!force&&onScreen(x,g,z))continue;
+    // Dans une ville (celle du POINT d'apparition, pas celle du joueur), la majorité des habitants apparaissent sur les avenues et trottoirs LEGO.
+    if(window.BrickCities&&BrickCities.inCity(x,z)&&Math.random()<.78&&!BrickCities.isRoad(x,z))continue;
+    if(!force&&d<NEAR_POP&&onScreen(x,g,z))continue;
     if(list.some(o=>o!==self&&Math.hypot(o.x-x,o.z-z)<MIN_GAP))continue;
     if(pending.some(o=>Math.hypot(o.x-x,o.z-z)<MIN_GAP))continue;
     return {x,y:g,z};
@@ -335,7 +341,7 @@ function update(dt){
     const dd=Math.hypot(n.x-pl.x,n.z-pl.z);
     let every=1;
     if(dd>16&&!n.hitFlash&&n.state!=='flee'&&!n.air&&!(n.knockTime>0)&&n.wave<=0){
-      if(!onScreen(n.x,n.y,n.z))every=4;else if(dd>42)every=2;
+      if(!onScreen(n.x,n.y,n.z))every=dd>NEAR_POP?8:4;else if(dd>42)every=dd>NEAR_POP*1.6?4:2;   // la zone est maintenant très étendue : le lointain coûte peu
     }
     n.accDt=(n.accDt||0)+dt;
     if(every===1||((frameNo+i)%every)===0){

@@ -1,0 +1,41 @@
+CORRECTIF CONNECTEURS LDraw
+
+Contenu à extraire à la racine du projet (en conservant les dossiers) :
+- tools/ldraw-scan.js
+- tools/ldraw-scan.local.test.mjs
+- tools/update-assets.mjs
+- part-builder.js
+
+Le fichier assets/tiles/catalog.json n'est pas remplacé par ce correctif.
+
+COMMANDES DE VÉRIFICATION (depuis la racine du projet)
+
+1) Vérifier la syntaxe des fichiers modifiés :
+   node --check tools/ldraw-scan.js
+   node --check tools/update-assets.mjs
+   node --check part-builder.js
+
+2) Lancer les tests locaux autonomes (sans réseau) :
+   node tools/ldraw-scan.local.test.mjs
+
+3) Vérifier les dépendances LDraw de la pièce :
+   node tools/update-assets.mjs doctor 14769
+
+4) Si des sous-fichiers sont manquants, les récupérer dans le miroir LDraw :
+   node tools/update-assets.mjs mirror
+   Puis relancer :
+   node tools/update-assets.mjs doctor 14769
+
+5) Contrôler les connecteurs calculés depuis la structure LDraw :
+   node tools/update-assets.mjs scan 14769 --verbose
+
+La commande « doctor » contrôle uniquement la présence et la validité des fichiers dépendants.
+La commande « scan » calcule les connecteurs et affiche leurs positions, axes et profondeurs.
+
+IMPORTANT
+Le ZIP de départ ne contenait pas assets/ldraw/, assets/tiles/ ni package.json / fichier HTML de lancement.
+Les tests sur les vraies pièces (3020, 3001, 2419, 87609) ne peuvent donc pas être exécutés
+avec le seul ZIP de départ. Le test autonome stud4/stud4a est exécuté et passe. Après avoir
+extrait ce correctif dans le vrai projet et vérifié les assets avec « doctor », relancez
+« node tools/ldraw-scan.local.test.mjs » : les tests sur pièces réelles s'activeront si
+assets/tiles/3020.dat et les dépendances sont présents.

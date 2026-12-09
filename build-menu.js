@@ -523,7 +523,7 @@
       items.forEach(item=>item.button.classList.toggle('stale',!!item.img&&item.key!==hex));
       lastHex=hex;
     }
-    if(dot)dot.style.backgroundColor=hexOf(color);
+    if(dot)Palette.paint(dot,COLORS[color]);   // pastille de couleur (damier pour les couleurs transparentes)
     showCaption(null);
     if(showing())runPreviews();
   }

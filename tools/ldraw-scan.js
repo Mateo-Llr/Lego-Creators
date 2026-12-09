@@ -42,6 +42,7 @@
   const AXLEHOLE_LEAF=/^(axlehole|axlehol4|axlehol5|axl2hole|axl3hole|axl4hole)$/;
 const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un trou d'axe est tracé par ≥ 3 dents (engrenages coniques 6589…)        // trou d'axe, Y 0→1 (axlehol2/3/6/7/8/9 = simples arêtes décoratives)
   const PEGHOLE_LEAF=/^peghole$/;                              // lamage d'un trou de pion (ouverture), creuse vers +Y
+  const UNDERSIDE_TUBE_LEAF=/^stud4a?$/;                        // tube creux System sous la pièce : ouverture à y=-4, fût vers +Y local
   const PIN_LEAF=/^(connect\d*|confric\w*)$/;                  // demi-pion Technic (collerette en y=0, bout en y<0)
   // Décor / volumes seuls : inutile d'y descendre (aucun connecteur dedans).
   const GEOMETRY_ONLY=/^(\d+-\d+\w*|box\w*|rect\w*|ring\w*|rin\w*|disc\w*|ndis\w*|cyli\w*|edge\w*|tri\w*|sphe\w*|tang\w*|chrd\w*|cone\w*|con\d\w*|tor\w*|t\d\w*|npeghol\w*|stud3\w*|stud4\w*|stud5|stud7|stud8|stud11|stud12|stud14|stud16|stud19|stud20|stud21|logo\w*|tooth\w*|cylj\w*|beamhol\w*x|wpinhol\w*)$/;
@@ -126,6 +127,12 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
           const e=teeth.get(key)||{n:0,a,p0,L:sy};e.n++;teeth.set(key,e);
         }else if(PEGHOLE_LEAF.test(name)){
           pegholes.push({position:point(C,0,0,0),axis:unit(dir(C,0,-1,0))});
+        }else if(UNDERSIDE_TUBE_LEAF.test(name)){
+          // stud4 / stud4a est un tube creux de 4 LDU orienté vers -Y dans son repère local.
+          // Son ouverture est donc au point y=-4 ; toutes les translations/rotations/échelles
+          // parentes sont déjà incluses dans C. Le vecteur sortant de l'ouverture est -Y local.
+          const axis=unit(dir(C,0,-1,0));
+          found.push({type:'socket',role:'input',hole:true,undersideTube:true,position:point(C,0,-4,0),axis,radius:6,depth:4*sy,source:name});
         }else if(PIN_LEAF.test(name)){
           const tip=await pinTip(l.ref);
           found.push({type:'stud',role:'output',rod:true,position:point(C,0,tip,0),axis:unit(dir(C,0,-1,0)),radius:6,depth:-tip*sy,source:name});
@@ -162,7 +169,7 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
       const dup=connectors.find(o=>o.type===c.type&&o.role===c.role&&!!o.rod===!!c.rod&&o.axis.every((v,i)=>Math.abs(v-axis[i])<1e-3)&&o.position.every((v,i)=>Math.abs(v-position[i])<.15));
       if(dup){if((c.depth||0)>(dup.depth||0))dup.depth=c.depth;return;}
       connectors.push({name:'src-'+c.type+'-'+connectors.length,face:'source',type:c.type,role:c.role,rod:!!c.rod,hole:!!c.hole,blind:!!c.blind,
-        position,axis,up:upFor(axis),radius:c.radius,diameter:c.radius*2,depth:Math.round((c.depth||0)*1e3)/1e3,confidence:2,fromSource:true});
+        position,axis,up:upFor(axis),radius:c.radius,diameter:c.radius*2,depth:Math.round((c.depth||0)*1e3)/1e3,confidence:2,undersideTube:!!c.undersideTube,fromSource:true});
     });
     // Pions empilés sur une même droite et dans le même sens (ex. 6558 : confric6 + confric8) : seul le plus long a un sens physique.
     const kept=connectors.filter(c=>!c.rod||c.type!=='stud'||!connectors.some(o=>o!==c&&o.rod&&o.type==='stud'&&
@@ -175,12 +182,25 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
   //  1. Tout connecteur du maillage sur la même droite, de même famille, est remplacé (la source donne la bonne profondeur / le bon sens).
   //  2. Les « tenons » du maillage que la source ne confirme pas sont des fantômes (anneaux de nervures, bases de tenons…) et sont retirés,
   //     SAUF si un sous-fichier n'a pas pu être lu (alors la source est incomplète et on ne supprime rien).
-  const FAMILY=c=>c.type==='axle'?'axle':c.type==='axlehole'?'axlehole':c.type==='stud'&&c.rod?'pin':c.type==='stud'?'stud':c.type==='socket'&&c.hole?'hole':null;
+  // Tous les sockets appartiennent à la même famille de fusion : le maillage peut omettre `hole`
+  // alors que la source LDraw le renseigne. Le type + l'axe + la droite suffisent pour rapprocher les deux.
+  const FAMILY=c=>c.type==='axle'?'axle':c.type==='axlehole'?'axlehole':c.type==='stud'&&c.rod?'pin':c.type==='stud'?'stud':c.type==='socket'?'hole':null;
   function merge(analysis,result){
     if(!analysis||!result||!result.connectors.length)return analysis;
     const complete=result.unknown.length===0;
     const fams=new Set(result.connectors.map(FAMILY));
     const sourceStuds=result.connectors.filter(c=>FAMILY(c)==='stud');
+    // Tenon ouvert (stud2a…) : le maillage voit le trou du sommet comme un « pion » (rod) et un « clip » de rayon 4.
+    // La source décrit un vrai tenon sur cette droite : ces échos sont retirés (sauf déclarations du catalogue).
+    if(complete&&sourceStuds.length){
+      analysis.connectors=analysis.connectors.filter(m=>{
+        if(m.face==='catalog')return true;
+        const onStud=sourceStuds.some(s=>sameLine(s,m));
+        if(m.type==='stud'&&m.rod&&onStud)return false;
+        if(m.type==='clip'&&onStud)return false;
+        return true;
+      });
+    }
     analysis.connectors=analysis.connectors.filter(m=>{
       const fam=FAMILY(m);if(!fam)return true;
       const twin=result.connectors.find(s=>FAMILY(s)===fam&&sameLine(s,m)&&(fam==='stud'||fam==='pin'||fam==='axle'||fam==='axlehole'||fam==='hole'));

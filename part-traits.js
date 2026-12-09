@@ -20,6 +20,7 @@
 //                            `axis` = axe de rotation dans le repère du fichier .dat (ex. [0,0,1] = Z). À déclarer quand la roue est
 //                            aussi large que haute (nom « 8 x 8 » : largeur x diamètre) : la détection automatique prend alors le mauvais axe.
 //                            `radius` = rayon extérieur en LDU (pneu : à lire dans le .dat) ; sinon mesuré, avec un léger surplus.
+//   windscreen true         pare-brise : hitbox légèrement réduite pour compenser la voxelisation des pièces transparentes.
 //   steering  true | false   volant : poste de conduite d'un véhicule
 //   connectors [{type,position,…}]  connecteurs ajoutés à la pièce, même format que le champ « connectors » de catalog.json
 //                            (type : stud, socket, bar, clip, wpin, whole, tyre, rim ; position en coordonnées LDraw, « mid » = milieu).
@@ -39,17 +40,34 @@
   // ======================================================================
   const TRAITS={
     // ---- Roues (jantes, pneus, assemblages) : les préfixes couvrent 30285c01, 6014bc01, etc. ----
-    '6014b*':{wheel:true},
+    '6014b*':{wheel:{axis:[0,0,1]}},
+    // Jante 12 x 11 à trou rond : le maillage seul ne sait pas distinguer ce logement
+    // circulaire d'un simple évidement. Le trou reçoit le pion de roue (wpin) des
+    // supports 6157 / 12622, comme la variante à encoche 6014b.
+    '6014a':{wheel:{axis:[0,0,1]},connectors:[{
+      type:'whole',role:'input',position:[0,0,8],axis:[0,0,1],up:[0,1,0],
+      radius:4,depth:9,confidence:1
+    }]},
     '30285*':{wheel:true},
     '30391*':{wheel:true},
+    '6015':{wheel:{axis:[0,0,1]}},
     '72206':{wheel:true},
     '105162p*':{wheel:true},
     '4624*':{wheel:true},
     "11208":{wheel:true},
+    "4720":{wheel:true},
     // Jante 8 x 8 : aussi large que haute, l'axe (Z dans le .dat) ne se devine pas. Son connecteur « rim » reçoit le pneu.
     '74967*':{wheel:{axis:[0,0,1]},connectors:[{type:'rim',position:['mid','mid','mid']}]},
     // Pneu 8/40 x 8 : axe Z, rayon extérieur 18 LDU, alésage 10 LDU (= rayon par défaut d'un connecteur « tyre »).
     '30028b*':{wheel:{axis:[0,0,1],radius:18},connectors:[{type:'tyre',position:['mid','mid','mid']}]},
+
+    // Pare-brise : leur hitbox voxelisée déborde légèrement sur les pièces du capot / de la cabine voisines.
+    '57783':{windscreen:true},
+    '3384':{windscreen:true},
+    '24607':{windscreen:true},
+    '41751':{windscreen:true},
+    '64453':{windscreen:true},
+    '4176':{windscreen:true},
 
     // ---- Volants ----
     '3829c01':{steering:true},
