@@ -346,19 +346,39 @@ function flushChunkBatches(chunk){
 const placedBricks=new Map();let placedVersion=0;   // placedVersion : incrémenté à chaque pose / retrait (évite des scans inutiles côté réseau)
 let activeChunkBuild=null,liteBricks=false;
 function chunkKeyForWorld(x,z){return Math.floor((x+HALF)/CHUNK_SIZE)+','+Math.floor((z+HALF)/CHUNK_SIZE);}
+// Brique du monde. Pour le décor d'un chunk (pièces instanciées), l'objet THREE.Group n'était jamais dans la scène : il ne servait qu'à
+// porter userData.brick / position pour les rares codes qui lisent `b.g`. Or un Object3D coûte ~3,5 µs et ~1 Ko : des milliers par chunk de
+// ville = plusieurs dizaines de ms de construction (hitch) et des Mo de ramasse-miettes. Le groupe est donc créé À LA DEMANDE (premier accès à
+// `b.g`), avec exactement le même contenu qu'avant (position, matrice figée, userData.brick). Les pièces posées en direct reçoivent leur groupe
+// tout de suite. Mettre LAZY_PENDING_GROUPS à false pour retrouver l'ancien comportement (un groupe par brique, créé immédiatement).
+const LAZY_PENDING_GROUPS=true;
+class WorldBrickRecord{
+  constructor(g,x,y,z,w,d,h,color,persisted,noGrid,pend){
+    this._g=g;this.x=x;this.y=y;this.z=z;this.w=w;this.d=d;this.h=h;this.color=color;this.persisted=persisted;this.noGrid=noGrid;this.pend=pend;
+    this.idx=0;this.chunkOwner=null;this.cellKeys=null;this.stamp=0;   // champs déclarés d'avance : une seule « forme » d'objet pour toutes les briques
+  }
+  get g(){
+    let g=this._g;
+    if(!g){g=this._g=new THREE.Group();g.position.set(this.x,this.y,this.z);g.matrixAutoUpdate=false;g.updateMatrix();g.userData.brick=this;}   // hors scène (collisions et suppression inchangées)
+    return g;
+  }
+  set g(v){this._g=v;}
+}
 function addBrick(w,d,h,cx,y,cz,color,persisted=null,tile=false,skipGrid=false){
   // Décor d'un chunk (arbres, cactus, rochers, maisons) : AUCUN mesh par brique. La pièce est mise en attente et flushChunkBatches()
   // les regroupe en quelques InstancedMesh (avant : un objet + un draw call par brique, des centaines par chunk dans les déserts / forêts).
-  let g,pend=null;
+  let g=null,pend=null;
   if(activeChunkBuild&&!persisted&&activeChunkBuild.pending){
-    g=new THREE.Group();g.position.set(cx,y,cz);g.matrixAutoUpdate=false;g.updateMatrix();   // groupe vide, hors scène (collisions et suppression inchangées)
+    if(!LAZY_PENDING_GROUPS){g=new THREE.Group();g.position.set(cx,y,cz);g.matrixAutoUpdate=false;g.updateMatrix();}
     const glass=color===GLASS_ID,geo=glass?paneGeo(w,d,h):(tile?(geoCache['TILE:'+w+'x'+d]||brickGeo(w,d,h)):brickGeo(w,d,h));
     if(geo){const mat=glass?glassMat():color===LAMP_ID?lampMat():activeChunkBuild.richCity?richChunkMat(color):liteMat(color);pend={geo,mat,x:cx,y,z:cz,dead:false,inst:null,index:0};activeChunkBuild.pending.push(pend);}
   }else{
     g=brickMesh(w,d,h,color,false,liteBricks||!!activeChunkBuild,tile); g.position.set(cx,y,cz); scene.add(g);
     if(FREEZE_MATRICES){g.updateMatrix();g.children.forEach(c=>{c.updateMatrix();c.matrixAutoUpdate=false;});g.updateMatrixWorld(true);g.matrixAutoUpdate=false;}   // brique statique
   }
-  const b={g,x:cx,y,z:cz,w,d,h,color,persisted,noGrid:skipGrid,pend}; g.userData.brick=b; b.idx=bricks.push(b)-1; if(!skipGrid)gridAdd(b);
+  const b=new WorldBrickRecord(g,cx,y,cz,w,d,h,color,persisted,skipGrid,pend);
+  if(g)g.userData.brick=b;
+  b.idx=bricks.push(b)-1; if(!skipGrid)gridAdd(b);
   if(activeChunkBuild){b.chunkOwner=activeChunkBuild;activeChunkBuild.bricks.push(b);}
   if(persisted)persisted.object=b;
   return b;
@@ -961,10 +981,9 @@ const cityDash=t=>(((t%8)+8)%8)<4;
 // Déformation douce du plan : faible amplitude pour garder les rues raccordées entre chunks et
 // laisser les lots constructibles de part et d'autre. Les fonctions sont continues et liées à la graine.
 function cityWarp(c,u,v){
-  const phaseX=hsh(c.gx,c.gz,seed+941)*Math.PI*2,phaseZ=hsh(c.gx,c.gz,seed+947)*Math.PI*2;
-  const bendU=Math.sin(v/118+phaseX)*1.65+Math.sin(v/57+phaseZ)*.65;
-  const bendV=Math.sin(u/131+phaseZ)*1.45+Math.sin(u/63+phaseX)*.55;
-  return [u,v];   // grille exacte : les bâtiments sont collés au bord du trottoir (bendU / bendV ne sont plus appliqués)
+  // Grille exacte : les bâtiments sont collés au bord du trottoir. (L'ancienne déformation sinusoïdale n'était plus appliquée mais
+  // était quand même calculée — 2 hachages + 4 sinus + un tableau — pour CHAQUE case de ville du relief.) Gardée pour les appelants externes.
+  return [u,v];
 }
 function roadClass(u,v){   // 0 = îlot · 1 bitume · 2 trottoir · 3 double ligne jaune · 4 passage piéton
   const h=CITY_PITCH/2;
@@ -993,8 +1012,7 @@ function cityRoadKind(ix,iz,L){   // classe de route de la case (ix,iz) de nivea
   const wx=ix-HALF+.5,wz=iz-HALF+.5;let c=null,bd=Infinity;
   for(let i=0;i<list.length;i++){const k=list[i],d=Math.hypot(wx-k.cx,wz-k.cz);if(d<k.radius&&d<bd){bd=d;c=k;}}
   if(!c||bd>c.radius*.94)return 0;
-  const warped=cityWarp(c,ix-(c.cx+HALF),iz-(c.cz+HALF));
-  return roadClass(warped[0],warped[1]);
+  return roadClass(ix-(c.cx+HALF),iz-(c.cz+HALF));   // cityWarp() est l'identité : on évite l'allocation d'un tableau par case
 }
 function cityRoadAt(wx,wz){const ix=Math.floor(wx+HALF),iz=Math.floor(wz+HALF);return cityRoadKind(ix,iz,cellL(ix,iz))>0;}
 

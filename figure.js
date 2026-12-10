@@ -148,28 +148,29 @@ const fig=new THREE.Group(); scene.add(fig);
 const upperBody=new THREE.Group();upperBody.position.y=.25;fig.add(upperBody);
 const headMaterial=plastic(Palette.defaults.head);
 function smoothObjNormals(geometry){
+  // Même résultat que l'ancienne version (mêmes clés de position, même ordre de sommation, même normalisation), mais sans aucun
+  // THREE.Vector3 par triangle / par sommet : tout passe par des tableaux typés (un seul maillage = des milliers d'allocations en moins).
   const g=geometry.index?geometry.toNonIndexed():geometry;
   if(g!==geometry)geometry.dispose();
-  const position=g.attributes.position,faceNormals=[],normalsAtPosition=new Map(),keys=new Array(position.count);
-  for(let i=0;i<position.count;i++)keys[i]=Math.round(position.getX(i)*1e5)+','+Math.round(position.getY(i)*1e5)+','+Math.round(position.getZ(i)*1e5);   // clé calculée une seule fois par sommet
-  for(let i=0;i<position.count;i+=3){
-    const a=new THREE.Vector3().fromBufferAttribute(position,i);
-    const b=new THREE.Vector3().fromBufferAttribute(position,i+1);
-    const c=new THREE.Vector3().fromBufferAttribute(position,i+2);
-    const normal=new THREE.Vector3().subVectors(b,a).cross(new THREE.Vector3().subVectors(c,a)).normalize();
-    faceNormals.push(normal);
-    for(let j=0;j<3;j++){
-      const key=keys[i+j];
-      if(!normalsAtPosition.has(key))normalsAtPosition.set(key,[]);
-      normalsAtPosition.get(key).push(normal);
-    }
+  const pos=g.attributes.position,n=pos.count,keys=new Array(n);
+  const faceN=new Float64Array(Math.floor(n/3)*3),buckets=new Map();                          // buckets : clé de position -> indices de triangles
+  for(let i=0;i<n;i++)keys[i]=Math.round(pos.getX(i)*1e5)+','+Math.round(pos.getY(i)*1e5)+','+Math.round(pos.getZ(i)*1e5);
+  const tris=Math.floor(n/3);
+  for(let t=0;t<tris;t++){
+    const i=t*3,ax=pos.getX(i),ay=pos.getY(i),az=pos.getZ(i);
+    const ux=pos.getX(i+1)-ax,uy=pos.getY(i+1)-ay,uz=pos.getZ(i+1)-az,vx=pos.getX(i+2)-ax,vy=pos.getY(i+2)-ay,vz=pos.getZ(i+2)-az;
+    let nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
+    const inv=1/(Math.sqrt(nx*nx+ny*ny+nz*nz)||1);nx*=inv;ny*=inv;nz*=inv;
+    faceN[t*3]=nx;faceN[t*3+1]=ny;faceN[t*3+2]=nz;
+    for(let j=0;j<3;j++){let l=buckets.get(keys[i+j]);if(!l)buckets.set(keys[i+j],l=[]);l.push(t);}
   }
-  const normals=new Float32Array(position.count*3);
-  for(let i=0;i<position.count;i++){
-    const key=keys[i];
-    const faceNormal=faceNormals[Math.floor(i/3)],normal=new THREE.Vector3();
-    normalsAtPosition.get(key).forEach(candidate=>{if(candidate.dot(faceNormal)>.5)normal.add(candidate);});
-    normal.normalize();normals.set([normal.x,normal.y,normal.z],i*3);
+  const normals=new Float32Array(n*3);
+  for(let i=0;i<n;i++){
+    const t=(i/3)|0,fx=faceN[t*3],fy=faceN[t*3+1],fz=faceN[t*3+2],list=buckets.get(keys[i]);
+    let sx=0,sy=0,sz=0;
+    for(let k=0;k<list.length;k++){const o=list[k]*3;if(faceN[o]*fx+faceN[o+1]*fy+faceN[o+2]*fz>.5){sx+=faceN[o];sy+=faceN[o+1];sz+=faceN[o+2];}}
+    const inv=1/(Math.sqrt(sx*sx+sy*sy+sz*sz)||1);
+    normals[i*3]=sx*inv;normals[i*3+1]=sy*inv;normals[i*3+2]=sz*inv;
   }
   g.setAttribute('normal',new THREE.BufferAttribute(normals,3));
   return g;

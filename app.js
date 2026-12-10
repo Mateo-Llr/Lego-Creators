@@ -412,6 +412,7 @@ function cameraClearDistance(ox,oy,oz,dx,dy,dz,maxLen){
   return free;
 }
 let perfSlow=0,perfEma=.016;const clock=new THREE.Clock();
+const _pvRest=new THREE.Vector3(),_pvPivot=new THREE.Vector3();   // pivot du buste : réutilisés (avant : 2 Vector3 alloués par image)
 const _v1=new THREE.Vector3(),_v2=new THREE.Vector3(),_v3=new THREE.Vector3(),_v4=new THREE.Vector3(),_v5=new THREE.Vector3(),_v6=new THREE.Vector3();   // vecteurs réutilisés par la caméra (avant : 6 allocations par image)
 
 // Inclinaison de la caméra au clavier, indépendante du code qui lit la souris : Page ↑ / Page ↓ (maintenir), Origine = remettre à l'horizontale.
@@ -492,7 +493,7 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
     upperBody.rotation.y=ST.twist;
     upperBody.rotation.x=ST.land*.28+Math.sin(ST.t*1.9)*.012*(1-Math.min(1,sf))+(run&&!air?.05:0)*Math.min(1,sf);
     upperBody.position.y=.25+Math.sin(ST.t*1.9)*.012*(1-Math.min(1,sf))-ST.land*.05;
-    {const wy=_cd.waist;if(typeof wy==='number'&&window.rotateAboutPivot)window.rotateAboutPivot(upperBody,new THREE.Vector3(0,upperBody.position.y,0),new THREE.Vector3(0,wy,0));}   // se penche / se tord depuis la taille
+    {const wy=_cd.waist;if(typeof wy==='number'&&window.rotateAboutPivot)window.rotateAboutPivot(upperBody,_pvRest.set(0,upperBody.position.y,0),_pvPivot.set(0,wy,0));}   // se penche / se tord depuis la taille
   }
   hipsU.uAL.value=legs[0].rotation.x*.62;hipsU.uAR.value=legs[1].rotation.x*.62;
   let dh=0;

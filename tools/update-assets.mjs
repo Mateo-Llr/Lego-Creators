@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // ============================================================================================================
-//  ldraw-tool.mjs — l'outil unique pour les assets LDraw du jeu (remplace fetch-parts, mirror-ldraw,
-//  check-presets et update-assets : plus aucun autre script nécessaire). Node 18+, aucune dépendance.
+//  ldraw-tool.mjs — l'outil unique pour les assets LDraw du jeu (remplace fetch-parts, fetch-parts2, mirror-ldraw,
+//  check-presets, update-assets et les tests ldraw-scan*_test.mjs : plus aucun autre script nécessaire). Node 18+, aucune dépendance.
 //
 //  À placer dans tools/ (ou à la racine du projet : le dossier assets/ est trouvé tout seul).
 //
@@ -15,7 +15,12 @@
 //    node tools/ldraw-tool.mjs check           → contrôle les préréglages de personnages et masque les inutilisables
 //    node tools/ldraw-tool.mjs doctor          → diagnostic de TOUTES les pièces de construction (arbre des dépendances)
 //    node tools/ldraw-tool.mjs doctor 11609    → diagnostic détaillé d'une pièce : on voit quel fichier profond manque
+//    node tools/ldraw-tool.mjs scan 3001       → connecteurs lus dans la structure du .dat (ldraw-scan.js)
+//    node tools/ldraw-tool.mjs test            → tests du scanner + de connectors.js (aucun réseau ; --online : complète avec le miroir GitHub)
 //    node tools/ldraw-tool.mjs report          → écrit ldraw-report.html (vue d'ensemble, à ouvrir dans le navigateur)
+//
+//  Numéros d'élément LEGO (6289797…) : fetch --elements 6289797 302321   ou   fetch --list pieces.txt  (format « 2x 6289797 1x 302321 »)
+//  La table élément → moule est assets/tiles/element-map.json (un numéro absent de la table est pris tel quel comme Design ID).
 //
 //  Options : --force (retélécharge tout) · --dry-run (n'écrit rien) · --strict (code 1 si un fichier reste introuvable)
 //            --verbose / -v · --no-color · --root <dossier> · --dir <heads|body|legs|tiles|auto>
@@ -29,7 +34,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import readline from 'node:readline/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 
 // ------------------------------------------------------------------------------------------------ arguments
@@ -48,8 +53,8 @@ const REPORT_FILE = path.join(ROOT, 'ldraw-report.html');
 const BASE = (process.env.LDRAW_BASE || 'https://library.ldraw.org/library/').replace(/\/?$/, '/');
 const DELAY = Number(process.env.LDRAW_DELAY) || 400;
 const FORCE = flag('--force'), DRY = flag('--dry-run'), STRICT = flag('--strict'), VERBOSE = flag('--verbose', '-v');
-const positional = argv.filter((a, i) => !a.startsWith('-') && !['--root', '--dir'].includes(argv[i - 1]));
-const COMMAND = positional[0] && ['all', 'fetch', 'catalog', 'mirror', 'check', 'doctor', 'scan', 'report', 'help'].includes(positional[0]) ? positional.shift() : null;   // la commande est retirée des arguments restants
+const positional = argv.filter((a, i) => !a.startsWith('-') && !['--root', '--dir', '--list'].includes(argv[i - 1]));
+const COMMAND = positional[0] && ['all', 'fetch', 'catalog', 'mirror', 'check', 'doctor', 'scan', 'test', 'report', 'help'].includes(positional[0]) ? positional.shift() : null;   // la commande est retirée des arguments restants
 
 // Pièces du monde : garder identique à PARTS dans world-parts.js (+ 15570 : HUD / argent).
 const WORLD_PARTS = ['3024', '3005', '3003', '3001', '3002', '2456', '3020', '15570', '60474', '14769'];
@@ -124,12 +129,14 @@ function candidates(ref, library) {
   return channels.flatMap(c => primitive ? [`${c}/p/${file}`, `${c}/parts/${file}`] : [`${c}/parts/${file}`, `${c}/p/${file}`]);
 }
 // Fichier inutilisable (téléchargement raté, page d'erreur HTML, stub « fallback »). '' = valide.
+// empty.dat : fichier LDraw volontairement vide (en-tête seul), référencé par des pièces courbes : il est valide.
+const EMPTY_OK = /^\s*0\s+[^\r\n]*\bempty\b/i;
 function invalidReason(text) {
   if (!text.trim()) return 'fichier vide';
   if (/^\s*</.test(text)) return 'contient du HTML (téléchargement raté ?)';
   if (!/^\s*0\s/.test(text)) return 'ne ressemble pas à du LDraw';
   if (/fallback/i.test(text.split(/\r?\n/).slice(0, 5).join('\n'))) return 'stub « fallback », pas la vraie pièce';
-  if (!/^\s*[1-5]\s/m.test(text)) return 'ni référence ni géométrie';
+  if (!/^\s*[1-5]\s/m.test(text) && !EMPTY_OK.test(text.split(/\r?\n/)[0])) return 'ni référence ni géométrie';
   return '';
 }
 const isStub = (text, name) => /fallback/i.test(text.split(/\r?\n/).slice(0, 5).join('\n')) || text.split(/\r?\n/)[0].trim().toLowerCase() === '0 ' + name.toLowerCase();
@@ -193,6 +200,24 @@ async function loadBuildCatalog() {
   const data = JSON.parse(await readText(CATALOG_FILE));
   if (!data || !Array.isArray(data.parts)) throw new Error('assets/tiles/catalog.json doit contenir un tableau « parts ».');
   return { data, parts: data.parts.filter(p => p && typeof p.file === 'string') };
+}
+
+// Numéros d'élément LEGO → Design ID (moule LDraw). Table dans assets/tiles/element-map.json ; absent de la table = pris tel quel.
+async function elementMap() {
+  const file = path.join(ASSETS, 'tiles', 'element-map.json');
+  return (await exists(file)) ? JSON.parse(await readText(file)) : {};
+}
+// Identifiants à télécharger : arguments (+ --elements : traduction élément → moule) et --list <fichier> (« 2x 6289797 1x 302321 »).
+async function fetchIds() {
+  const map = flag('--elements') || optValue('--list') ? await elementMap() : {};
+  const design = id => map[id] || id;
+  let ids = flag('--elements') ? positional.map(design) : [...positional];
+  const list = optValue('--list');
+  if (list) {
+    const text = await readText(path.resolve(list));
+    ids.push(...[...text.matchAll(/\b\d+x\s+(\d{3,})\b/g)].map(m => design(m[1])));   // « quantité x numéro » : les nombres isolés (pages d'une notice…) sont ignorés
+  }
+  return [...new Set(ids)];
 }
 
 // Index des .dat posés à plat sous assets/ (hors assets/ldraw/) : le jeu les lit aussi là.
@@ -464,7 +489,7 @@ async function cmdDoctor(ids = positional) {
   if (!wanted.length) {
     const bad = rows.filter(r => r.report.problem || r.report.missing.size || r.report.broken.size);
     rows.forEach(({ p, report }) => {
-      const state = report.problem ? C.red(report.problem) : report.missing.size || report.broken.size ? C.yellow(`${report.missing.size} manquant(s), ${report.broken.size} invalide(s)`) : '';
+      const state = report.problem ? C.red(report.problem) : report.missing.size || report.broken.size ? C.yellow(`${report.missing.size} manquant(s), ${report.broken.size} invalide(s)${report.broken.size ? ' : ' + [...report.broken][0] : ''}${report.missing.size ? ' : ' + [...report.missing][0] : ''}`) : '';
       if (state || VERBOSE) console.log(`${report.problem || report.missing.size || report.broken.size ? BAD : OK} ${pad(C.b(p.id), 14)} ${pad(p.name.slice(0, 44), 46)} ${state}`);
     });
     box('Bilan', [`${C.green(rows.length - bad.length)} pièce(s) complète(s)   ${bad.length ? C.red(bad.length) : 0} avec problème`,
@@ -692,6 +717,152 @@ q.addEventListener('input',apply);
   say(`${OK} Rapport écrit : ${C.b(rel(REPORT_FILE))}  ${C.dim('(ouvre-le dans ton navigateur)')}`);
 }
 
+// ------------------------------------------------------------------------------------------------ 6 bis. TESTS (scanner de structure + détection par maillage)
+// Résolution : assets/ local d'abord ; --online complète avec le miroir GitHub de la bibliothèque (pas de réseau sinon).
+const MIRROR = 'https://raw.githubusercontent.com/erik-larsen/ldraw/master/', mirrorMemo = new Map();   // bibliothèque officielle récente (2025-09), même source que `fetch`
+async function mirrorGet(ref) {
+  const r = ref.replace(/\\/g, '/').toLowerCase();
+  const dirs = r.startsWith('s/') ? ['parts/'] : r.startsWith('48/') || r.startsWith('8/') ? ['p/'] : /^\d{3,}/.test(r) ? ['parts/', 'p/'] : ['p/', 'parts/'];
+  for (const d of dirs) {
+    if (!mirrorMemo.has(d + r)) mirrorMemo.set(d + r, fetch(MIRROR + d + r).then(x => x.ok ? x.text() : null).catch(() => null));
+    const text = await mirrorMemo.get(d + r);
+    if (text) return text;
+  }
+  return null;
+}
+const testResolve = async ref => { const full = await resolveLocal(ref, 'official'); return full ? readText(full) : flag('--online') ? mirrorGet(ref) : null; };
+
+// Maillage triangulé d'un .dat (BFC : CW / INVERTNEXT / matrice miroir) pour exécuter connectors.js hors navigateur.
+async function flattenDat(text, M, invert, resolve, triangles) {
+  const mul = (P, Q) => { const [px, py, pz, a, b, c, d, e, f, g, h, i] = P, [x, y, z, A, B, C2, D, E, F, G, H, I] = Q;
+    return [a * x + b * y + c * z + px, d * x + e * y + f * z + py, g * x + h * y + i * z + pz,
+      a * A + b * D + c * G, a * B + b * E + c * H, a * C2 + b * F + c * I, d * A + e * D + f * G, d * B + e * E + f * H, d * C2 + e * F + f * I,
+      g * A + h * D + i * G, g * B + h * E + i * H, g * C2 + h * F + i * I]; };
+  const at = (P, x, y, z) => [P[3] * x + P[4] * y + P[5] * z + P[0], P[6] * x + P[7] * y + P[8] * z + P[1], P[9] * x + P[10] * y + P[11] * z + P[2]];
+  let cw = false, invertNext = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const f = raw.trim().split(/\s+/);
+    if (f[0] === '0') { if (f[1] === 'BFC') { if (f.includes('INVERTNEXT')) invertNext = true; else if (f.includes('CW')) cw = true; else if (f.includes('CCW')) cw = false; } continue; }
+    if (f[0] === '1' && f.length >= 15) {
+      const n = f.slice(2, 14).map(Number), det = n[3] * (n[7] * n[11] - n[8] * n[10]) - n[4] * (n[6] * n[11] - n[8] * n[9]) + n[5] * (n[6] * n[10] - n[7] * n[9]);
+      const sub = await resolve(f.slice(14).join(' '));
+      if (sub) await flattenDat(sub, mul(M, n), invert !== ((det < 0) !== invertNext), resolve, triangles);
+      invertNext = false;
+    } else if (f[0] === '3' || f[0] === '4') {
+      const n = f.slice(2).map(Number), ps = [];
+      for (let i = 0; i + 2 < n.length; i += 3) ps.push(at(M, n[i], n[i + 1], n[i + 2]));
+      const q = (invert !== cw) ? ps.slice().reverse() : ps;
+      if (q.length >= 3) triangles.push([q[0], q[1], q[2]]);
+      if (q.length === 4) triangles.push([q[0], q[2], q[3]]);
+      invertNext = false;
+    }
+  }
+}
+let meshEnv;   // { THREE, analyze } | null
+async function loadMeshEnv() {
+  if (meshEnv !== undefined) return meshEnv;
+  meshEnv = null;
+  const file = [ROOT, path.join(ROOT, 'js'), HERE, path.resolve(HERE, '..')].map(d => path.join(d, 'connectors.js')).find(existsSync);
+  if (!file) return meshEnv;
+  let THREE = await import('three').catch(() => null);
+  if (!THREE) { try { THREE = await import(pathToFileURL(createRequire(path.join(ROOT, 'package.json')).resolve('three')).href); } catch { /* absent */ } }
+  if (!THREE) return meshEnv;
+  globalThis.THREE = THREE; globalThis.window = globalThis;
+  require(file);
+  meshEnv = { THREE, file, analyze: async text => {
+    const triangles = [], missing = new Set();
+    await flattenDat(text, [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1], false, async ref => (await testResolve(ref)) ?? (missing.add(ref), null), triangles);
+    if (missing.size) return null;   // sous-pièces absentes : le maillage serait faux → test ignoré (node tools/ldraw-tool.mjs mirror, ou --online)
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(triangles.flat(2), 3));
+    geometry.computeVertexNormals();
+    const group = new THREE.Group(); group.add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial()));
+    return globalThis.BrickConnectors.analyze(group);
+  } };
+  return meshEnv;
+}
+
+async function cmdTest() {
+  title('Tests du scanner LDraw et de la détection de connecteurs');
+  let failures = 0, skipped = 0;
+  const ok = (cond, msg) => { if (!cond) { failures++; console.log(`${BAD} ${msg}`); } else console.log(`${OK} ${msg}`); };
+  const skip = msg => { skipped++; console.log(`${C.dim('-')} ${C.dim(msg + ' (ignoré)')}`); };
+  const count = (r, f) => r.connectors.filter(typeof f === 'string' ? c => c.type === f : f).length;
+  const near = (a, b) => Math.abs(a - b) < .01;
+
+  // A. Fixtures autonomes (aucun fichier requis).
+  console.log(C.b('\nA. Fixtures autonomes'));
+  let r = await LDrawScan.scan('1 16 0 12 0 1 0 0 0 -1 0 0 0 1 stud4.dat', async ref => ref.toLowerCase() === 'stud4.dat' ? '0 fixture\n' : null);
+  let s = r.connectors.find(c => c.type === 'socket');
+  ok(!!s && s.position[1] === 16 && s.axis[1] === 1 && s.depth === 4 && s.undersideTube, 'stud4 sous transformation : ouverture y=16, axe +Y, profondeur 4');
+  r = await LDrawScan.scan('1 16 0 0 0 1 0 0 0 0 1 0 -1 0 stud4a.dat', async () => null);
+  s = r.connectors.find(c => c.type === 'socket');
+  ok(!!s && s.position[2] === 4 && s.axis[2] === 1 && s.depth === 4, 'stud4a tourné : ouverture z=4, axe +Z, profondeur 4');
+  const analysis = { connectors: [
+    { type: 'socket', role: 'input', position: [20, 8, 0], axis: [0, 1, 0], radius: 6, depth: 99, confidence: 1 },
+    { type: 'stud', role: 'output', position: [0, -4, 0], axis: [0, -1, 0], radius: 6, depth: 4, confidence: 1 }] };
+  LDrawScan.merge(analysis, await LDrawScan.scan('1 16 20 12 0 1 0 0 0 -1 0 0 0 1 stud4.dat', async () => null));
+  ok(analysis.connectors.filter(c => c.type === 'socket' && c.fromSource).length === 1 && !analysis.connectors.some(c => c.type === 'socket' && !c.fromSource),
+    'fusion : socket du .dat remplace l\u2019approximation du maillage (même sans `hole`)');
+  ok(analysis.connectors.some(c => c.type === 'stud'), 'fusion : les tenons du maillage sont conservés');
+
+  // B. Pièces réelles (assets/ local, ou --online).
+  console.log(C.b('\nB. Pièces réelles (structure du .dat)'));
+  const scanned = new Map();
+  const T = async id => { if (!scanned.has(id)) { const t = await testResolve(id + '.dat'); scanned.set(id, t ? await LDrawScan.scan(t, testResolve) : null); } return scanned.get(id); };
+  const REAL = [
+    ['3001', r => count(r, 'stud') === 8 && count(r, 'socket') === 3 && r.connectors.filter(c => c.type === 'socket').every(c => c.position[1] === 24 && c.depth === 20), '3001 : 8 tenons + 3 tubes (y=24, prof. 20)'],
+    ['3003', r => count(r, 'stud') === 4, '3003 : 4 tenons'],
+    ['3010', r => count(r, 'stud') === 4, '3010 : 4 tenons'],
+    ['3460', r => count(r, 'stud') === 8, '3460 : 8 tenons'],
+    ['4733', r => count(r, 'stud') === 5, '4733 : 5 tenons'],
+    ['3068b', r => count(r, 'stud') === 0 && count(r, 'socket') === 1 && r.connectors[0].position.join() === '0,8,0', '3068b (tuile) : aucun tenon, 1 tube central dessous'],
+    ['3020', r => count(r, 'stud') === 8 && count(r, 'socket') === 3 && r.connectors.filter(c => c.type === 'socket').map(c => c.position[0]).sort((a, b) => a - b).join() === '-20,0,20', '3020 : 8 tenons, 3 tubes aux centres -20/0/20'],
+    ['2419', r => count(r, 'socket') === 8, '2419 : 8 tubes'],
+    ['87609', r => count(r, 'socket') === 5 && r.connectors.filter(c => c.type === 'socket').every(c => c.axis[1] === 1 && c.position[1] === 16), '87609 : 5 tubes, repère local respecté'],
+    ['87087', r => count(r, c => c.type === 'stud' && c.axis[1] === -1) === 1 && count(r, c => c.type === 'stud' && c.axis[1] === 0) === 1, '87087 : 1 tenon dessus + 1 latéral (SNOT)'],
+    ['3706', r => count(r, c => c.type === 'axle' && near(c.depth, 120)) === 2, '3706 : axe de 120 LDU, 2 bouts'],
+    ['3705', r => count(r, c => c.type === 'axle' && near(c.depth, 80)) === 2, '3705 : axe de 80 LDU, 2 bouts'],
+    ['3673', r => count(r, c => c.type === 'stud' && c.rod && near(c.depth, 20)) === 2, '3673 : pion, 2 bouts de 20 LDU'],
+    ['6558', r => count(r, c => c.rod) === 2, '6558 : pion long, pas d\u2019écho'],
+    ['3895', r => count(r, c => c.type === 'socket' && c.hole && near(c.depth, 20)) === 22, '3895 : 11 trous traversants de 20 LDU'],
+    ['3647', r => count(r, 'axlehole') === 2, '3647 : trou d\u2019axe traversant'],
+    ['6589', r => count(r, 'axlehole') === 2, '6589 : trou d\u2019axe (dents)']
+  ];
+  for (const [id, test, label] of REAL) { const res = await T(id); if (!res) skip(label); else ok(test(res), label); }
+  const plate = await T('3005');
+  if (plate) {
+    const mesh = { connectors: [
+      { type: 'stud', role: 'output', position: [0, -4, 0], axis: [0, -1, 0], radius: 6, depth: 4, confidence: .8 },
+      { type: 'stud', role: 'output', position: [30, -4, 0], axis: [0, -1, 0], radius: 6, depth: 4, confidence: .8 },   // fantôme
+      { type: 'socket', role: 'input', position: [0, 24, 0], axis: [0, 1, 0], radius: 6, depth: 20, confidence: 1 }] };
+    LDrawScan.merge(mesh, plate);
+    ok(mesh.connectors.filter(c => c.type === 'stud').length === 1 && mesh.connectors.some(c => c.type === 'socket' && !c.hole), '3005 : fusion — fantôme retiré, creux de grille conservé');
+  } else skip('3005 : fusion');
+
+  // C. Détection par maillage (connectors.js, nécessite le paquet npm « three » : npm i three).
+  console.log(C.b('\nC. Détection par maillage (connectors.js)'));
+  const env = await loadMeshEnv();
+  if (!env) skip('connectors.js ou paquet « three » introuvable (npm i three)');
+  else {
+    const M = async id => { const t = await testResolve(id + '.dat'); return t ? env.analyze(t) : null; };
+    const types = a => a.connectors.reduce((o, c) => (o[c.type] = (o[c.type] || 0) + 1, o), {});
+    let a = await M('98834');
+    if (!a) skip('98834 : barre de poignée'); else {
+      const bars = a.connectors.filter(c => c.type === 'bar');
+      ok(bars.length === 2 && bars.every(c => c.role === 'output' && Math.abs(c.axis[0]) === 1 && c.position.every(v => Math.abs(v) < .5)),
+        '98834 : barre Ø8 à collerettes détectée (2 sens, axe X) — non confondue avec un pion de roue');
+      const scan = await T('98834'); if (scan) { LDrawScan.merge(a, scan); ok(a.connectors.filter(c => c.type === 'bar').length === 2, '98834 : la fusion avec le scan ne supprime pas la barre'); }
+    }
+    a = await M('6157'); if (!a) skip('6157 : pion de roue'); else ok(types(a).wpin === 2 && (types(a).bar || 0) <= 4, '6157 : 2 pions de roue, pas de barres parasites');
+    a = await M('3001'); if (!a) skip('3001 : brique'); else ok(!types(a).bar && !types(a).wpin, '3001 : ni barre ni pion de roue');
+    a = await M('48336'); if (!a) skip('48336 : poignée'); else ok((types(a).bar || 0) >= 2, '48336 : poignée toujours détectée');
+  }
+
+  if (failures) { console.log(`\n${BAD} ${failures} test(s) échoué(s)${skipped ? `, ${skipped} ignoré(s)` : ''}`); process.exitCode = 1; }
+  else console.log(`\n${OK} Tous les tests exécutés passent${skipped ? C.dim(` (${skipped} ignoré(s) : pièces absentes de assets/ — ajoute --online)`) : ''}.`);
+}
+
 // ------------------------------------------------------------------------------------------------ 7. TOUT, D'UN COUP
 async function cmdAll() {
   const t0 = Date.now();
@@ -704,6 +875,7 @@ async function cmdAll() {
   await step('Pièces (personnages, monde, catalogue)', () => cmdFetch());
   await step('Catalogue de construction', () => cmdCatalog());
   await step('Miroir LDraw', () => cmdMirror());
+  await step('Tests du scanner', () => cmdTest());
   const check = await step('Contrôle des personnages', () => cmdCheck());
   const doctor = await step('Diagnostic des pièces de construction', async () => { memo.clear(); return cmdDoctor([]); });
   if (!flag('--no-report')) await step('Rapport HTML', () => cmdReport({ doctor, check }));
@@ -716,12 +888,13 @@ function help() {
 ${C.b('ldraw-tool.mjs')} — outil unique pour les assets LDraw
 
   ${C.cyan('all')}                 tout : pièces, catalogue, sous-pièces, contrôle, diagnostic, rapport
-  ${C.cyan('fetch')} [ids…]        télécharge les pièces (--characters / --world / --dir <dossier|auto>)
+  ${C.cyan('fetch')} [ids…]        télécharge les pièces (--characters / --world / --dir <dossier|auto> / --elements / --list <fichier>)
   ${C.cyan('catalog')}             ajoute à catalog.json les .dat pas encore listés
   ${C.cyan('mirror')}              copie sous-pièces et primitives dans assets/ldraw/
   ${C.cyan('check')}               contrôle les personnages et masque les préréglages inutilisables
   ${C.cyan('doctor')} [id…]        diagnostic des pièces de construction (arbre des dépendances)
   ${C.cyan('scan')} [id…]          calcule les connecteurs depuis les primitives LDraw
+  ${C.cyan('test')} [--online]     tests du scanner et de connectors.js (miroir GitHub avec --online)
   ${C.cyan('report')}              écrit ldraw-report.html
 
 Options : --force  --dry-run  --strict  --verbose  --no-color  --root <dossier>  --no-report
@@ -738,6 +911,7 @@ async function menu() {
     ['Diagnostiquer toutes les pièces de construction', () => cmdDoctor([])],
     ['Diagnostiquer UNE pièce (arbre des dépendances)', async () => { const id = (await rl.question('  Identifiant de la pièce (ex. 11609) : ')).trim(); if (id) await cmdDoctor([id]); }],
     ['Ajouter une ou plusieurs pièces par leur numéro', async () => { const ids = (await rl.question('  Numéros séparés par des espaces (ex. 3070b 2412b) : ')).trim().split(/\s+/).filter(Boolean); if (ids.length) { await cmdFetch({ extra: ids, characters: false }); await cmdCatalog(); await cmdMirror(); } }],
+    ['Lancer les tests du scanner', () => cmdTest()],
     ['Générer le rapport HTML', () => cmdReport()],
     ['Quitter', null]
   ];
@@ -759,12 +933,13 @@ async function main() {
   if (!existsSync(ASSETS) && COMMAND !== 'help') { console.error(`${BAD} Dossier assets/ introuvable dans ${ROOT} (utilise --root <dossier du projet>).`); process.exit(2); }
   switch (COMMAND) {
     case 'all': return cmdAll();
-    case 'fetch': return cmdFetch({ characters: flag('--characters'), world: !flag('--characters') });
+    case 'fetch': return cmdFetch({ characters: flag('--characters'), world: !flag('--characters'), extra: await fetchIds() });
     case 'catalog': return cmdCatalog();
     case 'mirror': return cmdMirror();
     case 'check': return cmdCheck();
     case 'doctor': return cmdDoctor(positional);
     case 'scan': return cmdScan(positional);
+    case 'test': return cmdTest();
     case 'report': return cmdReport();
     case 'help': return help();
     default:

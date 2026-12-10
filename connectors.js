@@ -9,6 +9,7 @@
   // Famille à part : un axe ordinaire (bar) ne doit pas se glisser dans un trou de roue, ni l'inverse.
   // 'tyre' (alésage d'un pneu) / 'rim' (flasque d'une jante) : famille à part, centrée sur l'axe de la roue (voir wheelSeats()).
   const compatibleTypes={stud:'socket',socket:'stud',bar:'clip',clip:'bar',wpin:'whole',whole:'wpin',tyre:'rim',rim:'tyre'};
+  const MIN_WHEEL_RADIUS=9.5;   // plus petit pneu LEGO (3641, 30028b…) : posé sur une jante de 8 mm, soit un rayon de talon de 10 LDU ; en dessous : bagues, pions, tenons
   const WHEEL_RADIUS=4,WHEEL_TOLERANCE=.35;   // fût 4 LDU, tête 4.2–4.3 : la tolérance habituelle (0.2) coupait la tête du pion
   const axisNames=['x','y','z'];
   // Technic : un axe en croix ('axle', sortant) s'emboîte dans un trou d'axe ('axlehole') mais aussi dans un trou rond de pion
@@ -350,10 +351,17 @@
           // Plafond percé au centre (trou de pion, tube creux : pièce à tenon étoilé 11609…) : le rayon central traverse.
           // On se fie alors à l'anneau de rayon 3 pour mesurer le plafond.
           if(!middle||!middle.front||middle.t<CAVITY_MIN_DEPTH){
+            // Anneau de rayon 3 : plafond percé d'un petit trou. Anneau de rayon 5 : creux sous un tenon OUVERT (35480, 77850, 85861…) :
+            // l'alésage de ces tenons (Ø8, rayon 4) traverse la plaque de part en part, donc le rayon central ET l'anneau de rayon 3 passent dans le
+            // trou sans rencontrer de plafond ; le vrai plafond est la couronne entre l'alésage (r 4) et la paroi du creux (r 6), à 5 LDU de l'axe.
             let n=0,sum=0;
-            for(let k=0;k<8;k++){
-              const a=k*Math.PI/4,h=firstHit(vertices,triangles,axis,u+Math.cos(a)*3,v+Math.sin(a)*3,start,dir);
-              if(h&&h.front&&h.t>=CAVITY_MIN_DEPTH){n++;sum+=h.t;}
+            for(const ringRadius of [3,5]){
+              n=0;sum=0;
+              for(let k=0;k<8;k++){
+                const a=k*Math.PI/4,h=firstHit(vertices,triangles,axis,u+Math.cos(a)*ringRadius,v+Math.sin(a)*ringRadius,start,dir);
+                if(h&&h.front&&h.t>=CAVITY_MIN_DEPTH){n++;sum+=h.t;}
+              }
+              if(n>=8)break;
             }
             if(n<8||(middle&&middle.front===false&&middle.t<CAVITY_MIN_DEPTH))return null;
             middle={t:sum/n,front:true};ringDepth=middle.t;
@@ -552,6 +560,8 @@
     // Pinces (clip) et barres / poignées en pleine pièce : ajoutées APRÈS collapseLines(), qui ne garderait qu'un connecteur par droite\n    // (deux pinces alignées sur une même droite doivent rester deux pinces).
     const grips=barClipFeatures(data,final);
     if(grips.connectors.length)final=final.filter(c=>!grips.covers(c)).concat(grips.connectors);
+    // Un pneu n'a aucun autre point d'accroche : les « socket » issus de la bande de roulement (jusqu'à 44 sur 23798) sont des fantômes.
+    if(final.some(c=>c.type==='tyre'))final=final.filter(c=>c.type==='tyre');
     if(!final.length)final=fallbackSockets(data);   // dernier recours : rien détecté du tout
     return {connectors:final,boxes:bodyBoxes(data,final),bounds:{min:data.minimum,max:data.maximum}};
   }
@@ -692,7 +702,7 @@
   //    étroit au milieu. Connecteur « tyre » (entrant) de rayon R1, au centre de la pièce.
   // Les deux se posent centre sur centre, axes opposés : même mécanique que les autres connecteurs (connect()).
   function wheelSeats(data,cylinders){
-    const {vertices,minimum,maximum}=data,center=minimum.map((v,i)=>(v+maximum[i])/2),out=[];
+    const {vertices,triangles,minimum,maximum}=data,center=minimum.map((v,i)=>(v+maximum[i])/2),out=[];
     for(let axis=0;axis<3;axis++){
       const ra=[(axis+1)%3,(axis+2)%3],levels=new Map();
       let reach=0,nearest=Infinity;
@@ -719,26 +729,58 @@
         if(Math.hypot(u,v)>=reach-.8)treadBins.add(Math.floor((Math.atan2(v,u)+Math.PI)*16/(2*Math.PI)));
       });
       const roundBody=treadBins.size>=12;
-      const walls=[...levels.values()].filter(e=>e.count>=16&&e.bins.size>=12&&Math.abs(e.score/e.count)>.6&&e.hi-e.lo>=2);
-      const outward=walls.filter(e=>e.score>0).sort((a,b)=>b.radius-a.radius),inward=walls.filter(e=>e.score<0).sort((a,b)=>b.radius-a.radius);
-      // Alésage en deux niveaux (talons / milieu) : un niveau de rayon R1-4…R1-1 doit exister (parois mêlées comprises : sur une jante, la gorge
-      // porte des parois dans les deux sens, son score radial moyen est donc faible).
-      const stepped=R1=>[...levels.values()].some(e=>e.radius>=R1-4&&e.radius<=R1-1&&e.count>=16&&e.bins.size>=8&&e.hi-e.lo>=Math.max(3,axialSize*.25));
-      // Reconnaissance d'une jante par sa géométrie annulaire, pas par son connecteur de moyeu.
-      // Le test historique `notched` ratait les jantes à trou rond (ex. 6014a) : leur connecteur
-      // `whole` est ajouté depuis les traits du catalogue APRÈS analyzeData(), donc il n'existait
-      // pas encore au moment du scan. Une jante doit présenter une lèvre extérieure, une gorge
-      // étagée et un moyeu/alésage nettement plus petit. On utilise le plus petit rayon intérieur
-      // pour le moyeu (inward est trié du plus grand au plus petit).
-      const outer=outward[0],hub=inward.length?inward[inward.length-1]:null;
-      const rimProfile=!!outer&&!!hub&&outer.radius>=8&&
-        Math.abs(outer.radius-reach)<=.8&&nearest<outer.radius*.5&&
-        outer.radius-hub.radius>=4&&hub.radius>=2&&fullWidth(hub)&&stepped(outer.radius);
+      // Les clés de rayon (pas de 0,2) coupent parfois une même paroi en deux (37,46 / 37,54) : on fusionne les niveaux voisins (≤ 0,3 LDU).
+      const sortedLevels=[...levels.values()].sort((p,q)=>p.radius-q.radius),merged=[];
+      sortedLevels.forEach(e=>{
+        const last=merged[merged.length-1];
+        if(last&&e.radius-last.topRadius<=.3){
+          last.count+=e.count;last.score+=e.score;last.sumRadius+=e.radius*e.count;last.topRadius=e.radius;
+          e.bins.forEach(bin=>last.bins.add(bin));last.lo=Math.min(last.lo,e.lo);last.hi=Math.max(last.hi,e.hi);
+        }else merged.push({radius:e.radius,count:e.count,score:e.score,bins:new Set(e.bins),lo:e.lo,hi:e.hi,topRadius:e.radius,sumRadius:e.radius*e.count});
+      });
+      merged.forEach(e=>{e.radius=e.sumRadius/e.count;});
+      const walls=merged.filter(e=>e.count>=16&&e.bins.size>=12&&Math.abs(e.score/e.count)>.6&&e.hi-e.lo>=2);
+      const outward=walls.filter(e=>e.score>0).sort((p,q)=>q.radius-p.radius),inward=walls.filter(e=>e.score<0).sort((p,q)=>p.radius-q.radius);   // inward : du plus petit au plus grand rayon
+      const groups=merged.filter(e=>e.count>=16&&e.bins.size>=8);
+      // Un talon / un flasque touche les DEUX bords de la pièce (et pas seulement le milieu).
+      const edgeSpan=axialSize*.2,bothEdges=e=>e.lo<=minimum[axis]+edgeSpan&&e.hi>=maximum[axis]-edgeSpan;
       let type=null,R=0;
-      if(rimProfile){type='rim';R=outer.radius;}
-      // Le profil intérieur d'un pneu doit lui aussi être continu sur la largeur : les parois courtes
-      // des creux de tenons d'une pièce ronde ne forment pas un alésage de pneu.
-      else if(roundBody&&inward.length&&inward[0].radius>=5&&fullWidth(inward[0])&&nearest>=inward[0].radius*.5&&reach>=inward[0].radius*1.4&&stepped(inward[0].radius)){type='tyre';R=inward[0].radius;}
+      // Centre : une jante a un moyeu (matière sur l'axe ou simple trou d'axe / de pion, jamais plus large que 7 LDU) ; un pneu est un anneau
+      // dont l'alésage est plus large (rayon ≥ 7 : le plus petit pneu LEGO a un alésage de 8 LDU).
+      const hollow=nearest>=7;
+      if(roundBody&&!hollow){
+        // JANTE : bord extérieur de la pièce (rayon ≈ rayon maximal) sur presque toute la largeur, avec une gorge juste en dessous (R-5 … R-0,8).
+        // Les proportions écartent les pions (très longs), les engrenages et les plaques rondes (trop plats).
+        // La gorge est centrée sur la largeur (les deux talons sont symétriques) : un tenon posé sur une face (brique ronde, plaque ronde) ne l'est pas.
+        const lip=outward.filter(e=>e.radius>=Math.max(MIN_WHEEL_RADIUS,reach*.9)&&bothEdges(e)&&e.hi-e.lo>=Math.max(5,axialSize*.65))[0];
+        const midPlane=(minimum[axis]+maximum[axis])/2;
+        // Une jante est ÉCHANCRÉE au milieu : dans le plan médian, la surface extérieure est plus basse que les talons. Une brique ronde, une plaque
+        // ronde ou une bague gardent le même rayon sur toute la hauteur (leur paroi interne à R-2 imite la gorge, mais pas ce profil extérieur).
+        const outerAtMidPlane=()=>{
+          let best=0;
+          triangles.forEach(([i,j,k])=>{
+            const ps=[vertices[i].point,vertices[j].point,vertices[k].point],side=ps.map(p=>p.getComponent(axis)-midPlane);
+            if(Math.min(...side)>1e-6||Math.max(...side)<-1e-6)return;
+            for(let n=0;n<3;n++){
+              const p=ps[n],q=ps[(n+1)%3],sp=side[n],sq=side[(n+1)%3];
+              if(Math.abs(sp)>1e-6&&(sp<0)===(sq<0))continue;
+              const t=Math.abs(sp)<1e-6||Math.abs(sp-sq)<1e-9?0:sp/(sp-sq);
+              best=Math.max(best,Math.hypot(p.getComponent(ra[0])+(q.getComponent(ra[0])-p.getComponent(ra[0]))*t-center[ra[0]],
+                p.getComponent(ra[1])+(q.getComponent(ra[1])-p.getComponent(ra[1]))*t-center[ra[1]]));
+            }
+          });
+          return best;
+        };
+        if(lip&&axialSize>=lip.radius*.5&&axialSize<=lip.radius*3&&
+           groups.some(e=>e!==lip&&e.radius>=lip.radius-5&&e.radius<=lip.radius-.8&&e.hi-e.lo>=Math.max(3,axialSize*.1)&&Math.abs((e.lo+e.hi)/2-midPlane)<=axialSize*.15)&&outerAtMidPlane()<=lip.radius-.1){type='rim';R=lip.radius;}
+      }else if(roundBody&&hollow){
+        // PNEU : alésage (rayon ≈ nearest) plus étroit au milieu, puis TALONS un peu plus larges (+0,8 … +8 LDU) sur les deux bords.
+        // Les cavités internes d'un gros pneu (rayon bien plus grand) ne comptent pas : seules les parois proches de l'alésage sont examinées.
+        const bore=inward.find(e=>e.radius<=nearest+.8);
+        const bead=bore&&inward.filter(e=>e.radius>bore.radius+.8&&e.radius<=bore.radius+8&&bothEdges(e)).sort((p,q)=>q.radius-p.radius)[0];
+        if(bead&&bead.radius>=MIN_WHEEL_RADIUS&&reach>=bead.radius*1.3&&axialSize>=bead.radius*.35){type='tyre';R=bead.radius;}
+      }
+      if(globalThis.DBG)console.log('  => type',type,'R',R,'nearest',nearest.toFixed(2),'reach',reach.toFixed(2));
       if(!type)continue;
       [-1,1].forEach(sign=>{
         const direction=[0,0,0];direction[axis]=sign;
@@ -874,6 +916,7 @@
           const freeEnd=sign=>!firstHit(vertices,triangles,axis,group.u,group.v,(sign<0?lo:hi)+sign*.1,sign);
           // Famille « roue » : un cylindre de rayon 4 est aussi un simple axe (bar) ou un tube. On ne le prend pour un pion de roue /
           // un trou de jante que s'il porte la signature d'une roue : paroi à rayon 4.15–5.3 (tête du pion, collerette, encoche).
+          if(family.wheel&&group.kind==='hole'&&isOpenClip(vertices,axis,ra,group,lo,hi,TOL))return;   // pince : voir barClipFeatures()
           if(family.wheel&&!wheelSignature(vertices,axis,ra,group,lo,hi,group.kind==='pin'?1:-1))return;
           if(family.wheel&&group.kind==='hole'&&!isCarvedHole(vertices,triangles,axis,ra,group,lo,hi))return;
           const make=(sign,type,role,tag,depth)=>{
@@ -915,7 +958,7 @@
   // Une pince saisit la barre n'importe où le long de son axe et la barre peut y entrer dans les deux sens : un connecteur par sens (axe +/−).
   // Profondeur d'emboîtement : 0 pour la pince, donc la barre se centre sur la pince ; `depth` d'une barre = demi-longueur
   // (sert seulement à retirer la barre des boîtes de collision, voir bodyBoxes()).
-  const GRIP_RADIUS=4,GRIP_MIN_BAR=8,GRIP_MIN_CLIP=5,CLIP_BINS_MIN=8,CLIP_BINS_MAX=14;
+  const GRIP_TOLERANCE=.3,GRIP_RADIUS=4,GRIP_MIN_BAR=8,GRIP_MIN_CLIP=5,CLIP_BINS_MIN=8,CLIP_BINS_MAX=14;
   function barClipFeatures(data,existing){
     const {vertices,triangles,minimum,maximum}=data,center=minimum.map((v,i)=>(v+maximum[i])/2),out=[],bars=[];
     // Un connecteur déjà trouvé (trou de roue, pince ou axe vu par detect() au bout de la pièce…) sur la même droite : on ne le double pas.
@@ -924,6 +967,10 @@
       return (existing||[]).some(c=>types.includes(c.type)&&c.axis[axis]!==0&&c.axis.every((x,i)=>i===axis||x===0)&&
         Math.abs(c.position[ra[0]]-u)<.6&&Math.abs(c.position[ra[1]]-v)<.6&&c.position[axis]>=lo-reach&&c.position[axis]<=hi+reach);
     };
+    // Pion / trou de roue déjà créé par cylinderFeatures() sur (à ≤ 1,5 LDU près) la même droite : les centres candidats voisins (±0,16) et les
+    // tronçons d'un même pion ne coïncident pas au 0,6 LDU près exigé par known().
+    const wheelPinNear=(axis,ra,group)=>(existing||[]).some(c=>(c.type==='wpin'||c.type==='whole')&&c.axis[axis]!==0&&
+      Math.abs(c.position[ra[0]]-group.u)<1.5&&Math.abs(c.position[ra[1]]-group.v)<1.5);
     // Barre dégagée : une pince doit pouvoir l'approcher. Rayons de 10 LDU depuis la surface, dans les 4 sens perpendiculaires, au milieu de la barre :
     // au moins 3 libres. Écarte le tube / pion du dessous d'une brique (enfermé dans sa cavité) et une barre noyée dans la pièce.
     const exposed=(axis,ra,u,v,mid)=>{
@@ -949,7 +996,7 @@
           let count=0,radial=0;const bins=new Set();
           slice.forEach(({point,normal})=>{
             const u=point.getComponent(ra[0])-candidate.center[0],v=point.getComponent(ra[1])-candidate.center[1],distance=Math.hypot(u,v);
-            if(Math.abs(distance-GRIP_RADIUS)>RADIAL_TOLERANCE||distance<1e-6)return;
+            if(Math.abs(distance-GRIP_RADIUS)>GRIP_TOLERANCE||distance<1e-6)return;
             count++;bins.add(Math.floor((Math.atan2(v,u)+Math.PI)*16/(2*Math.PI)));
             radial+=(normal.getComponent(ra[0])*u+normal.getComponent(ra[1])*v)/distance;
           });
@@ -968,7 +1015,7 @@
           let lo=Infinity,hi=-Infinity,on=true;
           for(const i of [ia,ib,ic]){
             const point=vertices[i].point,along=point.getComponent(axis);
-            if(Math.abs(Math.hypot(point.getComponent(ra[0])-group.u,point.getComponent(ra[1])-group.v)-GRIP_RADIUS)>RADIAL_TOLERANCE){on=false;break;}
+            if(Math.abs(Math.hypot(point.getComponent(ra[0])-group.u,point.getComponent(ra[1])-group.v)-GRIP_RADIUS)>GRIP_TOLERANCE){on=false;break;}
             lo=Math.min(lo,along);hi=Math.max(hi,along);
           }
           if(on&&hi-lo>.1)spans.push([lo,hi]);
@@ -984,7 +1031,7 @@
             if(Math.abs(normal.getComponent(axis))>.35)return;
             const along=point.getComponent(axis);if(along<lo-.01||along>hi+.01)return;
             const u=point.getComponent(ra[0])-group.u,v=point.getComponent(ra[1])-group.v,distance=Math.hypot(u,v);
-            if(Math.abs(distance-GRIP_RADIUS)>RADIAL_TOLERANCE||distance<1e-6)return;
+            if(Math.abs(distance-GRIP_RADIUS)>GRIP_TOLERANCE||distance<1e-6)return;
             const facing=(normal.getComponent(ra[0])*u+normal.getComponent(ra[1])*v)/distance;
             if(group.kind==='bar'?facing<.3:facing>-.3)return;
             covered.add(Math.floor((Math.atan2(v,u)+Math.PI)*16/(2*Math.PI)));
@@ -1008,7 +1055,7 @@
           }else{
             if(length<GRIP_MIN_BAR||covered.size<12)return;
             // Un pion de roue (tête, collerette) est déjà géré par cylinderFeatures() : pas une barre.
-            if(wheelSignature(vertices,axis,ra,group,lo,hi,1))return;
+            if(wheelSignature(vertices,axis,ra,group,lo,hi,1)&&wheelPinNear(axis,ra,group))return;   // tête / collerette ET pion de roue réellement reconnu sur cette droite (une barre à collerettes d'extrémité, ex. 98834, n'est pas une roue)
             if(known(['bar','wpin'],axis,group.u,group.v,lo,hi,.6))return;                            // axe déjà vu au bout par detect()
             if(!exposed(axis,ra,group.u,group.v,(lo+hi)/2))return;                                     // tube / pion enfermé dans une cavité
             const mid=(lo+hi)/2,toBody=[0,0,0];
@@ -1082,6 +1129,33 @@
 
   // Un vrai trou de jante est creusé dans de la matière : depuis son axe, un rayon radial traverse la paroi puis la matière
   // jusqu'à l'extérieur (au moins 2 surfaces). Un pion plein ou un axe dont les normales sont inversées n'a qu'une surface.
+  // Pince ou trou de jante ? Un trou de jante à encoches a sa paroi interrompue en plusieurs endroits (4 encoches) ; une pince est un « C » :
+  // UNE seule ouverture (au moins 2 secteurs de 22,5° consécutifs sans paroi), le reste de la paroi (8 secteurs ou plus) tourné vers l'axe.
+  // Sans ce test, la pince de clip7.dat (paroi de rayon 4 + rainures à 5,5) était prise pour un trou de jante : « trou de roue » incompatible
+  // avec une barre, et barClipFeatures() renonçait à la droite parce qu'un « trou de roue » y était déjà reconnu.
+  function isOpenClip(vertices,axis,ra,group,lo,hi,tol){
+    // Le centre candidat d'un trou de roue peut être décalé de 0,3–0,4 LDU du vrai axe de la pince (tolérance élargie, voir cylinderFeatures) :
+    // on teste donc aussi quelques centres voisins avec une tolérance radiale serrée.
+    const T=Math.min(tol,.25);
+    for(const du of [0,-.2,.2,-.4,.4])for(const dv of [0,-.2,.2,-.4,.4]){
+      const covered=new Set();
+      for(const {point,normal} of vertices){
+        if(Math.abs(normal.getComponent(axis))>.35)continue;
+        const along=point.getComponent(axis);
+        if(along<lo-.01||along>hi+.01)continue;
+        const u=point.getComponent(ra[0])-group.u-du,v=point.getComponent(ra[1])-group.v-dv,d=Math.hypot(u,v);
+        if(d<1e-6||Math.abs(d-GRIP_RADIUS)>T)continue;
+        if((normal.getComponent(ra[0])*u+normal.getComponent(ra[1])*v)/d>-.3)continue;
+        covered.add(Math.floor((Math.atan2(v,u)+Math.PI)*16/(2*Math.PI)));
+      }
+      if(covered.size<CLIP_BINS_MIN||covered.size>CLIP_BINS_MAX)continue;
+      const gaps=[];let current=0;                 // ouvertures circulaires de la paroi
+      for(let i=0;i<16;i++){if(!covered.has(i))current++;else if(current){gaps.push(current);current=0;}}
+      if(current){if(gaps.length&&!covered.has(0))gaps[0]+=current;else gaps.push(current);}
+      if(gaps.length===1&&gaps[0]>=2)return true;
+    }
+    return false;
+  }
   function isCarvedHole(vertices,triangles,axis,ra,group,lo,hi){
     const level=lo+(hi-lo)*.37;let solid=0;
     for(const rayAxis of ra)for(const dir of [-1,1]){

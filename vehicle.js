@@ -1210,11 +1210,14 @@
       if(!isFinite(dir.x+dir.y+dir.z)||dir.dot(down)<.88)dir=down;
       shoulders.push(sh);lengths.push(Math.min(hc.distanceTo(sh),2.4));v0.push(dir);
     }
+    // Jambes au repos (même repère que les épaules) : leur boîte donne, une fois assis, l'encombrement réel des cuisses (voir legVolume).
+    let legBox=null;
+    try{if(typeof activeLegModel!=='undefined'&&activeLegModel){const bx=new THREE.Box3().setFromObject(activeLegModel);if(!bx.isEmpty()&&isFinite(bx.min.x+bx.max.x+bx.min.y+bx.max.y+bx.min.z+bx.max.z))legBox=bx;}}catch(_){}
     if(ub){ub.rotation.copy(ubR);ub.position.copy(ubP);}
     fig.position.copy(sp);fig.quaternion.copy(sq);fig.scale.copy(ss);arms.forEach((a,i)=>a.quaternion.copy(aq[i]));
     fig.updateMatrixWorld(true);
     return {shoulderMid:shoulders[0].clone().add(shoulders[1]).multiplyScalar(.5),halfSpan:Math.abs(shoulders[0].x-shoulders[1].x)/2,
-      length:(lengths[0]+lengths[1])/2,v0};
+      length:(lengths[0]+lengths[1])/2,v0,legBox};
   }
   const surfaceAt=(x,z,maxY)=>{let best=null;for(const bx of state.supportBoxes){
     if(x<bx.min.x-.1||x>bx.max.x+.1||z<bx.min.z-.1||z>bx.max.z+.1||bx.max.y>maxY)continue;
@@ -1240,6 +1243,87 @@
       }
     }
     return best;
+  }
+  // ---------- Jambes : ni dans le volant, ni dans le vide ----------
+  // Assis, les jambes (LEG_SIT = -90°) forment deux planches horizontales qui partent des hanches vers l'avant. Leur volume, dans le repère
+  // du conducteur (gauche / haut / avant, origine = pivot des hanches), se déduit de la boîte des jambes au repos : le pivot tourne de -90°
+  // autour de X, donc  avant = -(y relatif)  ·  haut = z relatif  ·  gauche = x.  Si la mesure est impossible, on prend des valeurs de minifig.
+  function legVolume(legBox,hipH){
+    const dflt={fMin:-.25,fMax:hipH+.1,uMin:-.3,uMax:.45,lMin:-.55,lMax:.55};
+    if(!legBox)return dflt;
+    const v={fMin:hipH-legBox.max.y,fMax:hipH-legBox.min.y,uMin:legBox.min.z,uMax:legBox.max.z,lMin:legBox.min.x,lMax:legBox.max.x};
+    const ok=Object.values(v).every(Number.isFinite)&&v.fMax-v.fMin>.5&&v.fMax-v.fMin<4&&v.uMax-v.uMin>.2&&v.uMax-v.uMin<2&&v.lMax-v.lMin>.3&&v.lMax-v.lMin<3;
+    return ok?v:dflt;
+  }
+  // Cherche, parmi plusieurs reculs derrière le volant et plusieurs surfaces d'assise (plus basses : volant haut ; plus hautes : volant bas),
+  // la place où le conducteur : (1) ne plonge aucune cuisse ni son buste dans le volant ou sa colonne ; (2) a ses jambes posées sur un plancher
+  // (dessus de pièce juste sous elles) et non dans le vide, ni enfoncées dans une pièce ; (3) reste le plus près possible de sa place idéale
+  // (portée des bras, hauteur choisie par computeSeat). Renvoie les nouvelles hanches (repère du véhicule), ou null si rien de mieux.
+  const SEAT_FIT={maxBack:1.6,backStep:.1,below:2.2,above:.6,margin:.06,floatTol:.18,contactTol:.12};
+  function fitSeatToLegs(o){
+    const {hip,shRoot,center,fwd,left,boxes,leg,armL}=o,UP=UPV;
+    const n=(o.axis&&o.axis.lengthSq()>.1)?o.axis.clone().normalize():fwd.clone();
+    const e1=new THREE.Vector3().crossVectors(n,UP);if(e1.lengthSq()<.04)e1.copy(left);e1.normalize();
+    const e2=new THREE.Vector3().crossVectors(n,e1).normalize(),R=o.radius+.14,pts=[center.clone()];
+    for(const k of [.5,1])for(let i=0;i<12;i++){const t=i/12*Math.PI*2;pts.push(center.clone().addScaledVector(e1,Math.cos(t)*R*k).addScaledVector(e2,Math.sin(t)*R*k));}
+    for(let i=1;i<=4;i++)pts.push(center.clone().addScaledVector(n,-i*.25));            // colonne de direction (vers le tableau de bord)
+    const m=SEAT_FIT.margin,shU=shRoot.dot(UP),H=new THREE.Vector3(),d=new THREE.Vector3(),sh=new THREE.Vector3();
+    const lc=(leg.lMin+leg.lMax)/2,q=(leg.lMax-leg.lMin)*.25,SAMPLES=7;
+    const probes=[[0,0],[FOOT,0],[-FOOT,0],[0,FOOT],[0,-FOOT]];
+    const evaluate=(s,top)=>{
+      H.copy(hip).addScaledVector(fwd,-s);H.y=top+SIT_LIFT;
+      let legHits=0,torsoHits=0;
+      for(const p of pts){
+        d.copy(p).sub(H);const f=d.dot(fwd),u=d.dot(UP),l=d.dot(left);
+        if(f>leg.fMin-m&&f<leg.fMax+m&&u>leg.uMin-m&&u<leg.uMax+m&&l>leg.lMin-m&&l<leg.lMax+m)legHits++;
+        else if(f>-.55&&f<.5&&u>.15&&u<shU+.4&&l>-.8&&l<.8)torsoHits++;
+      }
+      let cost=0;
+      if(legHits)cost+=100+100*legHits/pts.length;
+      if(torsoHits)cost+=60+60*torsoHits/pts.length;
+      // appui sous les jambes : sol juste sous la face inférieure, sans pièce qui entre dans le volume des cuisses
+      const bottom=H.y+leg.uMin,topY=H.y+leg.uMax;let float=0,pen=0,cnt=0;
+      for(let k=0;k<SAMPLES;k++){
+        const f=leg.fMin+(leg.fMax-leg.fMin)*(k+.5)/SAMPLES;
+        for(const l of [lc-q,lc+q]){
+          const x=H.x+left.x*l+fwd.x*f,z=H.z+left.z*l+fwd.z*f;let floor=null,deep=0;cnt++;
+          for(const bx of boxes){
+            if(x<bx.min.x-.02||x>bx.max.x+.02||z<bx.min.z-.02||z>bx.max.z+.02)continue;
+            if(bx.max.y<=bottom+SEAT_FIT.contactTol){if(floor===null||bx.max.y>floor)floor=bx.max.y;}
+            else if(bx.min.y<topY-.1)deep=Math.max(deep,Math.min(1.2,bx.max.y-bottom));
+          }
+          float+=Math.max(0,(floor===null?2.5:Math.min(2.5,bottom-floor))-SEAT_FIT.floatTol);pen+=deep;
+        }
+      }
+      cost+=14*float/cnt+18*pen/cnt;
+      // bassin : jamais à l'intérieur d'une pièce plus haute que la surface choisie (ex. un siège voisin plus haut que le plancher)
+      for(const [px,pz] of probes){
+        const x=H.x+left.x*px+fwd.x*pz,z=H.z+left.z*px+fwd.z*pz;
+        for(const bx of boxes){
+          if(x<bx.min.x||x>bx.max.x||z<bx.min.z||z>bx.max.z)continue;
+          if(bx.max.y>top+.06&&bx.min.y<H.y+.25){cost+=120;break;}
+        }
+      }
+      sh.copy(H).add(shRoot);cost+=40*Math.max(0,sh.distanceTo(center)-1.05*armL);    // les mains doivent encore atteindre le volant
+      return cost+3*s+1.2*Math.abs(H.y-hip.y);
+    };
+    let best=null,bestCost=Infinity,base=Infinity;
+    for(let s=0;s<=SEAT_FIT.maxBack+1e-6;s+=SEAT_FIT.backStep){
+      const x=hip.x-fwd.x*s,z=hip.z-fwd.z*s,tops=[];
+      for(const bx of boxes){
+        if(x<bx.min.x-.05||x>bx.max.x+.05||z<bx.min.z-.05||z>bx.max.z+.05)continue;
+        const t=bx.max.y,nominal=hip.y-SIT_LIFT;
+        if(t<nominal-SEAT_FIT.below||t>nominal+SEAT_FIT.above)continue;
+        if(!tops.some(v=>Math.abs(v-t)<.02))tops.push(t);
+      }
+      for(const t of tops){
+        const c=evaluate(s,t);
+        if(s===0&&Math.abs(t-(hip.y-SIT_LIFT))<.02)base=c;
+        if(c<bestCost){bestCost=c;best=[s,t];}
+      }
+    }
+    if(!best||bestCost>=base-1e-6)return null;
+    const out=hip.clone().addScaledVector(fwd,-best[0]);out.y=best[1]+SIT_LIFT;return out;
   }
   function computeSeat(){
     const rig=measureDriver(),dims=characterDimensions(),hipH=dims.hip!==undefined?dims.hip:1.45,sr=state.steerRig;
@@ -1287,6 +1371,14 @@
         });
         if(near&&bestD<2.5){hip.x=near.cx;hip.z=near.cz;hip.y=near.top+SIT_LIFT;}else hip.copy(state.fallbackHip);
       }
+    }
+    // Jambes : on vérifie que les cuisses ne traversent pas le volant et reposent sur un plancher ; sinon on recule / on change de surface d'assise.
+    if(state.supportBoxes.length&&!hip.equals(state.fallbackHip)){
+      try{
+        const fitted=fitSeatToLegs({hip,shRoot,center:sr.center,axis:sr.axis,radius:sr.radius,fwd,left:state.leftLocal,boxes:state.supportBoxes,
+          leg:legVolume(rig.legBox,hipH),armL:L});
+        if(fitted)hip.copy(fitted);
+      }catch(error){console.warn('[Véhicule] ajustement des jambes impossible :',error);}
     }
     state.seatHip=hip;
     try{   // diagnostic : à joindre si le conducteur est encore mal placé

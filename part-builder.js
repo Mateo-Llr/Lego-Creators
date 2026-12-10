@@ -209,6 +209,9 @@ const RigidBody=(()=>{
   const GHOST_UPDATE_INTERVAL=30;
   const GHOST_MAX_INTERVAL=160;
   const POSE_BUDGET_MS=12;       // temps max passé à essayer des poses d'emboîtement par recalcul (voir chooseCandidate)
+  // Pièce verrouillée (F) : quand la pose visée est gênée, on « glisse » vers la pose libre la plus proche plutôt que de rester bloqué.
+  // Distance maximale (en tenons) entre le centre de la pose gênée et celui de la pose de repli acceptée.
+  const LOCK_SLIDE_MAX=2;
   const POSE_MIN_TRIES=16;       // … mais au moins ce nombre de poses sont toujours essayées
   let ghostCost=0,ghostComputed=false;               // coût lissé (ms) du dernier recalcul du fantôme
   const UP=new THREE.Vector3(0,1,0);
@@ -1186,6 +1189,16 @@ const RigidBody=(()=>{
   // (axe : longueur de tout l'axe ; trou : longueur du trou).
   const SLIDE_PARALLEL=.985,SLIDE_LATERAL=.12,SLIDE_LINK_OVERLAP=.12,SLIDE_KEEP_OVERLAP=.4;
   const isSlidePair=(a,b)=>!!((a.rod&&b.hole)||(a.hole&&b.rod));
+  // Barre / pince (poignée dans une pince) : la pince saisit la barre n'importe où le long de son axe et tourne librement autour d'elle.
+  const PIVOT_PARALLEL=.985,PIVOT_LATERAL=.12,GRIP_END_MARGIN=.1,GRIP_CENTER_SNAP=.12;
+  const isGripPair=(a,b)=>!!((a.type==='bar'&&a.role==='output'&&b.type==='clip'&&b.role==='input')||(b.type==='bar'&&b.role==='output'&&a.type==='clip'&&a.role==='input'));
+  // La pince (centre) est-elle sur la droite de la barre, dans son tronçon (la barre est vue par moitiés : un connecteur par sens depuis son milieu) ?
+  function gripLinked(bar,clip){
+    if(Math.abs(bar.axis.dot(clip.axis))<PIVOT_PARALLEL)return false;
+    const diff=_s1.subVectors(clip.position,bar.position),along=diff.dot(bar.axis),depth=bar.connector.depth||0;
+    if(along>.15||along<-depth-.15)return false;
+    return _s2.copy(diff).addScaledVector(bar.axis,-along).length()<=PIVOT_LATERAL;
+  }
   const _s1=new THREE.Vector3(),_s2=new THREE.Vector3();
   // Tronçon de `rod` dans le repère du trou (u = profondeur depuis l'entrée du trou, vers l'intérieur), ou null si ce n'est pas la même droite.
   function slideSpan(rod,hole){
@@ -1209,6 +1222,7 @@ const RigidBody=(()=>{
   function recordsLinked(a,b,floor,pad){
     if(a.object===b.object||!BrickConnectors.canConnect(a.connector,b.connector))return false;
     if(isSlidePair(a.connector,b.connector))return false;      // axe dans un trou : liaison coulissante (voir slideEngaged)
+    if(isGripPair(a.connector,b.connector))return a.connector.type==='bar'?gripLinked(a,b):gripLinked(b,a);   // barre / pince : liaison libre le long de la barre
     if(a.axis.dot(b.axis)>LINK_ALIGN)return false;
     // connect() enfonce les deux connecteurs d'une profondeur commune : on tolère précisément cette profondeur.
     const insertion=Math.min(a.connector.depth||0,b.connector.depth||0);
@@ -1400,6 +1414,20 @@ const RigidBody=(()=>{
     return false;
   }
 
+  // Recouvrement entièrement contenu dans le tube de rayon `corridor.radius` autour de la droite de la barre ? (voir planPivot)
+  const _cp=new THREE.Vector3(),_cq=new THREE.Vector3();
+  function insideCorridor(boxA,boxB,corridor){
+    const lo=_cp.set(Math.max(boxA.min.x,boxB.min.x),Math.max(boxA.min.y,boxB.min.y),Math.max(boxA.min.z,boxB.min.z)).clone();
+    const hi=_cq.set(Math.min(boxA.max.x,boxB.max.x),Math.min(boxA.max.y,boxB.max.y),Math.min(boxA.max.z,boxB.max.z)).clone();
+    if(lo.x>hi.x||lo.y>hi.y||lo.z>hi.z)return false;
+    const point=new THREE.Vector3(),radial=new THREE.Vector3();
+    for(let i=0;i<8;i++){
+      point.set(i&1?hi.x:lo.x,i&2?hi.y:lo.y,i&4?hi.z:lo.z).sub(corridor.point);
+      radial.copy(point).addScaledVector(corridor.dir,-point.dot(corridor.dir));
+      if(radial.length()>corridor.radius)return false;
+    }
+    return true;
+  }
   function collides(object,parentObject,parentConnector,childConnector,context=null){
     if(!context)context=createCollisionContext();
     const candidateBoxes=worldBoxes(object);
@@ -1455,7 +1483,9 @@ const RigidBody=(()=>{
       // remplissent les creux, on ne rejette donc pas la pose à cause de la pièce qui la supporte.
       if(!childRecords)childRecords=connectorRecords(object);
       const engagement=connectorEngagement(obstacle.object,childRecords,obstacle);
-      if((engagement&&engagement.loose)||slideEngagedWith(obstacle.object,childRecords,obstacle))continue;   // barre / pince / axe : liaison à recouvrement libre
+      // Pièce qui pivote autour d'une barre (voir planPivot) : la pièce porteuse reste un obstacle ; seul le « couloir » autour de la barre est libre.
+      const corridor=context.pivotCorridor?context.pivotCorridor.get(obstacle.object):null;
+      if(!corridor&&((engagement&&engagement.loose)||slideEngagedWith(obstacle.object,childRecords,obstacle)))continue;   // barre / pince / axe : liaison à recouvrement libre
       const joints=engagement&&engagement.joints.length?engagement.joints:null;   // tenons / creux : recouvrement borné par la profondeur
       for(let bi=0;bi<candidateBoxes.length;bi++){
         const box=candidateBoxes[bi];
@@ -1475,6 +1505,7 @@ const RigidBody=(()=>{
             }else penetration=orientedOverlapAlong(box,entry.box,jointAxis,EPS,.015);
             if(penetration<=jointDepth)continue;
           }
+          if(corridor&&insideCorridor(shrunkBox,entry.shrunk,corridor))continue;
           rejectReason='pièce posée'+(obstacle.object.userData.partName?' ('+obstacle.object.userData.partName+')':'');
           return true;
         }
@@ -2015,7 +2046,29 @@ const RigidBody=(()=>{
     return out.sort((a,b)=>a.aimDistance-b.aimDistance).slice(0,8);
   }
   // Décalages (le long de l'axe, depuis la pose de connect()) à essayer, le meilleur d'abord, et point visé sur la droite.
+  // Pince posée sur une barre déjà en place : position libre le long de la barre (continue, avec un aimant au centre), les positions calées sur
+  // la grille de demi-tenons ne servent que de repli si la position visée est gênée. Seule la moitié de barre du connecteur parent est couverte :
+  // l'autre moitié l'est par son connecteur jumeau (sens opposé).
+  function gripPlan(parent,child,ghostObject,aim){
+    const n=parent.axis.clone().normalize(),Lp=parent.connector.depth||0;
+    if(!(Lp>0))return null;
+    ghostObject.updateMatrixWorld(true);
+    const cc=new THREE.Vector3(...child.position).applyMatrix4(ghostObject.matrixWorld).dot(n);
+    const p0=parent.position.dot(n),p1=parent.position.clone().addScaledVector(parent.axis,-Lp).dot(n);
+    const lo=p1<p0?p1+GRIP_END_MARGIN:p0,hi=p1<p0?p0:p1-GRIP_END_MARGIN;       // marge au bout libre seulement, pas au milieu de la barre
+    let t0=aim.dot(n);
+    if(aimRay){const s=axisParam(aimRay,parent.position,n);if(s!==null)t0=p0+s;}
+    const aimPoint=parent.position.clone().addScaledVector(n,t0-p0);
+    const seen=new Set(),variants=[],grid=p0+Math.round((t0-p0)/SLIDE_SNAP)*SLIDE_SNAP;
+    [[Math.abs(t0-p0)<GRIP_CENTER_SNAP?p0:t0,0],[grid,.35],[grid-SLIDE_SNAP,.4],[grid+SLIDE_SNAP,.4]].forEach(([t,penalty])=>{
+      t=Math.max(lo,Math.min(hi,t));const key=Math.round(t*1000);
+      if(seen.has(key))return;seen.add(key);
+      variants.push({delta:t-cc,penalty:penalty?penalty+Math.abs(t-t0)*.05:0});
+    });
+    return {n,variants,aimPoint};
+  }
   function slidePlan(parent,child,ghostObject,aim){
+    if(isGripPair(parent.connector,child)&&parent.connector.type==='bar')return gripPlan(parent,child,ghostObject,aim);
     const n=parent.axis.clone().normalize(),Lp=parent.connector.depth||0,Lc=child.depth||0;
     if(!(Lp>0&&Lc>0))return null;
     ghostObject.updateMatrixWorld(true);
@@ -2142,7 +2195,7 @@ const RigidBody=(()=>{
     };
     parents.forEach(parent=>childConnectors.forEach(child=>{
       if(!BrickConnectors.canConnect(parent.connector,child))return;
-      const owner=parent.object||target.object,slide=isSlidePair(parent.connector,child);
+      const owner=parent.object||target.object,slide=isSlidePair(parent.connector,child)||(isGripPair(parent.connector,child)&&parent.connector.type==='bar');
       if(parent.slideAim&&!slide)return;
       // Axe / trou : toutes les orientations autour de l'axe sont possibles (le choix de l'utilisateur, `turn`, départage) et la pièce coulisse.
       const sideways=!slide&&Math.abs(parent.axis.y)<.9;   // connecteur support horizontal : les 4 quarts de tour sont des poses distinctes
@@ -2281,8 +2334,11 @@ const RigidBody=(()=>{
     // Orientation la plus naturelle d'abord, puis les suivantes (côté, envers) UNIQUEMENT si les poses naturelles sont toutes gênées par une
     // autre pièce. Avant, seules les poses de l'orientation naturelle étaient essayées : dès qu'elles étaient bloquées, la pièce se
     // posait « librement » sur la grille, sans emboîtement, alors qu'un emboîtement par le côté (équerre, brique à tenon latéral) existait.
-    const ordered=poses.slice().sort((a,b)=>(a.tilt-b.tilt)||(b.linkCount-a.linkCount)||
-      (Number(!!a.slide)-Number(!!b.slide))||(a.distance-b.distance));
+    // Verrou F : le nombre de liaisons ne passe PLUS avant la proximité du point visé. Sinon la pose qui recouvre le plus la pièce verrouillée
+    // gagnait toujours et on ne pouvait jamais déborder pour ne toucher que d'un seul tenon. Il ne sert plus qu'à départager (distances arrondies à 0,02).
+    const locked=!!target.lockObject;
+    const ordered=poses.slice().sort((a,b)=>(a.tilt-b.tilt)||(locked?0:b.linkCount-a.linkCount)||
+      (Number(!!a.slide)-Number(!!b.slide))||(locked?(Math.round(a.distance*50)-Math.round(b.distance*50))||(b.linkCount-a.linkCount):0)||(a.distance-b.distance));
     let firstBlocked=null;
     const poseStart=performance.now();
     let tried=0;
@@ -2290,6 +2346,8 @@ const RigidBody=(()=>{
       // Garde-fou pour les pièces complexes : on a déjà un emboîtement « bloqué » à afficher et le budget est dépassé.
       if(firstBlocked&&tried>=POSE_MIN_TRIES&&performance.now()-poseStart>POSE_BUDGET_MS){report.notes.push('essais interrompus (budget de temps) après '+tried+' poses');break;}
       if(pose.tilt!==ordered[0].tilt&&!(firstBlocked&&/^pièce posée/.test(firstBlocked.reason||'')))break;   // autre orientation : seulement si une pièce posée gêne
+      // Verrou F : le repli ne doit pas s'éloigner de plus de LOCK_SLIDE_MAX de la pose visée (la liste est triée par proximité du centre).
+      if(target.lockObject&&firstBlocked&&firstBlocked.body!==undefined&&pose.bodyDistance>firstBlocked.body+LOCK_SLIDE_MAX)continue;
       tried++;
       BrickConnectors.connect(pose.owner,pose.parent,ghostObject,pose.child,pose.roll);
       if(pose.slide){ghostObject.position.addScaledVector(pose.slide.n,pose.slide.delta);ghostObject.updateMatrixWorld(true);}
@@ -2297,21 +2355,19 @@ const RigidBody=(()=>{
       if(onTerrain&&!pose.slide&&!liftAboveTerrain(ghostObject,context)){
         rejectReason=rejectReason||'relief trop haut';
         if(report.tried.length<12)report.tried.push({parent:pose.parent.name,child:pose.child.name,reason:rejectReason});
-        if(!firstBlocked)firstBlocked={parent:pose.parent,child:pose.child,owner:pose.owner,reason:rejectReason,pos:ghostObject.position.clone(),quat:ghostObject.quaternion.clone()};
-        if(target.lockObject)break;   // pièce verrouillée : la pose choisie au curseur est montrée (en foncé), jamais remplacée en silence par un autre décalage
-        continue;
+        if(!firstBlocked)firstBlocked={parent:pose.parent,child:pose.child,owner:pose.owner,reason:rejectReason,body:pose.bodyDistance,pos:ghostObject.position.clone(),quat:ghostObject.quaternion.clone()};
+        continue;   // verrou F : on tente la pose libre voisine (voir LOCK_SLIDE_MAX) ; si aucune, la pose visée reste montrée en foncé
       }
       rejectReason='';
       if(collides(ghostObject,pose.owner,pose.parent,pose.child,context)){
         if(report.tried.length<12)report.tried.push({parent:pose.parent.name,child:pose.child.name,reason:rejectReason||'collision'});
-        if(!firstBlocked)firstBlocked={parent:pose.parent,child:pose.child,owner:pose.owner,reason:rejectReason||'collision',pos:ghostObject.position.clone(),quat:ghostObject.quaternion.clone()};
-        if(target.lockObject)break;   // idem : pas de repli silencieux vers un autre décalage
-        continue;
+        if(!firstBlocked)firstBlocked={parent:pose.parent,child:pose.child,owner:pose.owner,reason:rejectReason||'collision',body:pose.bodyDistance,pos:ghostObject.position.clone(),quat:ghostObject.quaternion.clone()};
+        continue;   // verrou F : on tente la pose libre voisine (voir LOCK_SLIDE_MAX) ; si aucune, la pose visée reste montrée en foncé
       }
       // Le tenon le plus proche du curseur est refusé : on ne « saute » pas vers un autre tenon plus loin (la pièce apparaissait
       // à côté de la croix visée). Une pose de repli n'est acceptée que si la pièce recouvre encore le point visé (une grande
       // pièce décalée d'un cran, par exemple) ; sinon la pose visée reste affichée en foncé, avec sa raison.
-      if(firstBlocked&&!ghostCoversAim(ghostObject,pose.slide?pose.slide.aimPoint:aim)){
+      if(firstBlocked&&!target.lockObject&&!ghostCoversAim(ghostObject,pose.slide?pose.slide.aimPoint:aim)){
         if(report.notes.length<20)report.notes.push('pose écartée (ne recouvre plus la cible) : '+pose.parent.name+' ↔ '+pose.child.name);
         continue;
       }
@@ -3224,6 +3280,36 @@ const RigidBody=(()=>{
   }
   function settle(){detachUnsupportedAssemblies();}
 
+  // ======================= Impacts (impact.js) =======================
+  // hits : [{object, shatter, v:[x,y,z], w:[x,y,z]}]. Une pièce « brisée » est retirée (comme removeAt) ; une pièce « lancée » devient seule un
+  // corps rigide avec l'élan donné : elle vole, retombe, et redevient une pièce posée au repos (voir dissolveAssembly). Les pièces voisines
+  // qui ne tiennent plus tombent (settle). Les pièces du véhicule en conduite et celles déjà en chute sont ignorées.
+  // Retourne, pour chaque pièce traitée, sa boîte monde et sa couleur (impact.js en tire les éclats).
+  function impactParts(hits){
+    const report=[],launches=[],box=new THREE.Box3(),size=new THREE.Vector3(),center=new THREE.Vector3();
+    (hits||[]).forEach(h=>{
+      const object=h&&h.object;
+      if(!object||object.parent!==scene||dynamicObjects.has(object)||placed.get(object.userData.placementId)!==object)return;
+      object.updateWorldMatrix(true,true);
+      box.setFromObject(object);if(box.isEmpty())return;
+      box.getSize(size);box.getCenter(center);
+      const info={object,shatter:!!h.shatter,x:center.x,y:center.y,z:center.z,sx:size.x,sy:size.y,sz:size.z,color:object.userData.partColor||0xffffff,name:object.userData.partName};
+      if(h.shatter){placed.delete(object.userData.placementId);disposeObject(object);}
+      else launches.push({object,v:h.v||[0,3,0],w:h.w||[0,0,0]});
+      report.push(info);
+    });
+    if(!report.length)return report;
+    placementRevision++;lastCandidate=null;lastGhostState='';
+    detachUnsupportedAssemblies();   // d'abord : les voisins des pièces brisées tombent
+    launches.forEach(({object,v,w})=>{
+      if(object.parent!==scene||dynamicObjects.has(object))return;
+      object.userData.fallMotion={v:v.slice(),w:w.slice()};
+      createAssembly([object]);                      // la pièce seule, sans son ensemble (même si elle est tenue par ses connecteurs)
+    });
+    placementRevision++;
+    return report;
+  }
+
 
   function place(){
     if(pendingAssembly&&lastCandidate&&ghost&&ghost.visible){
@@ -3735,10 +3821,287 @@ const RigidBody=(()=>{
   // Capture : le clic molette n'est consommé que s'il démarre réellement un glissement ; sinon les autres commandes le reçoivent.
   window.addEventListener('pointerdown',event=>{
     if(event.button!==1)return;
-    if(beginSlide(event)){event.preventDefault();event.stopImmediatePropagation();}
+    if(beginSlide(event)||beginPivot(event)){event.preventDefault();event.stopImmediatePropagation();}
   },true);
-  window.addEventListener('mousedown',event=>{if(event.button===1&&slideDrag){event.preventDefault();event.stopImmediatePropagation();}},true);
-  window.addEventListener('auxclick',event=>{if(event.button===1&&slideDrag)event.preventDefault();},true);
+  window.addEventListener('mousedown',event=>{if(event.button===1&&(slideDrag||pivotDrag)){event.preventDefault();event.stopImmediatePropagation();}},true);
+  window.addEventListener('auxclick',event=>{if(event.button===1&&(slideDrag||pivotDrag))event.preventDefault();},true);
+
+  // ======================= Barre / pince : rotation et coulissement (molette) =======================
+  // Une pièce accrochée à une barre (pince sur une poignée, poignée dans une pince : connecteurs « bar » / « clip ») a deux mouvements libres :
+  //  · COULISSER le long de la barre, n'importe où sur sa longueur (pas forcément au centre) ;
+  //  · TOURNER autour de la barre, comme un axe Technic dans son trou.
+  // Clic molette maintenu sur la pièce, puis on bouge la souris : si le mouvement suit la direction de la barre à l'écran, la pièce coulisse ;
+  // sinon elle tourne. Le défilement de la molette au-dessus de la pièce la fait tourner par crans de PIVOT_WHEEL_STEP.
+  // Tout ce qui lui est rigidement lié suit. Le mouvement s'arrête au premier contact avec une autre pièce, le joueur, le relief ou une brique
+  // du monde ; la pièce porteuse de la barre reste un obstacle (seul un « couloir » autour de la barre est libre, voir collides()).
+  const PIVOT_STEP=Math.PI/36,PIVOT_RANGE=Math.PI,PIVOT_WHEEL_STEP=Math.PI/12,PIVOT_CORRIDOR=.6,PIVOT_MAX_PARTS=80;
+  const PIVOT_DECIDE_PX=7,PIVOT_AXIS_COS=.7;   // seuil de décision (pixels) et cosinus minimal entre le geste et la barre à l'écran pour coulisser
+  let pivotDrag=null;
+  const _pv=new THREE.Vector3();
+
+  // Accroches barre / pince entre pièces posées : {barObject, clipObject, bar, clip, dir, point, ends}
+  function pivotEdgesOf(objects){
+    const bars=[],clips=[];
+    objects.forEach(object=>cachedConnectorRecords(object).forEach(r=>{
+      const c=r.connector;
+      if(c.type==='bar'&&c.role==='output')bars.push(r);
+      else if(c.type==='clip'&&c.role==='input')clips.push(r);
+    }));
+    const edges=[],seen=new Set(),fmt=v=>Math.round(v*50);
+    for(const b of bars)for(const c of clips){
+      if(b.object===c.object||!BrickConnectors.canConnect(b.connector,c.connector)||!gripLinked(b,c))continue;
+      const key=b.object.id+'|'+c.object.id+'|'+[fmt(b.position.x),fmt(b.position.y),fmt(b.position.z)].join(',')+'|'+[fmt(c.position.x),fmt(c.position.y),fmt(c.position.z)].join(',');
+      if(seen.has(key))continue;seen.add(key);
+      const end=b.position.clone().addScaledVector(b.axis,-(b.connector.depth||0));
+      edges.push({barObject:b.object,clipObject:c.object,bar:b,clip:c,dir:b.axis.clone().normalize(),point:c.position.clone(),ends:[b.position.clone(),end]});
+    }
+    return edges;
+  }
+  const samePivotLine=(a,b)=>Math.abs(a.dir.dot(b.dir))>=PIVOT_PARALLEL&&
+    b.point.clone().sub(a.point).addScaledVector(a.dir,-b.point.clone().sub(a.point).dot(a.dir)).length()<=PIVOT_LATERAL;
+
+  // Prépare un geste : renvoie l'état (modes 'rotate' / 'slide' à préparer avec prepare(mode)), ou {reason}.
+  function planPivot(object,point){
+    const objects=[...placed.values()].filter(o=>o.parent===scene&&!dynamicObjects.has(o)&&!activeDynamic.has(o));
+    const edges=pivotEdgesOf(objects),mine=edges.filter(e=>e.barObject===object||e.clipObject===object);
+    if(!mine.length)return {reason:'cette pièce n\u2019est pas accrochée à une barre'};
+    let main=mine[0],best=Infinity;
+    mine.forEach(e=>{const d=segmentDistance(point,e.ends[0],e.ends[1]);if(d<best){best=d;main=e;}});
+    const line=main,axisDir=main.dir.clone(),pivotPoint=main.point.clone();
+
+    // Pièces entraînées : liaisons rigides (tenons / creux…), SANS les accroches barre / pince ; les accroches d'une autre droite et les
+    // liaisons coulissantes sont traitées comme rigides (la pièce ne peut pas bouger librement si elle est aussi tenue ailleurs).
+    const records=[];objects.forEach(o=>cachedConnectorRecords(o).forEach(r=>records.push(r)));
+    const grid=recordGrid(records),parent=new Map(objects.map(o=>[o,o]));
+    const find=o=>{let r=o;while(parent.get(r)!==r)r=parent.get(r);while(parent.get(o)!==r){const n=parent.get(o);parent.set(o,r);o=n;}return r;};
+    const join=(a,b)=>{const ra=find(a),rb=find(b);if(ra!==rb)parent.set(ra,rb);};
+    const isGrip=c=>c.type==='bar'||c.type==='clip';
+    records.forEach(a=>forNearbyRecords(grid,a.position,b=>{
+      if(a.object===b.object||isGrip(a.connector)&&isGrip(b.connector))return false;
+      if(recordsLinked(a,b,LINK_FLOOR,LINK_PAD))join(a.object,b.object);
+      return false;
+    }));
+    edges.forEach(e=>{if(!samePivotLine(line,e))join(e.barObject,e.clipObject);});
+    slideEdgesOf(objects).forEach(e=>join(e.rodObject,e.holeObject));
+    // Un côté de l'articulation = un ensemble de pièces rigidement liées. Les accroches de la même droite qui n'ont qu'UN bout dans l'ensemble le
+    // retiennent (`holders`) ; l'autre bout = pièces porteuses (`hosts`). Les deux côtés d'une charnière tournent l'un par rapport à l'autre de
+    // façon équivalente : on fait donc tourner le côté le plus PETIT (la branche), jamais la voiture entière.
+    const sideOf=root=>{
+      const moving=objects.filter(o=>find(o)===root),movingSet=new Set(moving),hosts=new Set(),holders=[];
+      let loop=false;
+      for(const e of edges){
+        if(!samePivotLine(line,e))continue;
+        const barIn=movingSet.has(e.barObject),clipIn=movingSet.has(e.clipObject);
+        if(barIn&&clipIn){loop=true;break;}
+        if(barIn||clipIn){holders.push({e,clipIn});hosts.add(barIn?e.clipObject:e.barObject);}
+      }
+      return {root,moving,movingSet,hosts,holders,loop};
+    };
+    let side=sideOf(find(object));
+    if(side.loop)return {reason:'les pièces forment une boucle : rien ne peut bouger'};
+    if(!side.hosts.size)return {reason:'aucune accroche à une barre'};
+    // Pièce cliquée rigidement liée à un grand ensemble (ex. une voiture) : si l'autre côté de la barre est une branche plus petite, c'est elle qui tourne.
+    for(const hostRoot of new Set([...side.hosts].map(find))){
+      if(hostRoot===side.root)continue;
+      const alt=sideOf(hostRoot);
+      if(!alt.loop&&alt.hosts.size&&alt.moving.length<side.moving.length)side=alt;
+    }
+    const {moving,movingSet,hosts,holders}=side;
+    if(moving.length>PIVOT_MAX_PARTS)return {reason:'trop de pièces liées ('+moving.length+')'};
+
+    // Course le long de la barre : la pince doit rester dans le tronçon de la barre (union des moitiés ± d'une même pièce sur cette droite).
+    const spans=new Map();
+    objects.forEach(o=>cachedConnectorRecords(o).forEach(r=>{
+      const c=r.connector;
+      if(c.type!=='bar'||c.role!=='output'||Math.abs(r.axis.dot(axisDir))<PIVOT_PARALLEL)return;
+      const diff=r.position.clone().sub(pivotPoint),along=diff.dot(axisDir);
+      if(diff.addScaledVector(axisDir,-along).length()>PIVOT_LATERAL)return;
+      const other=along-(c.depth||0)*r.axis.dot(axisDir),span=spans.get(o)||[Infinity,-Infinity];
+      span[0]=Math.min(span[0],along,other);span[1]=Math.max(span[1],along,other);spans.set(o,span);
+    }));
+    let slideMin=-SLIDE_RANGE,slideMax=SLIDE_RANGE;
+    holders.forEach(({e,clipIn})=>{
+      const span=spans.get(e.barObject);if(!span)return;
+      const ca=e.clip.position.clone().sub(pivotPoint).dot(axisDir);
+      const lo=clipIn?span[0]+GRIP_END_MARGIN-ca:ca-span[1]+GRIP_END_MARGIN,hi=clipIn?span[1]-GRIP_END_MARGIN-ca:ca-span[0]-GRIP_END_MARGIN;
+      slideMin=Math.max(slideMin,lo);slideMax=Math.min(slideMax,hi);
+    });
+    slideMin=Math.min(0,slideMin);slideMax=Math.max(0,slideMax);
+
+    const start=new Map(moving.map(o=>[o,o.matrixWorld.clone()]));
+    const base=createCollisionContext();
+    const makeContexts=radius=>{
+      const corridor=new Map();
+      if(radius>0)hosts.forEach(h=>corridor.set(h,{point:pivotPoint,dir:axisDir,radius}));
+      return new Map(moving.map(o=>[o,{...base,freeGround:true,pivotCorridor:corridor,
+        obstacles:base.obstacles.filter(ob=>!movingSet.has(ob.object)&&(radius>0||!hosts.has(ob.object)))}]));
+    };
+    let contexts=makeContexts(PIVOT_CORRIDOR);
+    const matrix=new THREE.Matrix4(),motion=new THREE.Matrix4(),toOrigin=new THREE.Matrix4().makeTranslation(-pivotPoint.x,-pivotPoint.y,-pivotPoint.z),
+      fromOrigin=new THREE.Matrix4().makeTranslation(pivotPoint.x,pivotPoint.y,pivotPoint.z);
+    const place=m=>moving.forEach(o=>{
+      m.clone().multiply(start.get(o)).decompose(o.position,o.quaternion,o.scale);
+      o.updateMatrix();o.updateMatrixWorld(true);
+    });
+    const apply={
+      rotate:angle=>{motion.makeRotationAxis(axisDir,angle);matrix.copy(fromOrigin).multiply(motion).multiply(toOrigin);place(matrix);},
+      slide:distance=>{matrix.makeTranslation(axisDir.x*distance,axisDir.y*distance,axisDir.z*distance);place(matrix);}
+    };
+    const blockedAt=(mode,value)=>{
+      apply[mode](value);
+      for(const o of moving){rejectReason='';if(collides(o,null,null,null,contexts.get(o)))return rejectReason||'collision';}
+      return '';
+    };
+    // Une pose « à la limite » peut déjà frôler la pièce porteuse : on élargit le couloir, puis, en dernier recours, on l'ignore.
+    let baseline=blockedAt('rotate',0);
+    if(baseline){contexts=makeContexts(PIVOT_CORRIDOR*1.6);baseline=blockedAt('rotate',0);}
+    if(baseline){contexts=makeContexts(0);baseline=blockedAt('rotate',0);}
+    if(baseline){apply.rotate(0);return {reason:'la pièce est déjà en contact avec '+baseline};}
+    const limit=(mode,sign,step,max)=>{
+      let free=0,hit=null;
+      for(let t=step;t<=max+1e-6;t+=step){if(blockedAt(mode,sign*t)){hit=t;break;}free=t;}
+      if(hit===null){if(free<max-1e-6&&!blockedAt(mode,sign*max))free=max;return free;}
+      let lo=free,hi=hit;
+      for(let i=0;i<6;i++){const mid=(lo+hi)/2;if(blockedAt(mode,sign*mid))hi=mid;else lo=mid;}
+      return lo;
+    };
+    const plan={objects:moving,dir:axisDir,pivot:pivotPoint,point:point.clone(),main,mode:null,t:0,tmin:0,tmax:0,
+      apply:null,
+      // Calcule la course du mode choisi (coûteux : une collision par pas), puis remet la pièce en place.
+      prepare(mode){
+        const step=mode==='rotate'?PIVOT_STEP:SLIDE_STEP,max=mode==='rotate'?[PIVOT_RANGE,PIVOT_RANGE]:[-slideMin,slideMax];
+        plan.tmin=-limit(mode,-1,step,max[0]);plan.tmax=limit(mode,1,step,max[1]);
+        plan.apply=apply[mode];plan.apply(0);plan.mode=mode;plan.t=0;
+      }};
+    return plan;
+  }
+
+  // Angle (autour de la barre) du point où le rayon de la souris perce le plan perpendiculaire à la barre ; null si la barre est vue de profil.
+  function pivotAngle(ray,drag){
+    const denominator=ray.direction.dot(drag.dir);
+    if(Math.abs(denominator)<.2)return null;
+    const t=_pv.subVectors(drag.pivot,ray.origin).dot(drag.dir)/denominator;
+    if(!(t>0))return null;
+    const hit=ray.at(t,new THREE.Vector3()).sub(drag.pivot);
+    if(!drag.u){
+      drag.u=Math.abs(drag.dir.y)<.9?new THREE.Vector3(0,1,0).cross(drag.dir).normalize():new THREE.Vector3(1,0,0).cross(drag.dir).normalize();
+      drag.w=new THREE.Vector3().crossVectors(drag.dir,drag.u).normalize();
+    }
+    return Math.atan2(hit.dot(drag.w),hit.dot(drag.u));
+  }
+  function commitPivot(plan){
+    plan.objects.forEach(o=>placedCollisionData.delete(o));
+    placementRevision++;lastCandidate=null;lastGhostState='';
+  }
+  function clientRay(x,y){
+    const rect=renderer.domElement.getBoundingClientRect();
+    slideRaycaster.setFromCamera(new THREE.Vector2(((x-rect.left)/rect.width)*2-1,-((y-rect.top)/rect.height)*2+1),cam);
+    return slideRaycaster.ray;
+  }
+  // Le geste (dx, dy en pixels) suit-il la direction de la barre à l'écran ? Barre vue de bout : non (on tourne).
+  function followsAxis(drag,dx,dy){
+    const rect=renderer.domElement.getBoundingClientRect();
+    const toPixels=p=>{const q=p.clone().project(cam);return [(q.x+1)/2*rect.width,(1-q.y)/2*rect.height];};
+    const a=toPixels(drag.point),b=toPixels(drag.point.clone().add(drag.dir));
+    const ax=b[0]-a[0],ay=b[1]-a[1],axisLength=Math.hypot(ax,ay),moveLength=Math.hypot(dx,dy);
+    if(axisLength<6||moveLength<1e-6)return false;
+    return Math.abs(dx*ax+dy*ay)/(axisLength*moveLength)>=PIVOT_AXIS_COS;
+  }
+
+  function beginPivot(event){
+    if(typeof build==='undefined'||!build||slideDrag||pivotDrag||!placed.size)return false;
+    const el=typeof renderer!=='undefined'&&renderer.domElement;
+    if(!el||event.target!==el)return false;
+    const hit=(clientRay(event.clientX,event.clientY),pickPartHit(slideRaycaster));
+    if(!hit)return false;
+    const brickHit=rayWorldBricks(slideRaycaster.ray,90),terrainHit=rayTerrain(slideRaycaster.ray,90);
+    if((brickHit&&brickHit.t<hit.distance-.02)||(terrainHit&&terrainHit.t<hit.distance-.02))return false;
+    const object=rootPart(hit.object);
+    if(!object||object.parent!==scene)return false;
+    const plan=planPivot(object,hit.point);
+    if(plan.reason){console.info('[Barre] '+object.userData.partName+' : '+plan.reason+'.');return false;}
+    plan.startX=event.clientX;plan.startY=event.clientY;plan.pointerId=event.pointerId;
+    pivotDrag=plan;
+    console.info('[Barre] '+object.userData.partName+' : '+plan.objects.length+' pièce(s) mobile(s) autour de la barre.');
+    lastCandidate=null;lastGhostState='';
+    if(ghost)ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);
+    el.style.cursor='grabbing';
+    window.addEventListener('pointermove',onPivotMove,true);
+    window.addEventListener('pointerup',onPivotUp,true);
+    window.addEventListener('pointercancel',onPivotUp,true);
+    window.addEventListener('blur',onPivotUp);
+    buildHint('Barre : suis la barre pour coulisser, va en travers pour tourner',2500);
+    return true;
+  }
+  function onPivotMove(event){
+    const drag=pivotDrag;if(!drag)return;
+    if(!drag.mode){
+      // Décision : la direction du premier mouvement franc fixe le mode pour tout le geste.
+      const dx=event.clientX-drag.startX,dy=event.clientY-drag.startY;
+      if(Math.hypot(dx,dy)<PIVOT_DECIDE_PX)return;
+      const mode=followsAxis(drag,dx,dy)?'slide':'rotate';
+      drag.prepare(mode);
+      const ray=clientRay(drag.startX,drag.startY);                        // références prises au point de départ : pas de saut
+      if(mode==='slide')drag.sGrab=axisParam(ray,drag.point,drag.dir);
+      else{drag.last=pivotAngle(ray,drag);drag.total=0;}
+      buildHint(mode==='slide'?'Coulissement le long de la barre':'Rotation autour de la barre',1200);
+      console.info('[Barre] '+(mode==='slide'?'coulissement':'rotation')+' : '+(mode==='slide'?drag.tmin.toFixed(2)+' … '+drag.tmax.toFixed(2)+' tenons':(drag.tmin*180/Math.PI).toFixed(0)+'° … '+(drag.tmax*180/Math.PI).toFixed(0)+'°'));
+    }
+    const ray=clientRay(event.clientX,event.clientY);
+    let t;
+    if(drag.mode==='slide'){
+      const s=axisParam(ray,drag.point,drag.dir);
+      if(s===null)return;
+      if(drag.sGrab===null||drag.sGrab===undefined){drag.sGrab=s;return;}
+      t=s-drag.sGrab;
+    }else{
+      const angle=pivotAngle(ray,drag);
+      if(angle===null)return;
+      if(drag.last===null||drag.last===undefined){drag.last=angle;return;}
+      let delta=angle-drag.last;                                           // cumul continu : pas de saut à ±180°
+      if(delta>Math.PI)delta-=2*Math.PI;else if(delta<-Math.PI)delta+=2*Math.PI;
+      drag.last=angle;drag.total+=delta;t=drag.total;
+    }
+    t=Math.max(drag.tmin,Math.min(drag.tmax,t));
+    if(Math.abs(t-drag.t)<1e-4)return;
+    drag.t=t;drag.apply(t);
+    drag.objects.forEach(o=>placedCollisionData.delete(o));
+    placementRevision++;
+  }
+  function onPivotUp(event){
+    const drag=pivotDrag;if(!drag)return;
+    if(event&&event.type!=='blur'&&event.pointerId!==undefined&&event.pointerId!==drag.pointerId)return;
+    pivotDrag=null;
+    window.removeEventListener('pointermove',onPivotMove,true);
+    window.removeEventListener('pointerup',onPivotUp,true);
+    window.removeEventListener('pointercancel',onPivotUp,true);
+    window.removeEventListener('blur',onPivotUp);
+    try{renderer.domElement.style.cursor='';}catch(_){}
+    if(!drag.mode)drag.objects.forEach(o=>{o.updateMatrixWorld(true);});    // simple clic : rien n'a bougé
+    commitPivot(drag);
+    settleSoon(60);
+  }
+
+  // Molette (défilement) au-dessus d'une pièce accrochée à une barre : rotation par crans. Les autres pièces laissent la molette aux autres commandes.
+  window.addEventListener('wheel',event=>{
+    if(typeof build==='undefined'||!build||eyedropper||slideDrag||pivotDrag||event.ctrlKey||event.metaKey||!placed.size)return;
+    const el=typeof renderer!=='undefined'&&renderer.domElement;
+    if(!el||event.target!==el||!event.deltaY)return;
+    const hit=(clientRay(event.clientX,event.clientY),pickPartHit(slideRaycaster));
+    if(!hit)return;
+    const object=rootPart(hit.object);
+    if(!object||object.parent!==scene||!placed.has(object.userData.placementId))return;
+    if(!(object.userData.partConnectors||[]).some(c=>c.type==='bar'||c.type==='clip'))return;     // vérification bon marché avant de planifier
+    const brickHit=rayWorldBricks(slideRaycaster.ray,90),terrainHit=rayTerrain(slideRaycaster.ray,90);
+    if((brickHit&&brickHit.t<hit.distance-.02)||(terrainHit&&terrainHit.t<hit.distance-.02))return;
+    const plan=planPivot(object,hit.point);
+    if(plan.reason)return;                                                                       // pas accrochée : la molette garde son rôle habituel
+    event.preventDefault();event.stopImmediatePropagation();
+    plan.prepare('rotate');
+    const wanted=(event.deltaY>0?1:-1)*PIVOT_WHEEL_STEP,t=Math.max(plan.tmin,Math.min(plan.tmax,wanted));
+    if(Math.abs(t)<1e-4){plan.apply(0);hintHoldUntil=performance.now()+1200;buildHint('Rotation bloquée par une autre pièce',1200);return;}
+    plan.apply(t);commitPivot(plan);settleSoon(60);
+  },{capture:true,passive:false});
 
   // ======================= Pipette (touche I) =======================
   // I arme la pipette : le prochain clic sur une pièce posée, une brique du monde ou le relief sélectionne la même pièce
@@ -3891,9 +4254,9 @@ const RigidBody=(()=>{
     initialize,list,select,selectIndex,selectedPart,previewObject,
     getPlacedObjects(){return [...placed.values()];},
     getConnectedParts:connectedPartsOf,
-    isSliding(){return !!slideDrag;},
+    isSliding(){return !!(slideDrag||pivotDrag);},
     getStaticGroundHeight:staticGroundHeight,
-    refreshObjects,setDynamic,settle,
+    refreshObjects,setDynamic,settle,impactParts,isDynamic:o=>!!o&&(dynamicObjects.has(o)||activeDynamic.has(o)),
     describeBody,getWorld:currentWorld,RigidBody,
     toggleEyedropper(){setEyedropper(!eyedropper);return eyedropper;},isEyedropper(){return eyedropper;},
     renderOptions,refreshOptions,updateGhost,updatePhysics,

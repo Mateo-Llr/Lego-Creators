@@ -12778,7 +12778,41 @@
       "name": "Plate  1 x  2 with Round Ends and 2 Open Studs",
       "category": "Plaques",
       "file": "35480.dat",
-      "library": "official"
+      "library": "official",
+      "connectors": [
+        {
+          "type": "socket",
+          "role": "input",
+          "position": [
+            -10,
+            8,
+            0
+          ],
+          "axis": [
+            0,
+            1,
+            0
+          ],
+          "radius": 6,
+          "depth": 4
+        },
+        {
+          "type": "socket",
+          "role": "input",
+          "position": [
+            10,
+            8,
+            0
+          ],
+          "axis": [
+            0,
+            1,
+            0
+          ],
+          "radius": 6,
+          "depth": 4
+        }
+      ]
     },
     {
       "id": "3665a",
@@ -14437,6 +14471,167 @@
       "name": "Plate  2 x  2 with Horizontal T-Bar Below",
       "category": "Plaques",
       "file": "5066.dat",
+      "library": "official"
+    },
+    {
+      "id": "77850",
+      "name": "Plate  1 x  3 with Round Ends and  3 Open Studs",
+      "category": "Plaques",
+      "file": "77850.dat",
+      "library": "official"
+    },
+    {
+      "id": "32124",
+      "name": "Technic Rotor  2 Blade with 4 Studs",
+      "category": "Pièces spéciales",
+      "file": "32124.dat",
+      "library": "official"
+    },
+    {
+      "id": "78329",
+      "name": "Plate  1 x  5",
+      "category": "Plaques",
+      "file": "78329.dat",
+      "library": "official"
+    },
+    {
+      "id": "10314",
+      "name": "Brick  1 x  4 x  1.333 with Curved Top without Understuds",
+      "category": "Briques",
+      "file": "10314.dat",
+      "library": "official"
+    },
+    {
+      "id": "11291",
+      "name": "Wedge  3 x  4 x  0.667 Cutout",
+      "category": "Pièces spéciales",
+      "file": "11291.dat",
+      "library": "official"
+    },
+    {
+      "id": "22889",
+      "name": "Slope Brick 45  6 x  2 Double Inverted with Open Centre",
+      "category": "Briques",
+      "file": "22889.dat",
+      "library": "official"
+    },
+    {
+      "id": "24326",
+      "name": "Car Base  4 x  4 x  0.667 with 4 Wheel Pins",
+      "category": "Pièces spéciales",
+      "file": "24326.dat",
+      "library": "official"
+    },
+    {
+      "id": "2436a",
+      "name": "Bracket  1 x  2 -  1 x  4 with Square Corners",
+      "category": "Supports et équerres",
+      "file": "2436a.dat",
+      "library": "official"
+    },
+    {
+      "id": "30136",
+      "name": "Brick  1 x  2 Log",
+      "category": "Briques",
+      "file": "30136.dat",
+      "library": "official"
+    },
+    {
+      "id": "50949",
+      "name": "Plate  1 x  2 with Racer Grille 4 x 1 x 2/3",
+      "category": "Plaques",
+      "file": "50949.dat",
+      "library": "official"
+    },
+    {
+      "id": "60477",
+      "name": "Slope Brick 18  4 x  1",
+      "category": "Briques",
+      "file": "60477.dat",
+      "library": "official"
+    },
+    {
+      "id": "65202",
+      "name": "Car Base  6 x 10 x with 2 x 4 Recessed Centre",
+      "category": "Pièces spéciales",
+      "file": "65202.dat",
+      "library": "official"
+    },
+    {
+      "id": "98834",
+      "name": "Vehicle Spoiler  2 x  4 with Handle",
+      "category": "Pièces spéciales",
+      "file": "98834.dat",
+      "library": "official"
+    },
+    {
+      "id": "28326",
+      "name": "Car Mudguard  4 x  3 x  1",
+      "category": "Pièces spéciales",
+      "file": "28326.dat",
+      "library": "official"
+    },
+    {
+      "id": "24246",
+      "name": "Tile  1 x  1 with Rounded End",
+      "category": "Tuiles",
+      "file": "24246.dat",
+      "library": "official"
+    },
+    {
+      "id": "93609",
+      "name": "Arm Skeleton with Horizontal Clip Bent 56.31",
+      "category": "Pièces spéciales",
+      "file": "93609.dat",
+      "library": "official"
+    },
+    {
+      "id": "10202",
+      "name": "Tile  6 x  6 with Groove and Underside Studs",
+      "category": "Tuiles",
+      "file": "10202.dat",
+      "library": "official"
+    },
+    {
+      "id": "1871",
+      "name": "Brick  1 x  1 x  1.333 Round Quarter Dome with Curved Top",
+      "category": "Briques",
+      "file": "1871.dat",
+      "library": "official"
+    },
+    {
+      "id": "32531a",
+      "name": "Technic Brick  4 x  6 with Open Centre  2 x  4 with Cross Underside Studs",
+      "category": "Briques",
+      "file": "32531a.dat",
+      "library": "official"
+    },
+    {
+      "id": "3385",
+      "name": "Car Base  6 x 12 with  5 x  6 Recessed Centre and Studs on Sides",
+      "category": "Pièces spéciales",
+      "file": "3385.dat",
+      "library": "official"
+    },
+    {
+      "id": "3504",
+      "name": "Wedge  2 x  5 Straight Left",
+      "category": "Pièces spéciales",
+      "file": "3504.dat",
+      "library": "official"
+    },
+    {
+      "id": "35044",
+      "name": "Plate  4 x  4 with  3 x  3 Quarter Circle Cutout",
+      "category": "Plaques",
+      "file": "35044.dat",
+      "library": "official"
+    },
+    {
+      "id": "3505",
+      "name": "Wedge  2 x  5 Straight Right",
+      "category": "Pièces spéciales",
+      "file": "3505.dat",
       "library": "official"
     }
   ]
