@@ -16,6 +16,11 @@
 // Repère : celui du fichier LDraw (Y vers le bas), identique à celui de BrickConnectors.analyze().
 // Convention (identique à connectors.js) : un tenon / axe est positionné à son BOUT, axe sortant ;
 // un trou à son OUVERTURE, axe sortant ; `depth` = longueur d'emboîtement.
+//
+// Tenon OUVERT (stud2 / stud2a : 35480, 77850, 85861…) : son alésage Ø8 traverse la plaque, donc le maillage ne voit sous le tenon aucun
+// plafond au centre de la position de grille et la détection par rayons (connectors.js) rejette le creux d'emboîtement. Le .dat, lui,
+// le décrit sans ambiguïté : un cylindre de rayon 6 INVERTI (0 BFC INVERTNEXT + n-4cylo / n-4cyli), coaxial au tenon et situé derrière
+// sa base = la paroi du creux. Il donne l'ouverture, le sens et la profondeur exacts du creux (voir `pockets` dans scan()).
 // ==========================================================================
 (()=>{
   'use strict';
@@ -38,7 +43,6 @@
 
   // ---------- Primitives reconnues ----------
   const STUD_LEAVES=/^(stud|stud2|stud2a|stud6|stud6a|stud9|stud10|stud13|stud15|stud17)$/;   // tenon rond Ø12 (hauteur 4) : plein, ouvert, tronqué
-  const OPEN_STUD_LEAF=/^stud2a?$/;                              // tenon OUVERT : son alésage (rayon 4) traverse la plaque de part en part → creux de dessous à déclarer (voir « creux sous tenon ouvert »)
   const AXLE_LEAF=/^axle$/;
 // Bibliothèque LDraw 2025-09 : les axes (3705, 3706…) ne sont plus un axle.dat étiré mais DEUX embouts biseautés axleend2.dat (un à chaque bout,
 // origine = bout de l'axe, fût vers +Y local) + un axlehol8.dat étiré (arêtes seules). La longueur de l'axe = distance entre les deux embouts.
@@ -46,6 +50,9 @@ const AXLEEND_LEAF=/^axleend2$/;                                    // axe en cr
   const AXLEHOLE_LEAF=/^(axlehole|axlehol4|axlehol5|axl2hole|axl3hole|axl4hole)$/;
 const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un trou d'axe est tracé par ≥ 3 dents (engrenages coniques 6589…)        // trou d'axe, Y 0→1 (axlehol2/3/6/7/8/9 = simples arêtes décoratives)
   const PEGHOLE_LEAF=/^peghole$/;                              // lamage d'un trou de pion (ouverture), creuse vers +Y
+  const OPEN_STUD_LEAF=/^stud2a?$/;                              // tenon OUVERT (alésage Ø8) : le creux situé derrière lui est décrit par un cylindre inversé (voir pockets)
+  const POCKET_WALL_LEAF=/^\d-\dcyl[io]$/;                       // paroi cylindrique n/4 de tour ; inversée (INVERTNEXT) = face vers l'axe = creux
+  const POCKET_RADIUS=6,POCKET_MIN_DEPTH=3.5,POCKET_MAX_GAP=12;   // creux de tenon Ø12 ; profondeur mini ; distance maxi entre la base du tenon et le haut du creux
   const UNDERSIDE_TUBE_LEAF=/^stud4a?$/;                        // tube creux System sous la pièce : ouverture à y=-4, fût vers +Y local
   const PIN_LEAF=/^(connect\d*|confric\w*)$/;                  // demi-pion Technic (collerette en y=0, bout en y<0)
   // Décor / volumes seuls : inutile d'y descendre (aucun connecteur dedans).
@@ -63,27 +70,28 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
   const baseName=ref=>ref.replace(/\\/g,'/').split('/').pop().replace(/\.dat$/i,'').toLowerCase();
 
   function parse(text){
-    const out=[];
+    const out=[];let invert=false;                                  // « 0 BFC INVERTNEXT » : la référence suivante est retournée (face vers l'intérieur)
     for(const raw of String(text).split(/\r?\n/)){
       const f=raw.trim().split(/\s+/);
+      if(f[0]==='0'){if(f[1]==='BFC'&&f.includes('INVERTNEXT'))invert=true;continue;}
       if(f[0]!=='1'||f.length<15)continue;
       const n=f.slice(2,14).map(Number);
-      if(n.some(x=>!Number.isFinite(x)))continue;
-      out.push({m:n,ref:f.slice(14).join(' ')});
+      if(n.some(x=>!Number.isFinite(x))){invert=false;continue;}
+      out.push({m:n,ref:f.slice(14).join(' '),invert});invert=false;
     }
     return out;
   }
 
   async function scan(text,resolve,options={}){
     const maxDepth=options.maxDepth||14,cache=new Map(),bboxCache=new Map();
-    const pegholes=[],found=[],unknown=new Set(),teeth=new Map(),axleEnds=[],openStuds=[],texts=new Map();
+    const pegholes=[],found=[],unknown=new Set(),teeth=new Map(),axleEnds=[],openStuds=[],pocketWalls=[];
     let studCount=0;
 
     const lines=async ref=>{
       const key=ref.replace(/\\/g,'/').toLowerCase();
       if(cache.has(key))return cache.get(key);
       let t=null;try{t=await resolve(ref);}catch(_){}
-      const p=t?parse(t):null;cache.set(key,p);if(!p)unknown.add(key);else texts.set(key,t);return p;
+      const p=t?parse(t):null;cache.set(key,p);if(!p)unknown.add(key);return p;
     };
 
     // Bout d'un pion (y minimal de la primitive), mesuré une fois par primitive.
@@ -109,16 +117,19 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
       bboxCache.set(key,tip);return tip;
     }
 
-    async function visit(ls,M,depth){
+    async function visit(ls,M,depth,inv=false){
       if(depth>maxDepth)return;
       for(const l of ls){
         const C=mul(M,[l.m[0],l.m[1],l.m[2],...l.m.slice(3)]);
         const name=baseName(l.ref);
         const sy=len(dir(C,0,1,0));
+        const flip=inv!==!!l.invert;                                  // face vers l'intérieur : nombre impair de INVERTNEXT sur le chemin (une matrice miroir ne change pas le côté physique)
         if(STUD_LEAVES.test(name)){
           studCount++;
           found.push({type:'stud',role:'output',position:point(C,0,-4,0),axis:unit(dir(C,0,-1,0)),radius:6,depth:4*sy,source:name});
-          if(OPEN_STUD_LEAF.test(name))openStuds.push({base:point(C,0,0,0),up:unit(dir(C,0,-1,0))});   // creux de dessous décidé après le scan (voir plus bas)
+          if(OPEN_STUD_LEAF.test(name))openStuds.push({base:point(C,0,0,0),axis:unit(dir(C,0,-1,0))});
+        }else if(POCKET_WALL_LEAF.test(name)&&flip&&Math.abs(len(dir(C,1,0,0))-POCKET_RADIUS)<.05&&Math.abs(len(dir(C,0,0,1))-POCKET_RADIUS)<.05){
+          pocketWalls.push({p0:point(C,0,0,0),p1:point(C,0,1,0),length:sy});
         }else if(AXLE_LEAF.test(name)){
           const L=sy,a=unit(dir(C,0,1,0));
           found.push({type:'axle',role:'output',rod:true,position:point(C,0,0,0),axis:a.map(x=>-x),radius:6,depth:L,source:name});
@@ -147,46 +158,23 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
           // rien : tube, Duplo, volume, décor
         }else{
           const sub=await lines(l.ref);
-          if(sub)await visit(sub,C,depth+1);
+          if(sub)await visit(sub,C,depth+1,flip);
         }
       }
     }
     await visit(parse(text),IDENT,0);
 
-    // Creux sous tenon ouvert (35480, 77850, 85861…) : l'alésage du tenon traverse la plaque, le maillage ne voit alors aucun plafond sous lui
-    // et rejette le creux. On ne le déclare QUE si la pièce est une plaque simple, vérifiée sur sa géométrie réelle : tous les sommets (hors tenons)
-    // tiennent sur 8 LDU le long de l'axe du tenon, et la base du tenon est sur la face la plus haute. Sinon (fond de 4 LDU d'un châssis, tenon latéral
-    // sur une paroi, tenon à mi-hauteur…) le « dessous » n'est pas à 8 LDU et un creux déclaré serait faux (3385 : 42 faux creux, poses refusées).
-    // Géométrie illisible (sous-fichier manquant) : on ne déclare rien. Marqué « underStud » : merge() ne le garde que si le maillage n'a rien trouvé.
-    if(openStuds.length&&!unknown.size){
-      const verts=[],seen=new Set();
-      const geo=async(ref,M,depth)=>{
-        if(depth>maxDepth)return;
-        const key=ref&&ref.replace(/\\/g,'/').toLowerCase();
-        if(ref&&!cache.has(key))await lines(ref);
-        const t=ref?texts.get(key):text;if(!t)return;
-        for(const raw of t.split(/\r?\n/)){
-          const f=raw.trim().split(/\s+/),k=f[0];
-          if(k==='1'&&f.length>=15){
-            const n=f.slice(2,14).map(Number);if(n.some(x=>!Number.isFinite(x)))continue;
-            const r=f.slice(14).join(' '),b=baseName(r);
-            if(STUD_LEAVES.test(b)||UNDERSIDE_TUBE_LEAF.test(b)||PIN_LEAF.test(b))continue;   // tenons, tubes, pions : pas la coque de la plaque
-            await geo(r,mul(M,n),depth+1);
-          }else if(k==='2'||k==='3'||k==='4'||k==='5'){
-            const nv=k==='2'||k==='5'?2:+k;
-            const c=f.slice(2,2+3*nv).map(Number);
-            if(c.length===3*nv&&c.every(Number.isFinite))for(let i=0;i<nv;i++)verts.push(point(M,c[3*i],c[3*i+1],c[3*i+2]));
-          }
-        }
-      };
-      await geo(null,IDENT,0);
-      openStuds.forEach(o=>{
-        const k=[0,1,2].find(i=>Math.abs(Math.abs(o.up[i])-1)<1e-3);if(k===undefined||!verts.length)return;
-        const sg=o.up[k],ts=verts.map(v=>v[k]*sg),top=Math.max(...ts),bottom=Math.min(...ts),baseT=o.base[k]*sg;
-        if(Math.abs(baseT-top)>.5||Math.abs((top-bottom)-8)>.5)return;
-        const down=o.up.map(x=>-x);
-        found.push({type:'socket',role:'input',hole:true,underStud:true,position:o.base.map((v,i)=>v+down[i]*8),axis:down,radius:6,depth:4,source:'stud2-underside'});
-      });
+    // Creux sous un tenon ouvert : paroi cylindrique inversée de rayon 6, coaxiale au tenon et DERRIÈRE sa base.
+    // L'ouverture est l'extrémité de la paroi la plus éloignée de la base du tenon ; elle regarde à l'opposé du tenon ; profondeur = hauteur de la paroi.
+    const dot3=(u,v)=>u[0]*v[0]+u[1]*v[1]+u[2]*v[2];
+    for(const o of openStuds)for(const w of pocketWalls){
+      const wa=unit([w.p1[0]-w.p0[0],w.p1[1]-w.p0[1],w.p1[2]-w.p0[2]]);
+      if(Math.abs(Math.abs(dot3(wa,o.axis))-1)>1e-3||w.length<POCKET_MIN_DEPTH)continue;
+      const rel=[w.p0[0]-o.base[0],w.p0[1]-o.base[1],w.p0[2]-o.base[2]],s0=dot3(rel,o.axis);
+      if(len(rel.map((v,i)=>v-s0*o.axis[i]))>.5)continue;                       // pas sur l'axe du tenon
+      const s1=s0+dot3(wa,o.axis)*w.length,near=Math.max(s0,s1),far=Math.min(s0,s1);
+      if(near>.5||near<-POCKET_MAX_GAP)continue;                                // devant la base ou trop loin derrière : pas le creux de ce tenon
+      found.push({type:'socket',role:'input',position:o.base.map((v,i)=>v+o.axis[i]*far),axis:o.axis.map(x=>-x),radius:6,depth:w.length,source:'open-stud-pocket'});
     }
 
     // Embouts d'axe : profondeur = distance jusqu'à l'embout opposé, aligné et tourné en sens inverse (axe complet) ; sans vis-à-vis : 8 LDU par défaut.
@@ -223,7 +211,7 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
       const dup=connectors.find(o=>o.type===c.type&&o.role===c.role&&!!o.rod===!!c.rod&&o.axis.every((v,i)=>Math.abs(v-axis[i])<1e-3)&&o.position.every((v,i)=>Math.abs(v-position[i])<.15));
       if(dup){if((c.depth||0)>(dup.depth||0))dup.depth=c.depth;return;}
       connectors.push({name:'src-'+c.type+'-'+connectors.length,face:'source',type:c.type,role:c.role,rod:!!c.rod,hole:!!c.hole,blind:!!c.blind,
-        position,axis,up:upFor(axis),radius:c.radius,diameter:c.radius*2,depth:Math.round((c.depth||0)*1e3)/1e3,confidence:2,undersideTube:!!c.undersideTube,underStud:!!c.underStud,fromSource:true});
+        position,axis,up:upFor(axis),radius:c.radius,diameter:c.radius*2,depth:Math.round((c.depth||0)*1e3)/1e3,confidence:2,undersideTube:!!c.undersideTube,fromSource:true});
     });
     // Pions empilés sur une même droite et dans le même sens (ex. 6558 : confric6 + confric8) : seul le plus long a un sens physique.
     const kept=connectors.filter(c=>!c.rod||c.type!=='stud'||!connectors.some(o=>o!==c&&o.rod&&o.type==='stud'&&
@@ -242,9 +230,6 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
   function merge(analysis,result){
     if(!analysis||!result||!result.connectors.length)return analysis;
     const complete=result.unknown.length===0;
-    // Creux sous tenon ouvert : simple repli, jamais prioritaire sur le maillage (traité en fin de fonction).
-    const fallbacks=result.connectors.filter(c=>c.underStud);
-    result={...result,connectors:result.connectors.filter(c=>!c.underStud)};
     const fams=new Set(result.connectors.map(FAMILY));
     const sourceStuds=result.connectors.filter(c=>FAMILY(c)==='stud');
     // Tenon ouvert (stud2a…) : le maillage voit le trou du sommet comme un « pion » (rod) et un « clip » de rayon 4.
@@ -270,15 +255,7 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
     // Trous borgnes : on garde la profondeur mesurée par le maillage sur la même droite si la source n'en a pas.
     result.connectors.forEach(s=>{if(s.blind&&!s.depth)s.depth=4;});
     analysis.connectors.push(...result.connectors);
-    // Creux sous tenon ouvert : ajouté seulement si le maillage (ou le catalogue) n'a aucun creux à cette ouverture (±5 LDU le long de l'axe ;
-    // le trou du sommet du tenon, 12 LDU plus loin, ne compte pas). Ainsi les pièces déjà bien détectées ne changent pas.
-    let underStud=0;
-    fallbacks.forEach(f=>{
-      const covered=analysis.connectors.some(m=>(m.type==='socket'||m.role==='input'&&m.hole)&&sameLine(f,m)&&
-        Math.abs(m.position.reduce((t,v,i)=>t+(v-f.position[i])*f.axis[i],0))<5);
-      if(!covered){analysis.connectors.push(f);underStud++;}
-    });
-    analysis.sourceScan={studs:result.studCount,unknown:result.unknown,complete,underStud};
+    analysis.sourceScan={studs:result.studCount,unknown:result.unknown,complete};
     return analysis;
   }
 

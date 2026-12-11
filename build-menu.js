@@ -15,7 +15,7 @@
 (()=>{
   'use strict';
   const $=id=>document.getElementById(id);
-  const panel=$('buildPanel'),pieceBtn=$('pieceBtn'),colorBtn=$('colorBtn'),typeHost=$('typeOptions'),
+  const panel=$('buildPanel'),pieceBtn=$('pieceBtn'),colorBtn=$('colorBtn'),typeHost=$('typeOptions'),toolsHost=$('buildToolsHost'),
         caption=$('buildCaption'),closeBtn=$('buildClose'),dot=$('buildTabDot'),bar=$('bar');
   if(!panel||!typeHost||typeof THREE==='undefined'||typeof renderer==='undefined'||!window.BrickBuilder||typeof BrickBuilder.previewObject!=='function'){
     console.warn('[Menu construction] dépendances manquantes.');return;
@@ -35,12 +35,25 @@
   const savePrefs=()=>{try{localStorage.setItem(PREFS_KEY,JSON.stringify(prefs));}catch(_){}};
 
   // ---------- style ----------
+  // Côté de l'écran où le menu est collé : 'right' ou 'left'.
+  const SIDE='right',OPP=SIDE==='right'?'left':'right',SLIDE=SIDE==='right'?'28px':'-28px';
   const CSS=`
-#buildPanel.side-panel{width:min(480px,calc(100vw - 24px));max-width:calc(100vw - 24px);z-index:40}
+/* Panneau pleine hauteur, collé au bord de l'écran. Aucune bordure ni arrondi côté écran (gain de place) :
+   seul le côté qui donne sur le monde a un liseré. */
+#buildPanel.side-panel{position:fixed;top:0;bottom:0;${SIDE}:0;${OPP}:auto;height:auto;max-height:none;margin:0;transform:none;
+  width:min(92vw,clamp(340px,32vw,580px));max-width:none;box-sizing:border-box;z-index:40;overflow:hidden;
+  padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+  border:0;border-${OPP}:3px solid #1e5aa8;border-radius:0;
+  background:linear-gradient(180deg,#141d58 0%,#0c1340 55%,#0a1033 100%);
+  box-shadow:${SIDE==='right'?'-14px':'14px'} 0 36px rgba(0,0,0,.5)}
+#buildPanel.side-panel:not([hidden]){display:flex;flex-direction:column;animation:bm-in .22s ease-out}
+#buildPanel.side-panel>*{flex:none}
+#buildPanel.side-panel>.char-body{flex:1 1 auto;min-height:0;max-height:none;overflow-y:auto}
+@keyframes bm-in{from{transform:translateX(${SLIDE});opacity:0}to{transform:none;opacity:1}}
 #buildPanel[data-size="s"]{--bm-card:84px}
 #buildPanel[data-size="m"]{--bm-card:116px}
 #buildPanel[data-size="l"]{--bm-card:156px}
-#buildPanel .char-body{overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;scrollbar-color:#2c6fe0 transparent}
+#buildPanel .char-body{padding-left:10px;padding-right:10px;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin;scrollbar-color:#2c6fe0 transparent}
 .bm-tools{position:sticky;top:0;z-index:3;display:flex;flex-direction:column;gap:8px;padding:8px 4px 10px;margin:0 -4px 4px;
   background:rgba(10,16,51,.97);border-bottom:2px dotted rgba(255,255,255,.2)}
 .bm-row{display:flex;gap:8px;align-items:center}
@@ -58,16 +71,16 @@
 .bm-size button svg{width:18px;height:18px}
 .bm-size button:hover{border-color:#3d86ff}
 .bm-size button[aria-pressed="true"]{border-color:#f5c928;background:#1c2a6e;color:#f5c928}
-.bm-chips{display:flex;gap:6px;overflow-x:auto;padding:1px 1px 4px;scrollbar-width:none;overscroll-behavior-x:contain}
+.bm-chips{display:flex;flex-wrap:wrap;gap:5px;padding:1px;max-height:34vh;overflow-y:auto;scrollbar-width:none;overscroll-behavior:contain}
 .bm-chips::-webkit-scrollbar{display:none}
-.bm-chip{flex:none;border:3px solid #1e5aa8;background:#0a1033;color:#dfe8ff;border-radius:999px;padding:4px 13px;
-  font:600 14px/1.2 'Bree Serif',Georgia,serif;cursor:pointer;white-space:nowrap}
-.bm-chip small{opacity:.65;margin-left:6px;font-size:12px}
-.bm-chip:hover{border-color:#3d86ff}
+.bm-chip{flex:none;border:3px solid #1e5aa8;background:#0a1033;color:#dfe8ff;border-radius:999px;padding:2px 10px;
+  font:600 13px/1.25 'Bree Serif',Georgia,serif;cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s,transform .12s}
+.bm-chip small{opacity:.6;margin-left:5px;font-size:11px}
+.bm-chip:hover{border-color:#3d86ff;transform:translateY(-1px)}
 .bm-chip[aria-pressed="true"]{background:#f5c928;border-color:#f5c928;color:#1b2030}
-.bm-cat{margin:16px 4px 8px;font:400 20px/1.1 'Lilita One','Bree Serif',sans-serif;color:#f5c928;letter-spacing:.3px;text-align:left}
+.bm-cat{position:sticky;top:var(--bm-tools-h,0px);z-index:2;margin:0 -4px;padding:12px 8px 6px;background:rgba(12,19,64,.96);font:400 20px/1.1 'Lilita One','Bree Serif',sans-serif;color:#f5c928;letter-spacing:.3px;text-align:left}
 .bm-cat small{margin-left:8px;font:600 13px 'Bree Serif',serif;color:#8fa4d8;letter-spacing:0}
-.bm-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(var(--bm-card,116px),1fr));padding:0 2px 2px}
+.bm-grid{display:grid;gap:10px;padding-top:6px;grid-template-columns:repeat(auto-fill,minmax(var(--bm-card,116px),1fr));padding-bottom:6px}
 .bm-card{appearance:none;-webkit-appearance:none;display:flex;flex-direction:column;gap:6px;padding:7px 7px 8px;border-radius:18px;
   border:3px solid #1e5aa8;background:rgba(255,255,255,.05);color:#fff;font:inherit;text-align:center;cursor:pointer;position:relative;
   transition:transform .12s ease,border-color .12s ease,background .12s ease,box-shadow .12s ease}
@@ -90,13 +103,19 @@
 #buildPanel[data-size="l"] .bm-name{font-size:14px}
 .bm-empty{margin:28px 12px;text-align:center;font:600 15px/1.4 'Bree Serif',serif;color:#8fa4d8}
 .bm-card[hidden],.bm-cat[hidden],.bm-grid[hidden],.bm-empty[hidden],.bm-clear[hidden],.bm-chip[hidden]{display:none!important}
-#buildCaption{padding:10px 14px 12px;text-align:center}
+#buildToolsHost{padding:8px 2px 14px}
+.bm-tool-action{display:flex;align-items:center;justify-content:center;width:100%;min-height:46px;margin:8px 0;padding:10px 14px;border:3px solid #1e5aa8;border-radius:14px;background:#14245f;color:#fff;font:700 16px 'Bree Serif',serif;cursor:pointer}
+.bm-tool-action:hover{border-color:#3d86ff;background:#20377f}
+.bm-tool-action.danger{border-color:#b51f2b;background:#7d1721}
+.bm-tool-action.danger.active{border-color:#ff5964;background:#c51f2b;box-shadow:0 0 0 3px rgba(255,60,70,.28)}
+.bm-tool-hint{margin:8px 4px;color:#aebde5;font:600 13px/1.4 'Bree Serif',serif}
+#buildCaption{padding:10px 14px 12px;text-align:center;border-top:2px dotted rgba(255,255,255,.18);background:rgba(0,0,0,.22)}
 #buildCaption strong{display:block;font:400 17px/1.15 'Lilita One','Bree Serif',sans-serif;color:#fff}
 #buildCaption .bm-tags{display:flex;flex-wrap:wrap;gap:5px;justify-content:center;margin-top:6px}
 #buildCaption .bm-tag{padding:2px 9px;border-radius:999px;background:#1c2a6e;color:#cfe0ff;font:600 12px 'Bree Serif',serif}
 #buildCaption .bm-hint{display:block;margin-top:4px;color:#8fa4d8;font:600 12px 'Bree Serif',serif}
 @keyframes bm-shimmer{from{transform:translateX(-65.45%)}to{transform:translateX(65.45%)}}
-@media (prefers-reduced-motion:reduce){.bm-card,.bm-thumb img{transition:none}.bm-card.near .bm-thumb.pending::after{animation:none}}
+@media (prefers-reduced-motion:reduce){#buildPanel.side-panel:not([hidden]){animation:none}.bm-chip,.bm-card,.bm-thumb img{transition:none}.bm-card.near .bm-thumb.pending::after{animation:none}}
 `;
   if(!$('buildMenuStyle')){const s=document.createElement('style');s.id='buildMenuStyle';s.textContent=CSS;document.head.appendChild(s);}
 
@@ -411,6 +430,7 @@
 
     // barre d'outils (collante en haut du défilement)
     const tools=el('div','bm-tools',typeHost),row=el('div','bm-row',tools);
+    if(typeof ResizeObserver==='function')new ResizeObserver(()=>body.style.setProperty('--bm-tools-h',tools.offsetHeight+'px')).observe(tools);
     const search=el('label','bm-search',row);search.insertAdjacentHTML('beforeend',SVG_SEARCH);
     searchInput=el('input','',search);searchInput.type='search';searchInput.placeholder='Rechercher une pièce…';searchInput.setAttribute('aria-label','Rechercher une pièce');
     searchInput.autocomplete='off';searchInput.spellcheck=false;
@@ -463,7 +483,11 @@
       });
     });
     emptyEl=el('p','bm-empty',typeHost);emptyEl.textContent='Aucune pièce ne correspond à cette recherche.';emptyEl.hidden=true;
-    if(window.BrickLibrary&&typeof window.BrickLibrary.mount==='function')window.BrickLibrary.mount(typeHost);
+    if(window.BrickLibrary&&typeof window.BrickLibrary.mount==='function')window.BrickLibrary.mount(toolsHost);
+    const assetsTab=$('buildAssetsTab'),assetsHost=$('buildAssetsHost');
+    if(!window.BRICKWORLD_DEV){if(assetsTab)assetsTab.hidden=true;const assetsGroup=panel.querySelector('.option-group[data-tab="assets"]');if(assetsGroup)assetsGroup.hidden=true;}
+    else if(window.BrickWorldAssets&&assetsHost)window.BrickWorldAssets.mount(assetsHost);
+    mountDestroyTool();
     setSize(prefs.size);
     apply();
     refresh();
@@ -471,6 +495,151 @@
   function SIZE_SVG(k){return SIZE_SVG_TABLE[k];}
   const SIZE_SVG_TABLE=SVG_SIZE;
 
+  // ---------- outil de destruction : contour de silhouette en espace écran ----------
+  // Un seul raycast par frame pendant le déplacement, et la géométrie du contour n'est
+  // reconstruite que lorsque la racine survolée change. Aucun Box3Helper / volume 3D.
+  let destroyMode=false,destroyOutline=[],destroyOutlineMaterials=[],destroyedHoverRoot=null;
+  let destroyButton=null,destroyHint=null,destroyMoveRaf=0,destroyPointerEvent=null;
+  const destroyRaycaster=new THREE.Raycaster();
+  const destroyMouse=new THREE.Vector2();
+  const destroyResolution=new THREE.Vector2(1,1);
+  const destroyOutlineVertex=`
+    uniform float outlinePixels;
+    uniform vec2 resolution;
+    void main(){
+      vec4 clip=projectionMatrix*modelViewMatrix*vec4(position,1.0);
+      vec3 viewNormal=normalize(normalMatrix*normal);
+      vec2 direction=(projectionMatrix*vec4(viewNormal,0.0)).xy;
+      float len=length(direction);
+      if(len>0.0001) direction/=len;
+      clip.xy += direction * (outlinePixels*2.0/resolution) * clip.w;
+      gl_Position=clip;
+    }`;
+  const destroyOutlineFragment=`
+    uniform vec3 outlineColor;
+    uniform float outlineAlpha;
+    void main(){ gl_FragColor=vec4(outlineColor,outlineAlpha); }`;
+  function clearDestroyOutline(){
+    for(const mesh of destroyOutline)if(mesh.parent)mesh.parent.remove(mesh);
+    destroyOutline.length=0;
+    for(const material of destroyOutlineMaterials)material.dispose();
+    destroyOutlineMaterials.length=0;
+    destroyedHoverRoot=null;
+  }
+  function setDestroyMode(on){
+    destroyMode=!!on;
+    if(!destroyMode){
+      clearDestroyOutline();destroyPointerEvent=null;
+      if(destroyMoveRaf){cancelAnimationFrame(destroyMoveRaf);destroyMoveRaf=0;}
+    }
+    if(destroyButton){destroyButton.classList.toggle('active',destroyMode);destroyButton.setAttribute('aria-pressed',String(destroyMode));destroyButton.textContent=destroyMode?'✕  Désactiver la destruction':'✖  Détruire une structure';}
+    if(destroyHint)destroyHint.textContent=destroyMode?'Mode actif : clique gauche sur une structure pour détruire tout l’assemblage. Échap, un clic dans le monde ou ce bouton désactive l’outil.':'Active l’outil, puis clique sur une structure dans le monde pour la supprimer en entier.';
+  }
+  function mountDestroyTool(){
+    if(!toolsHost||toolsHost.dataset.destroyMounted)return;
+    toolsHost.dataset.destroyMounted='1';
+    destroyButton=el('button','bm-tool-action danger',toolsHost);destroyButton.type='button';
+    destroyButton.onclick=()=>setDestroyMode(!destroyMode);
+    destroyHint=el('p','bm-tool-hint',toolsHost);
+    setDestroyMode(false);
+  }
+  function destroyRayFromEvent(e){
+    const rect=renderer.domElement.getBoundingClientRect();
+    if(!rect.width||!rect.height||e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)return null;
+    destroyMouse.set(((e.clientX-rect.left)/rect.width)*2-1,-((e.clientY-rect.top)/rect.height)*2+1);
+    const worldCamera=window.worldCamera;
+    if(!worldCamera)return null;
+    // Les matrices de la scène sont actualisées dans la boucle principale du jeu.
+    worldCamera.updateMatrixWorld(true);
+    destroyRaycaster.setFromCamera(destroyMouse,worldCamera);
+    return destroyRaycaster;
+  }
+  function destroyHit(e){
+    const raycaster=destroyRayFromEvent(e);if(!raycaster)return null;
+    const roots=BrickBuilder.getPlacedObjects();if(!roots||!roots.length)return null;
+    const rootSet=new Set(roots);
+    const hits=raycaster.intersectObjects(roots,true);
+    for(const hit of hits){
+      let root=hit.object;
+      while(root&&!rootSet.has(root))root=root.parent;
+      if(root&&root.userData&&root.userData.partPlacement)return {root,hit,raycaster};
+    }
+    return null;
+  }
+  function isDestroyWorldEvent(e){
+    const rect=renderer.domElement.getBoundingClientRect();
+    if(!rect.width||!rect.height||e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)return false;
+    const target=e.target;
+    if(target&&target!==renderer.domElement&&typeof target.closest==='function'&&
+       target.closest('#buildPanel,#bar,#hud,#touchControls,button,input,textarea,select,a,[role="button"]'))return false;
+    return true;
+  }
+  function makeDestroyOutlineMaterial(pixels,color,alpha){
+    const size=renderer.getDrawingBufferSize(destroyResolution);
+    const material=new THREE.ShaderMaterial({
+      uniforms:{outlinePixels:{value:pixels*Math.max(1,renderer.getPixelRatio?renderer.getPixelRatio():1)},resolution:{value:size.clone()},outlineColor:{value:new THREE.Color(color)},outlineAlpha:{value:alpha}},
+      vertexShader:destroyOutlineVertex,fragmentShader:destroyOutlineFragment,
+      side:THREE.BackSide,depthTest:true,depthWrite:false,transparent:alpha<1,toneMapped:false
+    });
+    destroyOutlineMaterials.push(material);return material;
+  }
+  function buildDestroyOutline(root){
+    clearDestroyOutline();if(!root)return;
+    const members=BrickBuilder.getConnectedParts(root);
+    if(!members||!members.length)return;
+    // Deux couches en pixels écran : halo rouge doux, puis trait corail net et épais.
+    const halo=makeDestroyOutlineMaterial(8.5,0xff1028,.34);
+    const edge=makeDestroyOutlineMaterial(4.8,0xff4050,1);
+    for(const member of members){
+      if(!member||!member.traverse)continue;
+      member.traverse(source=>{
+        if(!source.isMesh||!source.visible||!source.geometry||!source.geometry.attributes.normal)return;
+        for(const material of [halo,edge]){
+          const outline=new THREE.Mesh(source.geometry,material);
+          outline.name='__destroyScreenOutline';outline.frustumCulled=source.frustumCulled;
+          outline.matrixAutoUpdate=false;outline.matrix.copy(source.matrixWorld);outline.matrixWorld.copy(source.matrixWorld);
+          outline.matrixWorldNeedsUpdate=false;outline.renderOrder=material===halo?997:998;
+          outline.castShadow=false;outline.receiveShadow=false;outline.raycast=()=>{};
+          // Le contour suit les véhicules et assemblages mobiles sans mettre à jour toute la scène.
+          outline.onBeforeRender=()=>{outline.matrix.copy(source.matrixWorld);outline.matrixWorld.copy(source.matrixWorld);};
+          scene.add(outline);destroyOutline.push(outline);
+        }
+      });
+    }
+    destroyedHoverRoot=root;
+    if(!destroyOutline.length)clearDestroyOutline();
+  }
+  function processDestroyHover(){
+    destroyMoveRaf=0;
+    const e=destroyPointerEvent;destroyPointerEvent=null;
+    if(!destroyMode||!e)return;
+    if(!isDestroyWorldEvent(e)){if(destroyedHoverRoot)clearDestroyOutline();return;}
+    const picked=destroyHit(e),nextRoot=picked&&picked.root;
+    if(nextRoot===destroyedHoverRoot)return;
+    if(!nextRoot){clearDestroyOutline();return;}
+    buildDestroyOutline(nextRoot);
+  }
+  function updateDestroyOutline(e){
+    if(!destroyMode)return;
+    destroyPointerEvent={clientX:e.clientX,clientY:e.clientY,target:e.target};
+    if(!destroyMoveRaf)destroyMoveRaf=requestAnimationFrame(processDestroyHover);
+  }
+  renderer.domElement.addEventListener('pointermove',updateDestroyOutline,{capture:true,passive:true});
+  function onDestroyPointer(e){
+    if(!destroyMode||e.button!==0||!isDestroyWorldEvent(e))return;
+    if(e.pointerType==='touch'&&window.touchInput&&touchInput.active)return;
+    e.preventDefault();e.stopImmediatePropagation();
+    const picked=destroyHit(e);
+    if(!picked){
+      if(destroyHint)destroyHint.textContent='Aucune brique construite détectée sous le curseur. Réessaie au centre d’une pièce.';
+      setDestroyMode(false);return;
+    }
+    const removed=BrickBuilder.destroyConnected(picked.root);
+    if(!removed)console.warn('[Outil Détruire] aucune pièce supprimée : assemblage non reconnu.',picked.root);
+    else console.info('[Outil Détruire] assemblage supprimé : '+removed+' pièce(s).');
+    setDestroyMode(false);
+  }
+  window.addEventListener('pointerdown',onDestroyPointer,true);
   // ---------- onglets, ouverture / fermeture ----------
   function showTab(name){
     tab=name;
@@ -496,7 +665,7 @@
   tabs.forEach(b=>{b.onclick=()=>showTab(b.dataset.tab);});
   closeBtn.onclick=()=>{close();pieceBtn.focus();};
   // Plus de fermeture au clic ailleurs : en construction on clique sans arrêt dans le monde. Fermeture : ✕, Échap, bouton de la barre.
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!panel.hidden){close();pieceBtn.focus();}});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&destroyMode){setDestroyMode(false);e.stopPropagation();}if(e.key==='Escape'&&!panel.hidden){close();pieceBtn.focus();}});
   // après un clic souris, le bouton rend le focus (sinon Espace / flèches resteraient captés par lui) ; la recherche garde le sien
   panel.addEventListener('click',e=>{const b=e.target.closest('button');if(b&&e.detail>0)b.blur();});
 

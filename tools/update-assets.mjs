@@ -342,9 +342,14 @@ async function cmdCatalog() {
     const lines = (await readText(path.join(dir, file))).split(/\r?\n/);
     const organization = lines.find(l => /^0\s+!LDRAW_ORG\s+/i.test(l)) || '';
     if (/\b(?:Subpart|Primitive)\b/i.test(organization)) continue;
-    const description = lines.find(l => /^0\s+(?!Name:|Author:|!|\/\/)/i.test(l));
-    const id = path.parse(file).name, name = (description || '').replace(/^0\s+/, '').replace(/^=\s*/, '').trim();
-    if (!description || !name || name.length > 100) { warn(`${WARN} ${file} : description LDraw absente ou trop longue, ignorée.`); continue; }
+    // La première ligne descriptive LDraw n'a pas de limite applicative de 100 caractères.
+    // Certains fichiers officiels (notamment des Shortcuts récents) ont une description
+    // nettement plus longue : elle reste valide et doit être conservée intégralement.
+    // On ignore les lignes de métadonnées et les directives BFC si la description est absente.
+    const description = lines.find(l => /^0\s+(?!Name:|Author:|!|\/\/|BFC\b)/i.test(l));
+    const id = path.parse(file).name;
+    const name = (description || '').replace(/^0\s+/, '').replace(/^=\s*/, '').trim();
+    if (!description || !name) { warn(`${WARN} ${file} : description LDraw absente, ignorée.`); continue; }
     if (!/^[a-z0-9][a-z0-9_.-]{0,39}$/i.test(id) || knownIds.has(id.toLowerCase())) { warn(`${WARN} ${file} : identifiant « ${id} » invalide ou déjà utilisé, ignoré.`); continue; }
     additions.push({ id, name, category: categoryFor(name), file, library: /\bUnofficial(?:_|$)/i.test(organization) ? 'unofficial' : 'official' });
     knownFiles.add(file.toLowerCase()); knownIds.add(id.toLowerCase());
@@ -806,6 +811,19 @@ async function cmdTest() {
     'fusion : socket du .dat remplace l\u2019approximation du maillage (même sans `hole`)');
   ok(analysis.connectors.some(c => c.type === 'stud'), 'fusion : les tenons du maillage sont conservés');
 
+  // Tenon ouvert (stud2a) : le creux dessous est la paroi de rayon 6 inversée (INVERTNEXT), coaxiale et derrière la base du tenon.
+  const openStud = '1 16 10 0 0 0 0 1 0 1 0 -1 0 0 stud2a.dat\n', pocket = '1 16 10 4 0 0 0 6 0 4 0 -6 0 0 2-4cylo.dat\n';
+  const sockets = res => res.connectors.filter(c => c.type === 'socket');
+  r = await LDrawScan.scan(openStud + '0 BFC INVERTNEXT\n' + pocket, async () => null);
+  s = sockets(r)[0];
+  ok(sockets(r).length === 1 && !!s && s.position.join() === '10,8,0' && s.axis.join() === '0,1,0' && s.depth === 4 && !s.hole && s.fromSource,
+    'tenon ouvert + paroi inversée : creux ouvert en y=8, axe +Y, profondeur 4 (socket ordinaire)');
+  ok(sockets(await LDrawScan.scan(openStud + pocket, async () => null)).length === 0, 'tenon ouvert + cylindre NON inversé (volume plein) : aucun creux');
+  ok(sockets(await LDrawScan.scan(openStud, async () => null)).length === 0, 'tenon ouvert sans paroi : aucun creux inventé');
+  ok(sockets(await LDrawScan.scan('1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat\n0 BFC INVERTNEXT\n' + pocket.replace('10 4 0', '0 4 0'), async () => null)).length === 0, 'tenon plein : aucun creux déduit (règle réservée à stud2 / stud2a)');
+  ok(sockets(await LDrawScan.scan(openStud + '0 BFC INVERTNEXT\n' + pocket.replace('10 4 0', '30 4 0'), async () => null)).length === 0, 'paroi inversée non coaxiale : ignorée');
+  ok(sockets(await LDrawScan.scan(openStud + '0 BFC INVERTNEXT\n' + pocket.replace('6 0 4 0 -6', '4 0 4 0 -4'), async () => null)).length === 0, 'paroi inversée de rayon 4 (alésage) : ignorée');
+
   // B. Pièces réelles (assets/ local, ou --online).
   console.log(C.b('\nB. Pièces réelles (structure du .dat)'));
   const scanned = new Map();
@@ -827,7 +845,9 @@ async function cmdTest() {
     ['6558', r => count(r, c => c.rod) === 2, '6558 : pion long, pas d\u2019écho'],
     ['3895', r => count(r, c => c.type === 'socket' && c.hole && near(c.depth, 20)) === 22, '3895 : 11 trous traversants de 20 LDU'],
     ['3647', r => count(r, 'axlehole') === 2, '3647 : trou d\u2019axe traversant'],
-    ['6589', r => count(r, 'axlehole') === 2, '6589 : trou d\u2019axe (dents)']
+    ['6589', r => count(r, 'axlehole') === 2, '6589 : trou d\u2019axe (dents)'],
+    ['35480', r => count(r, 'stud') === 2 && count(r, 'socket') === 2 && r.connectors.filter(c => c.type === 'socket').every(c => c.position[1] === 8 && c.axis[1] === 1 && c.depth === 4 && !c.hole)
+      && r.connectors.filter(c => c.type === 'socket').map(c => c.position[0]).sort((a, b) => a - b).join() === '-10,10', '35480 (plaque 1x2 à bouts ronds, 2 tenons ouverts) : 2 tenons + 2 creux dessous (x=±10, y=8, prof. 4)']
   ];
   for (const [id, test, label] of REAL) { const res = await T(id); if (!res) skip(label); else ok(test(res), label); }
   const plate = await T('3005');
@@ -857,6 +877,14 @@ async function cmdTest() {
     a = await M('6157'); if (!a) skip('6157 : pion de roue'); else ok(types(a).wpin === 2 && (types(a).bar || 0) <= 4, '6157 : 2 pions de roue, pas de barres parasites');
     a = await M('3001'); if (!a) skip('3001 : brique'); else ok(!types(a).bar && !types(a).wpin, '3001 : ni barre ni pion de roue');
     a = await M('48336'); if (!a) skip('48336 : poignée'); else ok((types(a).bar || 0) >= 2, '48336 : poignée toujours détectée');
+    // Tuile à pinces (30350c / 30350b) : les pinces pendent 2 LDU sous le dessous (y = 10 contre 8). La grille de creux était calée sur ces seules pinces
+    // (2 faux creux à x = 0) au lieu du dessous 2×3 : il faut 6 creux (x = ±10, z = -20 / 0 / 20) à y = 8, comme une plaque 2×3.
+    for (const id of ['30350c', '30350b']) {
+      a = await M(id); if (!a) { skip(id + ' : tuile à pinces'); continue; }
+      const under = a.connectors.filter(c => c.type === 'socket' && c.axis[1] === 1 && !c.undersideTube && c.position[1] === 8);
+      ok(under.length === 6 && under.map(c => c.position[0] + ':' + c.position[2]).sort().join() === '-10:-20,-10:0,-10:20,10:-20,10:0,10:20',
+        id + ' (tuile 2×3 à pinces) : 6 creux dessous aux nœuds de la grille 2×3 (x=±10, z=-20/0/20, y=8)');
+    }
   }
 
   if (failures) { console.log(`\n${BAD} ${failures} test(s) échoué(s)${skipped ? `, ${skipped} ignoré(s)` : ''}`); process.exitCode = 1; }

@@ -394,9 +394,47 @@ function dependencyPaths(ref,library){
     [channel+'/parts/'+file,channel+'/p/'+file]);
 }
 async function loadDatModel(asset){
-  const response=await fetch(asset.url);
-  if(!response.ok)throw new Error('HTTP '+response.status+' pour '+asset.url);
-  const text=await response.text(),fileMap=Object.create(null),subobjectCache=Object.create(null),resolved=new Map();
+  // Certains fichiers importés depuis Windows portent un suffixe de doublon
+  // (« (1) ») qui n'existe pas dans la bibliothèque LDraw. On essaie d'abord
+  // le chemin fourni, puis le nom LDraw normalisé et enfin la bibliothèque.
+  const originalFile=String(asset.file||'').replace(/\\/g,'/').split('/').pop();
+  const normalizedFile=originalFile.replace(/\s+\(\d+\)(?=\.dat$)/i,'');
+  let text=null,lastRootError=null,rootUrl=asset.url;
+  const urls=[asset.url];
+  if(normalizedFile&&normalizedFile!==originalFile){
+    urls.push(String(asset.url).replace(originalFile,normalizedFile));
+    asset.file=normalizedFile;
+  }
+  for(const url of [...new Set(urls)]){
+    try{
+      const response=await fetch(url);
+      if(response.ok){text=await response.text();rootUrl=url;break;}
+      lastRootError=new Error('HTTP '+response.status+' pour '+url);
+    }catch(error){lastRootError=error;}
+  }
+  // Si la copie locale du modèle manque, récupération du fichier racine dans
+  // le miroir LDraw ou sur la bibliothèque officielle, comme pour ses sous-pièces.
+  if(text===null&&asset.file){
+    for(const candidate of dependencyPaths(asset.file,asset.library||'official')){
+      try{
+        const localText=await fetchLDrawText(candidate);
+        if(localText!==null){text=localText;rootUrl=LDRAW_LIBRARY+candidate;break;}
+      }catch(error){lastRootError=error;}
+      if(LDRAW_LOCAL){
+        const remoteUrls=['https://library.ldraw.org/library/'+candidate];
+        if(candidate.startsWith('official/'))remoteUrls.push('https://erik-larsen.github.io/ldraw/'+candidate.slice('official/'.length));
+        for(const url of remoteUrls){
+          try{
+            const response=await fetch(url);
+            if(response.ok){const remoteText=await response.text();if(/^\s*0\s/m.test(remoteText)){text=remoteText;rootUrl=url;break;}}
+          }catch(error){lastRootError=error;}
+        }
+      }
+      if(text!==null)break;
+    }
+  }
+  if(text===null)throw lastRootError||new Error('Modèle LDraw introuvable : '+asset.file);
+  const fileMap=Object.create(null),subobjectCache=Object.create(null),resolved=new Map();
   const dependencyLoads=new Map(),traversed=new Set();
   async function addDependency(ref){
     const key=ref.toLowerCase();

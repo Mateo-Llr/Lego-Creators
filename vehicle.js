@@ -52,6 +52,12 @@
   };
   const SIT_LIFT=.23;     // le pivot des hanches est au-dessus de la surface d'assise (était .38 : le conducteur flottait légèrement au-dessus du siège)
   const LEG_SIT=-Math.PI/2; // angle des jambes assises : cuisses exactement horizontales, à 90° du buste (était -1,32 rad ≈ 76°)
+  // Le conducteur garde sa place d'origine (distance au volant et jambes réglées par computeSeat / fitSeatToLegs) : buste presque droit (≈ 6° maxi), pas de glissement
+  // (MAX_DRIVER_SLIDE = 0 ; sinon les pieds traversent le tableau de bord). Ce sont les points de prise (GRIP_ARC) qui rapprochent les mains.
+  const GRIP_ARC=.85,GRIP_INSET=.94;   // prise : arc vers le bas depuis le point latéral de la jante (rad) / fraction du rayon
+  const DRIVER_HAND_REACH=.2;     // les doigts dépassent du centre de la main : il suffit que le CENTRE de la main arrive à cette distance de la jante
+  const DRIVER_ARM_SPLAY_MAX=.8;   // rapprochement latéral maxi des bras vers la jante (rad)
+  const MAX_DRIVER_LEAN=.1,MAX_DRIVER_SLIDE=0,_leanRest=new THREE.Vector3(),_leanPivot=new THREE.Vector3(),_slideDir=new THREE.Vector3();
   const SEAT_SETBACK=.35;   // recul supplémentaire du conducteur par rapport au volant (trop dedans auparavant)
   const state={root:null,objects:[],wheels:[],seat:null,forward:new THREE.Vector3(0,0,1),heading0:0,
     body:null,comLocal:new THREE.Vector3(),world:null,fwdLocal:[0,0,1],driverSitting:false,
@@ -662,7 +668,7 @@
       if(forward.dot(view)<0)forward.negate();
     }else if(columnForward&&Math.abs(side)<.6&&Math.abs(forward.dot(columnForward))>.35){
       if(forward.dot(columnForward)<0)forward.negate();
-    }else if(side<-.15)forward.negate();
+    }else if(side<0)forward.negate();
     else if(Math.abs(side)<=.15&&forward.z<0)forward.negate();
     // Repère du conducteur strictement orthonormé et direct (gauche, haut, avant) : un « avant » légèrement penché (axe de roue pas tout à fait
     // horizontal) donnait une base oblique, donc un quaternion déformé : personnage couché ou retourné.
@@ -690,7 +696,8 @@
     const toRootBox=wb=>{const r=new THREE.Box3().makeEmpty();for(let ix=0;ix<2;ix++)for(let iy=0;iy<2;iy++)for(let iz=0;iz<2;iz++)
       r.expandByPoint(new THREE.Vector3(ix?wb.max.x:wb.min.x,iy?wb.max.y:wb.min.y,iz?wb.max.z:wb.min.z).applyMatrix4(rootInv));return r;};
     // Surfaces où le conducteur peut poser les hanches (tout sauf les roues et le volant).
-    state.supportBoxes=members.filter(o=>!wheelObjects.has(o)&&o!==candidate.steering).map(o=>toRootBox(boxOf(o)));
+    state.supportObjects=members.filter(o=>!wheelObjects.has(o)&&o!==candidate.steering);
+    state.supportBoxes=state.supportObjects.map(o=>toRootBox(boxOf(o)));
     // Position de repli (véhicule sans volant) : sur le dessus de la caisse, au milieu des roues.
     {
       const body=new THREE.Box3().makeEmpty();state.supportBoxes.forEach(bx=>body.union(bx));
@@ -873,6 +880,8 @@
     if(state.steerRig&&state.steerRig.group)state.steerRig.group.quaternion.identity();
     restoreSteeringSplit(state.steerRig);   // le volant redevient une seule pièce avec son socle
     if(typeof arms!=='undefined')arms.forEach(a=>{if(a&&a.quaternion)a.quaternion.identity();});
+    state.driverLean=null;state.driverSlide=null;state.driverDiagAt=0;
+    if(typeof upperBody!=='undefined'){upperBody.rotation.set(0,0,0);upperBody.position.set(0,.25,0);}   // buste redressé (il était penché vers le volant)
     root.updateMatrixWorld(true);
     // Calculer les vitesses après la remise à zéro : elles correspondent ainsi exactement aux positions finales des pièces détachées.
     const tmp=new THREE.Vector3();
@@ -1227,22 +1236,71 @@
   // Dessus le plus haut sous une petite empreinte (les hanches occupent de la place, pas un point) : un siège plus étroit que le point exact
   // visé ne fait plus « manquer » la surface. `below` : profondeur de recherche sous les hanches ; `above` : tolérance au-dessus.
   const FOOT=.32,SEAT_MIN_BACK=.72;
-  function seatTopAt(x,z,hipY,below,above){
-    // Choisir la surface la plus proche de la hauteur d'assise attendue, pas simplement
-    // la plus haute. Dans une voiture en briques, le capot / tableau de bord peut être
-    // plus haut que le siège et l'ancien tri y plaçait parfois les hanches.
+  // Surfaces VRAIES du véhicule sous un point (x,z) du repère du véhicule : un rayon vertical lancé sur la géométrie des pièces renvoie la hauteur
+  // de chaque face orientée vers le haut (assise, plancher, tableau de bord, toit…), de la plus haute à la plus basse. Les boîtes englobantes
+  // (state.supportBoxes) ne servent plus que de secours : une grande pièce de carrosserie a une boîte qui monte jusqu'au toit, et le conducteur
+  // s'asseyait alors DESSUS, à l'extérieur, pendant que le volant restait dans l'habitacle.
+  const _rc=new THREE.Raycaster(),_ro=new THREE.Vector3(),_rd=new THREE.Vector3(),_rn=new THREE.Vector3(),_rp=new THREE.Vector3();
+  function boxColumn(x,z){
+    const out=[];
+    for(const bx of state.supportBoxes){
+      if(x<bx.min.x-.05||x>bx.max.x+.05||z<bx.min.z-.05||z>bx.max.z+.05)continue;
+      if(!out.some(v=>Math.abs(v-bx.max.y)<.02))out.push(bx.max.y);
+    }
+    return out.sort((p,q)=>q-p);
+  }
+  function rayColumn(x,z){
+    const root=state.root,list=state.supportObjects;
+    if(!root||!list||!list.length||!state.hitBox)return null;
+    const top=state.hitBox.max.y+1.5,depth=top-state.hitBox.min.y+1.5;
+    root.updateMatrixWorld(true);
+    _ro.set(x,top,z);root.localToWorld(_ro);_rd.set(0,-1,0).transformDirection(root.matrixWorld);
+    const upW=_rn.set(0,1,0).transformDirection(root.matrixWorld).clone();
+    _rc.set(_ro,_rd);_rc.near=0;_rc.far=depth;
+    const out=[];
+    for(const h of _rc.intersectObjects(list,true)){
+      if(!h.face)continue;   // lignes, points : pas des surfaces
+      const n=_rp.copy(h.face.normal).transformDirection(h.object.matrixWorld);
+      if(n.dot(upW)<.5)continue;   // seulement les faces tournées vers le haut
+      const y=root.worldToLocal(h.point.clone()).y;
+      if(isFinite(y)&&!out.some(v=>Math.abs(v-y)<.02))out.push(y);
+    }
+    return out.sort((p,q)=>q-p);
+  }
+  let colCache=new Map(),colRays=true;
+  function columnAt(x,z){
+    const key=Math.round(x*10)+','+Math.round(z*10);let c=colCache.get(key);
+    if(c)return c;
+    if(colRays){try{c=rayColumn(x,z);}catch(error){colRays=false;console.warn('[Véhicule] lancer de rayons impossible, boîtes englobantes utilisées :',error);c=null;}}
+    if(!c||!c.length)c=boxColumn(x,z);   // secours : rayons indisponibles ou rien touché ici
+    colCache.set(key,c);return c;
+  }
+  function seatTopAt(x,z,hipY,below,above,maxTop=Infinity){   // maxTop : jamais une surface plus haute (le toit est au-dessus du volant, pas sous le conducteur)
+    // Choisir la surface la plus proche de la hauteur d'assise attendue, pas simplement la plus haute (un capot / tableau de bord peut dépasser le siège).
     const target=hipY-SIT_LIFT,probes=[[0,0],[FOOT,0],[-FOOT,0],[0,FOOT],[0,-FOOT]];
     let best=null,bestScore=Infinity;
     for(const [dx,dz] of probes){
-      for(const bx of state.supportBoxes){
-        if(x+dx<bx.min.x-.05||x+dx>bx.max.x+.05||z+dz<bx.min.z-.05||z+dz>bx.max.z+.05)continue;
-        const top=bx.max.y;
-        if(top>hipY+above||top<target-below)continue;
+      for(const top of columnAt(x+dx,z+dz)){
+        if(top>hipY+above||top<target-below||top>maxTop)continue;
         const score=Math.abs(top-target)+Math.hypot(dx,dz)*.35;
         if(score<bestScore){bestScore=score;best=top;}
       }
     }
     return best;
+  }
+  // Repli quand aucune surface n'est trouvée au poste prévu : la plus haute surface SOUS le centre du volant, à quelques distances derrière lui
+  // (jamais le toit, qui est au-dessus du volant). Renvoie des hanches ou null.
+  function cabinHip(sr){
+    const fwd=state.forward;
+    for(const back of [1.5,1.2,1.9,.95,2.4]){
+      const x=sr.center.x-fwd.x*back,z=sr.center.z-fwd.z*back;
+      for(const top of columnAt(x,z)){
+        if(top>sr.center.y-.3)continue;
+        if(top<sr.center.y-3.2)break;
+        return new THREE.Vector3(x,top+SIT_LIFT,z);
+      }
+    }
+    return null;
   }
   // ---------- Jambes : ni dans le volant, ni dans le vide ----------
   // Assis, les jambes (LEG_SIT = -90°) forment deux planches horizontales qui partent des hanches vers l'avant. Leur volume, dans le repère
@@ -1261,7 +1319,7 @@
   // (portée des bras, hauteur choisie par computeSeat). Renvoie les nouvelles hanches (repère du véhicule), ou null si rien de mieux.
   const SEAT_FIT={maxBack:1.6,backStep:.1,below:2.2,above:.6,margin:.06,floatTol:.18,contactTol:.12};
   function fitSeatToLegs(o){
-    const {hip,shRoot,center,fwd,left,boxes,leg,armL}=o,UP=UPV;
+    const {hip,shRoot,center,fwd,left,col,leg,armL}=o,UP=UPV,maxTop=center.y-.3;
     const n=(o.axis&&o.axis.lengthSq()>.1)?o.axis.clone().normalize():fwd.clone();
     const e1=new THREE.Vector3().crossVectors(n,UP);if(e1.lengthSq()<.04)e1.copy(left);e1.normalize();
     const e2=new THREE.Vector3().crossVectors(n,e1).normalize(),R=o.radius+.14,pts=[center.clone()];
@@ -1287,33 +1345,27 @@
         const f=leg.fMin+(leg.fMax-leg.fMin)*(k+.5)/SAMPLES;
         for(const l of [lc-q,lc+q]){
           const x=H.x+left.x*l+fwd.x*f,z=H.z+left.z*l+fwd.z*f;let floor=null,deep=0;cnt++;
-          for(const bx of boxes){
-            if(x<bx.min.x-.02||x>bx.max.x+.02||z<bx.min.z-.02||z>bx.max.z+.02)continue;
-            if(bx.max.y<=bottom+SEAT_FIT.contactTol){if(floor===null||bx.max.y>floor)floor=bx.max.y;}
-            else if(bx.min.y<topY-.1)deep=Math.max(deep,Math.min(1.2,bx.max.y-bottom));
+          for(const t of col(x,z)){
+            if(t<=bottom+SEAT_FIT.contactTol){if(floor===null||t>floor)floor=t;}
+            else if(t<topY-.1)deep=Math.max(deep,Math.min(1.2,t-bottom));
           }
           float+=Math.max(0,(floor===null?2.5:Math.min(2.5,bottom-floor))-SEAT_FIT.floatTol);pen+=deep;
         }
       }
       cost+=14*float/cnt+18*pen/cnt;
-      // bassin : jamais à l'intérieur d'une pièce plus haute que la surface choisie (ex. un siège voisin plus haut que le plancher)
+      // bassin et buste : jamais à l’intérieur d’une pièce plus haute que la surface choisie (siège voisin, pilier…) jusqu’à hauteur d’épaules
       for(const [px,pz] of probes){
         const x=H.x+left.x*px+fwd.x*pz,z=H.z+left.z*px+fwd.z*pz;
-        for(const bx of boxes){
-          if(x<bx.min.x||x>bx.max.x||z<bx.min.z||z>bx.max.z)continue;
-          if(bx.max.y>top+.06&&bx.min.y<H.y+.25){cost+=120;break;}
-        }
+        if(col(x,z).some(t=>t>top+.06&&t<H.y+Math.max(.6,shU-.2)))cost+=120;
       }
       sh.copy(H).add(shRoot);cost+=40*Math.max(0,sh.distanceTo(center)-1.05*armL);    // les mains doivent encore atteindre le volant
       return cost+3*s+1.2*Math.abs(H.y-hip.y);
     };
     let best=null,bestCost=Infinity,base=Infinity;
     for(let s=0;s<=SEAT_FIT.maxBack+1e-6;s+=SEAT_FIT.backStep){
-      const x=hip.x-fwd.x*s,z=hip.z-fwd.z*s,tops=[];
-      for(const bx of boxes){
-        if(x<bx.min.x-.05||x>bx.max.x+.05||z<bx.min.z-.05||z>bx.max.z+.05)continue;
-        const t=bx.max.y,nominal=hip.y-SIT_LIFT;
-        if(t<nominal-SEAT_FIT.below||t>nominal+SEAT_FIT.above)continue;
+      const x=hip.x-fwd.x*s,z=hip.z-fwd.z*s,tops=[],nominal=hip.y-SIT_LIFT;
+      for(const t of col(x,z)){
+        if(t<nominal-SEAT_FIT.below||t>nominal+SEAT_FIT.above||t>maxTop)continue;
         if(!tops.some(v=>Math.abs(v-t)<.02))tops.push(t);
       }
       for(const t of tops){
@@ -1327,14 +1379,15 @@
   }
   function computeSeat(){
     const rig=measureDriver(),dims=characterDimensions(),hipH=dims.hip!==undefined?dims.hip:1.45,sr=state.steerRig;
-    state.driverRig=rig;
+    state.driverRig=rig;colCache=new Map();colRays=true;
     if(!sr){state.seatHip=state.fallbackHip.clone();return;}
     if(!rig){
       // Si les bras ne sont pas encore disponibles (chargement du personnage / preset),
       // ne pas placer le conducteur au centre du toit : utiliser le poste de conduite.
       const hip=sr.center.clone().addScaledVector(state.forward,-(SEAT_MIN_BACK+sr.radius+.85)).addScaledVector(UPV,-.15);
-      const top=seatTopAt(hip.x,hip.z,hip.y,3,.65);
+      const top=seatTopAt(hip.x,hip.z,hip.y,3,.65,sr.center.y-.3);
       if(top!==null)hip.y=top+SIT_LIFT;
+      else{const c=cabinHip(sr);if(c)hip.copy(c);}
       state.seatHip=hip;
       return;
     }
@@ -1343,7 +1396,7 @@
     let b=.5*L,a=.75*L;const hip=new THREE.Vector3();
     for(let it=0;it<3;it++){
       hip.copy(sr.center).addScaledVector(fwd,-a).addScaledVector(UPV,b).sub(shRoot);
-      const top=seatTopAt(hip.x,hip.z,hip.y,1.6,.9);
+      const top=seatTopAt(hip.x,hip.z,hip.y,1.6,.9,sr.center.y-.3);
       if(top!==null)b=clamp(top+SIT_LIFT+shRoot.y-sr.center.y,-.3*L,.9*L);
       // Distance hanches ↔ volant : portée des bras, mais jamais moins que l'épaisseur du buste devant le volant (SEAT_MIN_BACK) :
       // quand le siège est haut par rapport au volant, b grandit et a tombait à ~0,2 : le conducteur était assis DANS le volant.
@@ -1355,8 +1408,9 @@
     //     (les bras pointent simplement vers le volant, ils n'ont pas besoin d'atteindre exactement) ;
     //  2) rien du tout sous lui : siège de repli (dessus de la caisse) ;
     //  3) hors de la caisse (boîte englobante élargie) : siège de repli.
-    let top=seatTopAt(hip.x,hip.z,hip.y,4,.9);
+    let top=seatTopAt(hip.x,hip.z,hip.y,4,.9,sr.center.y-.3),cabinHipTmp=null;
     if(top!==null){hip.y=top+SIT_LIFT;}
+    else if(isFinite(hip.x+hip.y+hip.z)&&(top=null,cabinHipTmp=cabinHip(sr))){hip.copy(cabinHipTmp);}   // pas de surface au poste prévu : la plus haute surface SOUS le volant, jamais le toit
     else{
       const box=state.hitBox;
       const inside=box&&hip.x>=box.min.x-.6&&hip.x<=box.max.x+.6&&hip.z>=box.min.z-.6&&hip.z<=box.max.z+.6&&hip.y>=box.min.y-.6&&hip.y<=box.max.y+1.2;
@@ -1373,9 +1427,9 @@
       }
     }
     // Jambes : on vérifie que les cuisses ne traversent pas le volant et reposent sur un plancher ; sinon on recule / on change de surface d'assise.
-    if(state.supportBoxes.length&&!hip.equals(state.fallbackHip)){
+    if((state.supportBoxes.length||colRays)&&!hip.equals(state.fallbackHip)){
       try{
-        const fitted=fitSeatToLegs({hip,shRoot,center:sr.center,axis:sr.axis,radius:sr.radius,fwd,left:state.leftLocal,boxes:state.supportBoxes,
+        const fitted=fitSeatToLegs({hip,shRoot,center:sr.center,axis:sr.axis,radius:sr.radius,fwd,left:state.leftLocal,col:columnAt,
           leg:legVolume(rig.legBox,hipH),armL:L});
         if(fitted)hip.copy(fitted);
       }catch(error){console.warn('[Véhicule] ajustement des jambes impossible :',error);}
@@ -1403,7 +1457,7 @@
     // Jambes assises (le décalage est lu par le shader des jambes : on met aussi à jour ses uniformes, app.js les a déjà copiés)
     if(typeof legs!=='undefined'&&legs.length>=2){legs[0].rotation.x=LEG_SIT;legs[1].rotation.x=LEG_SIT;}
     const U=window.__brickLegAnimationUniforms;if(U){U.uAL.value=LEG_SIT;U.uAR.value=LEG_SIT;}
-    if(typeof upperBody!=='undefined'){upperBody.rotation.set(0,0,0);upperBody.position.y=.25;}
+    if(typeof upperBody!=='undefined'){upperBody.rotation.set(0,0,0);upperBody.position.set(0,.25,0);}
     fig.updateMatrixWorld(true);
     const sr=state.steerRig,rig=state.driverRig;
     if(typeof arms==='undefined'||arms.length<2)return;
@@ -1411,31 +1465,113 @@
     // Mains sur la jante : chaque bras pointe de l'épaule vers son point de prise (qui tourne avec le volant).
     root.updateMatrixWorld(true);
     const grips=[0,1].map(i=>{
-      const g=sr.rim[i].clone();if(sr.axis)g.applyAxisAngle(sr.axis,state.steerVisual);
+      const g=sr.rim[i].clone();
+      // Les mains prennent la jante vers 4 h / 8 h, pas sur les points latéraux hauts.
+      // Le décalage vertical est projeté dans le plan du volant (important pour une colonne inclinée),
+      // puis tourne avec le volant : la cible reste réellement sur la jante pendant le braquage.
+      const down=new THREE.Vector3(0,-1,0);
+      if(sr.axis){
+        down.addScaledVector(sr.axis,-down.dot(sr.axis));
+        if(down.lengthSq()<1e-5)down.set(0,-1,0);
+        else down.normalize();
+        g.applyAxisAngle(sr.axis,state.steerVisual);
+        down.applyAxisAngle(sr.axis,state.steerVisual);
+      }
+      // Point de prise SUR le cercle de la jante : on tourne le point latéral vers le bas d'un arc (GRIP_ARC) au lieu de le décaler en ligne droite
+      // (ce qui l'éloignait du centre, donc des mains trop écartées), et on le rentre un peu vers l'intérieur (GRIP_INSET) : la main enserre la jante.
+      const rimLen=g.length();
+      if(rimLen>1e-4){
+        const gn=g.clone().divideScalar(rimLen),tang=down.clone().addScaledVector(gn,-down.dot(gn));
+        if(tang.lengthSq()>1e-5){
+          tang.normalize();
+          g.copy(gn).multiplyScalar(Math.cos(GRIP_ARC)).addScaledVector(tang,Math.sin(GRIP_ARC)).multiplyScalar(rimLen*GRIP_INSET);
+        }else g.addScaledVector(down,sr.radius*.36);
+      }else g.addScaledVector(down,sr.radius*.36);
       return root.localToWorld(g.add(sr.center));
     });
-    const shoulderW=arms.slice(0,2).map(a=>a.getWorldPosition(new THREE.Vector3()));
+    let shoulderW=arms.slice(0,2).map(a=>a.getWorldPosition(new THREE.Vector3()));
     const leftW=state.leftLocal.clone().transformDirection(root.matrixWorld);
     // La main de gauche va sur le côté gauche du volant : si l'ordre des points de prise est inversé par rapport à celui des épaules
     // (volant retourné, figurine mesurée dans l'autre sens), les bras se croisaient et l'un partait en arrière.
     if((shoulderW[0].clone().sub(shoulderW[1]).dot(leftW))*(grips[0].clone().sub(grips[1]).dot(leftW))<0)grips.reverse();
-    const fwdW=state.forward.clone().transformDirection(root.matrixWorld),upW=new THREE.Vector3(0,1,0).transformDirection(root.matrixWorld);
+    // Un bras de minifig ne s'allonge pas et ne tourne que sur un axe : il pointe vers la jante mais s'arrête à sa longueur, et la main restait
+    // dans le vide dès que les hanches étaient plus loin (recul SEAT_SETBACK, jambes à dégager…). Le conducteur se penche donc vers le volant,
+    // depuis la taille, juste assez pour que ses mains atteignent la jante (rien si elles l'atteignent déjà).
+    if(typeof upperBody!=='undefined'&&typeof rotateAboutPivot==='function'){
+      const waistY=Number.isFinite(dims.waist)?dims.waist:hipH,reach=rig.length+DRIVER_HAND_REACH;
+      const pivotW=fig.localToWorld(new THREE.Vector3(0,waistY,0)),axisW=new THREE.Vector3(1,0,0).applyQuaternion(fig.quaternion).normalize();
+      const gap=phi=>{let m=0;for(let i=0;i<2;i++){_v2.copy(shoulderW[i]).sub(pivotW).applyAxisAngle(axisW,phi).add(pivotW);m=Math.max(m,_v2.distanceTo(grips[i]));}return m;};
+      let target=0;
+      if(gap(0)>reach){
+        const dir=gap(.25)<gap(-.25)?1:-1;   // sens du buste qui rapproche les épaules du volant (indépendant de l'orientation du repère)
+        let best=0,bestGap=gap(0);
+        for(let phi=.02;phi<=MAX_DRIVER_LEAN+1e-6;phi+=.02){
+          const g=gap(dir*phi);
+          if(g<bestGap){bestGap=g;best=phi;}
+          if(g<=reach){best=phi;break;}
+        }
+        target=dir*best;
+      }
+      state.driverLean=(state.driverLean===null||state.driverLean===undefined)?target:state.driverLean+(target-state.driverLean)*.3;
+      if(Math.abs(state.driverLean)>1e-3){
+        upperBody.rotation.set(state.driverLean,0,0);
+        rotateAboutPivot(upperBody,_leanRest.set(0,.25,0),_leanPivot.set(0,waistY,0));
+        fig.updateMatrixWorld(true);
+        shoulderW=arms.slice(0,2).map(a=>a.getWorldPosition(new THREE.Vector3()));
+      }
+      // Portée encore insuffisante malgré le buste (presque) droit : tout le conducteur glisse vers le volant, à plat, de ce qui manque
+      // (plafonné : il reste assis sur son siège). Les bras font le reste en pointant vers la jante.
+      _slideDir.copy(grips[0]).add(grips[1]).multiplyScalar(.5).sub(fig.position);
+      _v1.set(0,1,0).applyQuaternion(fig.quaternion);_slideDir.addScaledVector(_v1,-_slideDir.dot(_v1));
+      let slide=0;
+      if(_slideDir.lengthSq()>1e-6){
+        _slideDir.normalize();
+        const slideGap=t=>{let m=0;for(let i=0;i<2;i++){_v2.copy(shoulderW[i]).addScaledVector(_slideDir,t);m=Math.max(m,_v2.distanceTo(grips[i]));}return m;};
+        if(slideGap(0)>reach){
+          let bestT=0,bestG=slideGap(0);
+          for(let t=.02;t<=MAX_DRIVER_SLIDE+1e-6;t+=.02){const g=slideGap(t);if(g<bestG){bestG=g;bestT=t;}if(g<=reach){bestT=t;break;}}
+          slide=bestT;
+        }
+        state.driverSlide=(state.driverSlide===null||state.driverSlide===undefined)?slide:state.driverSlide+(slide-state.driverSlide)*.3;
+        if(state.driverSlide>1e-3){
+          fig.position.addScaledVector(_slideDir,state.driverSlide);
+          pl.x=fig.position.x;pl.z=fig.position.z;
+          fig.updateMatrixWorld(true);
+          shoulderW=arms.slice(0,2).map(a=>a.getWorldPosition(new THREE.Vector3()));
+        }
+      }
+      const now=performance.now();
+      if(!state.driverDiagAt||now-state.driverDiagAt>4000){   // diagnostic (toutes les 4 s) : à joindre si les mains sont encore mal placées
+        state.driverDiagAt=now;
+        try{console.info('[Véhicule] mains : portée bras',+reach.toFixed(2),'distance épaules-jante restante',+gap(0).toFixed(2),'inclinaison',+(state.driverLean||0).toFixed(2),'rad, glissement',+(state.driverSlide||0).toFixed(2));}catch(_){}
+      }
+    }
     for(let i=0;i<2;i++){
       const arm=arms[i];
-      // Un bras de minifig est enfiché dans le torse et ne tourne que sur UN axe (celui de l'épaule, l'axe X du pivot : le même que pour la
-      // marche, arm.rotation.x). On ne fait donc plus pointer le bras dans une direction 3D quelconque : on cherche l'angle autour de cet axe
-      // qui le rapproche le plus de la prise, dans le plan avant / haut de la figurine (Y et Z du pivot restent à 0).
+      // La main vise réellement son point de prise sur la jante. On transforme le vecteur épaule → poignée dans le repère
+      // du pivot, puis on résout la rotation autour de X (seul axe mobile d'un bras de minifigurine).
+      // Cette résolution autorise une prise située AU-DESSUS de l'épaule, contrairement à l'ancien angle borné sous l'horizontale.
       _v1.copy(grips[i]).sub(shoulderW[i]);
-      let df=_v1.dot(fwdW),du=_v1.dot(upW);
-      if(!isFinite(df+du)||Math.hypot(df,du)<.3){df=.75;du=-.55;}      // prise absurde : posture assise naturelle, mains devant
-      // Inclinaison du bras par rapport à la verticale (0 = pend, π/2 = horizontal vers l'avant) : jamais vers l'arrière ni trop haut.
-      const alpha=clamp(Math.atan2(df,-du),.45,1.55);
-      _v1.copy(fwdW).multiplyScalar(Math.sin(alpha)).addScaledVector(upW,-Math.cos(alpha));   // direction voulue (monde), dans le plan avant/haut
+      const len=_v1.length();
+      if(!isFinite(len)||len<.12){arm.rotation.set(-.35,0,0);continue;}
+      _v1.multiplyScalar(1/len);
       arm.parent.getWorldQuaternion(_q1).invert();
-      _v1.applyQuaternion(_q1);                                         // … dans le repère du pivot (parent du bras)
-      const v0=rig.v0[i];                                               // direction de repos épaule → main, dans ce même repère
-      const theta=Math.atan2(_v1.z,_v1.y)-Math.atan2(v0.z,v0.y);        // angle autour de X : de la direction de repos à la direction voulue
-      arm.rotation.set(isFinite(theta)?theta:-1.28,0,0);
+      _v1.applyQuaternion(_q1);
+      const v0=rig.v0[i];
+      const targetYZ=Math.hypot(_v1.y,_v1.z),restYZ=Math.hypot(v0.y,v0.z);
+      if(!isFinite(targetYZ+restYZ)||targetYZ<.08||restYZ<.08){arm.rotation.set(-.35,0,0);continue;}
+      let theta=Math.atan2(_v1.z,_v1.y)-Math.atan2(v0.z,v0.y);
+      theta=Math.atan2(Math.sin(theta),Math.cos(theta));
+      theta=clamp(theta,-2.45,2.45); // limite mécanique : ne retourne pas le bras hors de portée
+      arm.rotation.set(theta,0,0);
+      // Rapprochement latéral : la rotation avant / arrière ci-dessus ignore la composante gauche-droite de la cible, donc la main restait à la
+      // largeur des épaules, souvent plus large que le volant (bras écartés). On ajoute la petite rotation qui amène la direction du bras
+      // sur la cible, limitée à DRIVER_ARM_SPLAY_MAX.
+      _v2.copy(v0).applyEuler(arm.rotation).normalize();
+      _q2.setFromUnitVectors(_v2,_v1);
+      const splay=2*Math.acos(Math.min(1,Math.abs(_q2.w)));
+      if(splay>DRIVER_ARM_SPLAY_MAX)_q1.identity().slerp(_q2,DRIVER_ARM_SPLAY_MAX/splay),_q2.copy(_q1);
+      arm.quaternion.premultiply(_q2);
     }
   }
 

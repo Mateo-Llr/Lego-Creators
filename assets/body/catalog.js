@@ -10,11 +10,6 @@ window.BRICKWORLD_TORSOS = Object.freeze([
     "library": "official"
   },
   {
-    "file": "76382p0z (1).dat",
-    "name": "Minifig Torso with Arms and Hands with Belt, Pouch, Knife, Scabbard and Earth Power Emblem Pattern",
-    "library": "official"
-  },
-  {
     "file": "76382p0z.dat",
     "name": "Minifig Torso with Arms and Hands with Belt, Pouch, Knife, Scabbard and Earth Power Emblem Pattern",
     "library": "official"

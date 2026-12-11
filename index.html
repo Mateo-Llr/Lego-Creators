@@ -13,6 +13,13 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bree+Serif&family=Lilita+One&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css?v=20261208-gfx">
+
+<style id="firstPersonFovStyle">
+#cameraSection .fov-setting{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:7px}
+#cameraSection output{font-variant-numeric:tabular-nums;font-weight:700;color:#9fc4ff;min-width:3.2em;text-align:right}
+#cameraSection .setting-range{display:block;width:100%;margin:5px 0 2px;accent-color:#5795ff;cursor:pointer}
+#cameraSection .setting-note{margin:4px 0 0;color:rgba(220,230,255,.62);font-size:11px;line-height:1.35}
+</style>
 </head><body>
 <div id="vig"></div>
 <div id="hud">
@@ -40,6 +47,12 @@
     <label class="setting-row"><span>Effets visuels</span><input id="fxToggle" type="checkbox"></label>
     <label class="setting-row"><span>Orientation 90° (R pour pivoter)</span><input id="rotationToggle" type="checkbox"></label>
     <label class="setting-row"><span>Habitants (PNJ)</span><input id="npcToggle" type="checkbox" checked></label>
+    <div class="settings-section" id="cameraSection">
+      <h3>Caméra</h3>
+      <label class="setting-row fov-setting" for="firstPersonFov"><span>Champ de vision (1re personne)</span><output id="firstPersonFovValue" for="firstPersonFov">85°</output></label>
+      <input id="firstPersonFov" class="setting-range" type="range" min="60" max="115" step="1" value="85" aria-label="Champ de vision en première personne">
+      <p class="setting-note">Réglage indépendant de la caméra à la troisième personne.</p>
+    </div>
     <details class="help-details">
       <summary>Commandes</summary>
       <div class="help-content">ZQSD / flèches : marcher · Maj : courir · Espace : sauter (maintenir = plus haut)<br>Glisser : caméra (ou A / E) · Molette : zoom<br>Le monde s'étend en explorant : proche détaillé, horizon lointain progressivement simplifié.<br><b>B</b> : mode construction · clic : poser · clic droit : retirer<br>1-4 : pièce · C : couleur · T / F : texture suivante · <b>I</b> : objet suivant (réappuyer pour libérer) · <b>R</b> maintenu : roue des commandes (relâcher sur un disque) · appui bref : tourner la pièce de 90° (mode construction) · G : effets · <b>F3</b> : infos de performance · glisser un PNG sur la page pour importer un visage (+ / − : taille) · N : nouveau monde<br>Multijoueur : <b>Inviter</b> pour créer une partie, <b>Rejoindre</b> pour saisir le code reçu.<br>Des habitants (PNJ) se promènent : approche-toi, certains te salueront.<br>Conduite : approche-toi d'un volant monté sur un véhicule puis <b>E</b> ; <b>Z/S</b> accélérer/reculer, <b>Q/D</b> tourner, <b>E</b> descendre.<br>Pièces à ramasser : gris 10 · or 100 · bleu 1 000 · violet 10 000<br><small id="seed"></small></div>
@@ -101,11 +114,15 @@
   <div class="side-tabs" role="tablist" aria-label="Construction">
     <button type="button" class="char-tab" data-tab="parts" role="tab" title="Pièces" aria-label="Pièces"><span class="tab-ico" aria-hidden="true">🧱</span></button>
     <button type="button" class="char-tab" data-tab="color" role="tab" title="Couleur" aria-label="Couleur"><span id="buildTabDot" class="tab-dot"></span></button>
+    <button type="button" class="char-tab" data-tab="tools" role="tab" title="Boîte à outils" aria-label="Boîte à outils"><span class="tab-ico" aria-hidden="true">🧰</span></button>
+    <button id="buildAssetsTab" type="button" class="char-tab" data-tab="assets" role="tab" title="Assets du monde" aria-label="Assets du monde"><span class="tab-ico" aria-hidden="true">🌳</span></button>
     <button id="buildClose" class="char-close" type="button" title="Fermer" aria-label="Fermer">✕</button>
   </div>
   <div class="char-body">
     <div class="option-group" data-tab="parts"><div id="typeOptions"></div></div>
     <div class="option-group" data-tab="color"><span class="group-label">Couleur de la brique</span><div id="colorOptions" class="char-palette"></div></div>
+    <div class="option-group" data-tab="tools"><div id="buildToolsHost"></div></div>
+    <div class="option-group" data-tab="assets"><div id="buildAssetsHost"></div></div>
   </div>
   <p id="buildCaption" class="menu-caption" aria-live="polite"></p>
 </section>
@@ -127,8 +144,8 @@
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/SSAOPass.js"></script>
 <script src="palette.js"></script>
-<script src="core.js?v=20261208-perf2"></script>
-<script src="connectors.js"></script>
+<script src="core.js?v=20261210-riverbridge1"></script>
+<script src="connectors.js?v=20261210-axisflipfix1"></script>
 <script src="assets/heads/catalog.js"></script>
 <script src="assets/custom_heads/catalog.js"></script>
 <script src="assets/hairs/catalog.js"></script>
@@ -141,17 +158,18 @@
 <script src="item-colors.js"></script>
 <script src="figure.js?v=20261208-cam"></script>
 <script src="brick-catalog.js"></script>
-<script src="part-traits.js"></script>
-<script src="part-builder.js?v=20261208-perf3"></script>
+<script src="part-traits.js?v=20261210-wheel56902"></script>
+<script src="part-builder.js?v=20261210-axisflipfix1"></script>
 <script src="tools/ldraw-scan.js"></script>
 <script src="world-parts.js"></script>
+<script src="world-assets.js?v=20261210-assets4"></script>
 <script src="tiles.js"></script>
 <script src="hud.js?v=20261208-fp"></script>
 <script src="money.js"></script>
-<script src="vehicle.js"></script>
-<script src="app.js?v=20261208-perf2"></script>
+<script src="vehicle.js?v=20261210-drivergrip2"></script>
+<script src="app.js?v=20261210-fov1"></script>
 <script src="gfx-settings.js?v=20261208-perf2"></script>
-<script src="build-menu.js?v=20261208-perf4"></script>
+<script src="build-menu.js?v=20261210-outline2"></script>
 <script src="connector-debug.js"></script>
 <script src="library.js"></script>
 <script src="npc.js?v=20261208-perf"></script>

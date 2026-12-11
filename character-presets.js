@@ -1,5 +1,5 @@
 // === AUTO-DISPONIBILITÉ:DÉBUT (généré par tools/ldraw-tool.mjs — ne pas modifier à la main) ===
-window.BRICKWORLD_UNAVAILABLE_PARTS=["12611.dat","13195pb01.dat","3626cpb0892.dat","3626cpb1029.dat","3626cpb1892.dat","3626cpr1960.dat","3626pb0532.dat","3626pb0888.dat","3626pb1888.dat","3626pb1889.dat","3626pb2447.dat","3678bpb056.dat","970c00pb0104.dat","970c00pb0283.dat","970c00pb0787.dat","970c00pb0794.dat","970c00pb0915.dat","970c00pb1895.dat","970c02pb12.dat","970c155pb07.dat","970c85pb32.dat","973c03h12pr2713.dat","973c26h20pr2367.dat","973pb2113c01.dat","973pb3398c01.dat","973ptn.dat"];
+window.BRICKWORLD_UNAVAILABLE_PARTS=["13195pb01.dat","3626cpb0892.dat","3626cpb1029.dat","3626cpb1892.dat","3626cpr1960.dat","3626pb0532.dat","3626pb0888.dat","3626pb1888.dat","3626pb1889.dat","3626pb2447.dat","3678bpb056.dat","970c00pb0104.dat","970c00pb0283.dat","970c00pb0787.dat","970c00pb0794.dat","970c00pb0915.dat","970c00pb1895.dat","970c02pb12.dat","970c155pb07.dat","970c85pb32.dat","973c03h12pr2713.dat","973c26h20pr2367.dat","973pb2113c01.dat","973pb3398c01.dat","973ptn.dat"];
 // === AUTO-DISPONIBILITÉ:FIN ===
 
 // Catalogue des personnages complets. Les noms de fichiers correspondent aux pièces LDraw.
@@ -13,7 +13,7 @@ window.BRICKWORLD_PRESET_PARTS={
     {file:'3626bp01.dat',name:'Emmet (LEGO Movie)',directory:'heads',customHead:false,library:'official'},
     {file:'3626cpb1029.dat',name:'Wyldstyle (LEGO Movie)',directory:'heads',customHead:false,library:'unofficial'},
     {file:'3626cpr1960.dat',name:'Batman (LEGO Movie)',directory:'heads',customHead:false,library:'unofficial'},
-    {file:'12611.dat',name:'Maître Splinter (TMNT)',directory:'heads',customHead:false,library:'unofficial'},
+    {file:'12611p01.dat',name:'Maître Splinter (TMNT)',directory:'heads',customHead:false,library:'unofficial'},
     {file:'3626cpb0892.dat',name:'Laval (Chima)',directory:'heads',customHead:false,library:'unofficial'},
     {file:'3626pb0888.dat',name:'Cragger (Chima)',directory:'heads',customHead:false,library:'unofficial'},
     {file:'3626pb1889.dat',name:'Kai (Ninjago)',directory:'heads',customHead:false,library:'unofficial'},
@@ -22,7 +22,7 @@ window.BRICKWORLD_PRESET_PARTS={
     {file:'3626pb2447.dat',name:'Zane (Ninjago)',directory:'heads',customHead:false,library:'unofficial'},
     {file:'3626pb1888.dat',name:'Lloyd (Ninjago)',directory:'heads',customHead:false,library:'unofficial'},
     {file:'13195pb01.dat',name:'Maître Yoda',directory:'heads',customHead:false,library:'unofficial'},
-    {file:'87769.dat',name:'Extraterrestre (Toy Story)',directory:'heads',customHead:true,library:'unofficial'}
+    {file:'87769p04.dat',name:'Extraterrestre (Toy Story)',directory:'heads',customHead:true,library:'unofficial'}
   ],
   torsos:[
     {file:'76382pta.dat',name:'Torse tortue Leonardo',directory:'body',library:'official'},
@@ -100,7 +100,7 @@ window.BRICKWORLD_PRESETS=[
     skin:0xFAC80A,colors:{torso:0x000000,sleeves:0x000000,legs:0x000000,hair:0x1B2A34}},
   {name:'Batman',subtitle:'LEGO Movie',head:'28621p04.dat',torso:'76382pc7.dat',legs:'73200b.dat',helmet:'3320.dat',
     skin:0xF5CD2F,colors:{torso:0x05131D,sleeves:0x05131D,legs:0x05131D}},
-  {name:'Maître Splinter',subtitle:'Tortues Ninja',head:'12611.dat',torso:'76382.dat',legs:'73200b.dat',
+  {name:'Maître Splinter',subtitle:'Tortues Ninja',head:'12611p01.dat',torso:'76382.dat',legs:'73200b.dat',
     skin:0x958A73,colors:{torso:0x958A73,sleeves:0x958A73,legs:0x582A12}},
   {name:'Laval',subtitle:'Chima',head:'3626cp10.dat',torso:'76382paz.dat',legs:'73200b.dat',helmet:'11129p01.dat',
     skin:0xD7BA8C,colors:{torso:0xF5CD2F,sleeves:0xF5CD2F,legs:0xE4CD9E,hair:0x720012}},

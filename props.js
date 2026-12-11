@@ -39,7 +39,7 @@
   def('traffic_light',{foot:[3,2],lod:1,parts:[[0,0,2,2,0,1,'pole'],[0,0,1,1,1,29,'pole'],
     [0,0,1,1,30,9,'Black'],[0,1,1,1,31,2,'Red'],[0,1,1,1,34,2,'Yellow'],[0,1,1,1,37,2,'Green'],
     [1,0,1,1,30,9,'Black'],[2,0,1,1,31,2,'Red'],[2,0,1,1,34,2,'Yellow'],[2,0,1,1,37,2,'Green']],pal:[{pole:'Dark Bluish Gray'}]});
-  def('street_tree',{zones:['kerb'],foot:[6,6],w:3,lod:1,pal:[{leaf:'Bright Green'},{leaf:'Lime'},{leaf:'Green'}],
+  def('street_tree',{zones:['kerb'],foot:[6,6],w:1.2,lod:1,pal:[{leaf:'Bright Green'},{leaf:'Lime'},{leaf:'Green'}],
     parts:[[1,1,4,4,0,2,'Dark Tan'],[2,2,2,2,2,1,'Dark Brown'],[2,2,2,2,3,15,'Dark Brown'],[0,0,6,6,18,3,'leaf'],[1,1,4,4,21,3,'leaf'],[2,2,2,2,24,2,'leaf']]});
   def('bench',{zones:['wall','park','garden'],foot:[8,3],anchor:'wall',clear:3,w:3,pal:[{seat:'Reddish Brown',leg:'Dark Bluish Gray'},{seat:'Dark Tan',leg:'Black'},{seat:'Dark Green',leg:'Dark Bluish Gray'}],
     parts:[[0,0,8,3,2,1,'seat'],[0,0,8,1,3,3,'seat'],[0,0,1,3,0,2,'leg'],[7,0,1,3,0,2,'leg'],[0,1,1,2,3,2,'leg'],[7,1,1,2,3,2,'leg']]});
@@ -155,6 +155,9 @@
   function resolve(slot,variant,style){let n=variant[slot]||slot;if(style&&style[n])n=style[n];return hex(n);}   // emplacement → variante → style de la maison → nom BrickLink
   // Pose un asset : (X,Z) = coin nord-ouest de l'empreinte tournée de f quarts de tour ; wr convertit un pavé en coin monde
   function emitAsset(ctx,a,variant,style,f,X,Z,wr,baseY,lift){
+    if(a.external){   // asset du catalogue (world-assets.js) : pièces, modèle LDraw ou assemblage, avec collision
+      const w=wr(X,Z,a.foot[0],a.foot[1]);BrickWorldAssets.emitCity(a.external,w[0],w[1],f,baseY,ctx.tier||0,ctx.put,ctx.env);return;
+    }
     const W=a.foot[0],D=a.foot[1];
     for(const p of a.parts){
       const r=rotRect([p[0],p[1],p[2],p[3]],W,D,f),w=wr(X+r[0],Z+r[1],r[2],r[3]);
@@ -363,6 +366,18 @@
 
   // ---------- 4. Ville : mobilier urbain, jardins, parcs ----------
   const STREET_STYLE={wood:'Reddish Brown',leg:'Dark Brown'};
+  // Le catalogue JSON (assets/world-assets/catalog.json) a priorité sur le built-in du même nom (street_lamp, trash_bin…) ;
+  // ses autres assets « ville » rejoignent le mobilier de bord de trottoir. UN SEUL système place tout : plus de doublons.
+  const WA=()=>window.BrickWorldAssets&&typeof BrickWorldAssets.cityAsset==='function'?BrickWorldAssets:null;
+  function virtual(name,ext,base){
+    return{name,zones:base?base.zones:['kerb'],foot:ext.foot,anchor:'free',clear:0,w:base?base.w:Math.max(.05,Number(ext.weight)||1),lod:1,flat:false,pal:[{}],parts:[],h:0,external:ext};
+  }
+  function streetAsset(name){const base=CAT[name],wa=WA(),ext=wa&&wa.cityAsset(name);return ext?virtual(name,ext,base):(base||null);}
+  function streetPool(zone,skip){
+    const out=pool(zone).filter(a=>a.name!==skip).map(a=>streetAsset(a.name));
+    const wa=WA();if(wa&&zone==='kerb')for(const e of wa.cityAssets())if(!CAT[e.id]&&e.id!==skip)out.push(virtual(e.id,e,null));
+    return out;
+  }
   const rectsHit=(a,b)=>a[0]<b[0]+b[2]&&a[0]+a[2]>b[0]&&a[1]<b[1]+b[3]&&a[1]+a[3]>b[1];
   function doorBlocked(env,c,x0,z0,w,d){   // le rectangle (en cases) est-il devant la porte d'un bâtiment voisin ?
     const P=env.pitch,cix=c.cx+env.HALF,ciz=c.cz+env.HALF,r=[x0,z0,w,d];
@@ -375,18 +390,18 @@
   }
   function cityDecor(env,c,cx,cz,tier,put){
     const HALF=env.HALF,PI=env.pitch,HW=env.hw,CH=env.ch,CS=env.CS,B=env.block,Pl=env.P;
-    const cix=c.cx+HALF,ciz=c.cz+HALF,sx=cx*CS,sz=cz*CS,ctx={put,env,tc:GTC()},baseY=env.level*Pl;
+    const cix=c.cx+HALF,ciz=c.cz+HALF,sx=cx*CS,sz=cz*CS,ctx={put,env,tc:GTC(),tier},baseY=env.level*Pl,walkY=(env.walk===undefined?env.level:env.walk)*Pl;
     const wr=(x,z)=>[x-HALF,z-HALF];
     const own=(x,z,w,d)=>{const mx=x+w/2,mz=z+d/2;return mx>=sx&&mx<sx+CS&&mz>=sz&&mz<sz+CS;};
-    const cellsOk=(x,z,w,d,fn)=>fn(x,z)&&fn(x+w-1,z)&&fn(x,z+d-1)&&fn(x+w-1,z+d-1)&&fn(x+(w>>1),z+(d>>1));
+    const cellsOk=(x,z,w,d,fn)=>{for(let zz=z;zz<z+d;zz++)for(let xx=x;xx<x+w;xx++)if(!fn(xx,zz))return false;return true;};   // TOUTES les cases de l'empreinte (plus d'échantillons : un prop ne déborde plus du trottoir)
     // pose l'asset si possible ; renvoie son pavé (ou null). La validité est identique dans tous les chunks : seul le propriétaire émet.
-    function tryPut(a,x0,z0,f,variant,valid,placed){
+    function tryPut(a,x0,z0,f,variant,valid,placed,by){
       const r=footRot(a,f),rw=r[0],rd=r[1],rect=[x0,z0,rw,rd];
       if(placed.some(p=>rectsHit(p,rect)))return null;
       if(!cellsOk(x0,z0,rw,rd,valid))return null;
       if(doorBlocked(env,c,x0,z0,rw,rd))return null;
       placed.push(rect);
-      if(own(x0,z0,rw,rd)&&(tier===0||a.lod>0))emitAsset(ctx,a,variant,STREET_STYLE,f,x0,z0,wr,baseY,0);
+      if(own(x0,z0,rw,rd)&&(tier===0||a.lod>0))emitAsset(ctx,a,variant,STREET_STYLE,f,x0,z0,wr,by===undefined?baseY:by,0);
       return rect;
     }
     const sidewalk=(ix,iz)=>env.sidewalk(ix,iz);
@@ -397,10 +412,10 @@
       const pickV=a=>a.pal[Math.floor(rnd()*a.pal.length)];
       // ---- angles du carrefour : feu tricolore au bord du trottoir, borne d'incendie ou poubelle côté façade ----
       for(const szn of[-1,1])for(const sxn of[-1,1]){
-        const tl=CAT.traffic_light,r=footRot(tl,szn>0?0:2);
-        tryPut(tl,sxn>0?u0+CH+1:u0-CH-1-r[0],szn>0?v0+CH+1:v0-CH-1-r[1],szn>0?0:2,pickV(tl),sidewalk,placed);
-        const a=pickW(pool('corner'),rnd()),f=rnd()<.5?0:2,rr=footRot(a,f);
-        tryPut(a,sxn>0?u0+HW-rr[0]:u0-HW,szn>0?v0+HW-rr[1]:v0-HW,f,pickV(a),sidewalk,placed);
+        const tl=streetAsset('traffic_light'),r=footRot(tl,szn>0?0:2);   // positions paires : alignées sur la trame des tuiles 2x2 du trottoir
+        tryPut(tl,sxn>0?u0+CH+2:u0-CH-2-r[0],szn>0?v0+CH+2:v0-CH-2-r[1],szn>0?0:2,pickV(tl),sidewalk,placed,walkY);
+        const a=pickW(streetPool('corner'),rnd()),f=rnd()<.5?0:2,rr=footRot(a,f);
+        tryPut(a,sxn>0?u0+HW-rr[0]:u0-HW,szn>0?v0+HW-rr[1]:v0-HW,f,pickV(a),sidewalk,placed,walkY);
       }
       // ---- les deux rues qui partent de ce carrefour (vers l'est : axe x ; vers le sud : axe z), côtés nord/ouest (−1) et sud/est (+1) ----
       for(const axis of['x','z'])for(const s of[-1,1]){
@@ -411,14 +426,14 @@
           const t=10+24*n+2*Math.floor(rnd()*2);                    // position le long de la rue (cases depuis le carrefour)
           const put1=(a,lane)=>{                                    // lane : 'kerb' (bord de chaussée) ou 'wall' (côté façade)
             const f=frontF,r=footRot(a,f),rw=r[0],rd=r[1];let x0,z0;
-            if(axis==='x'){x0=u0+HW+t;z0=lane==='kerb'?(s>0?v0+CH+1:v0-CH-1-rd):(s>0?v0+HW-rd:v0-HW);}
-            else{z0=v0+HW+t;x0=lane==='kerb'?(s>0?u0+CH+1:u0-CH-1-rw):(s>0?u0+HW-rw:u0-HW);}
-            return tryPut(a,x0,z0,f,pickV(a),sidewalk,placed);
+            if(axis==='x'){x0=u0+HW+t;z0=lane==='kerb'?(s>0?v0+CH+2:v0-CH-2-rd):(s>0?v0+HW-rd:v0-HW);}
+            else{z0=v0+HW+t;x0=lane==='kerb'?(s>0?u0+CH+2:u0-CH-2-rw):(s>0?u0+HW-rw:u0-HW);}
+            return tryPut(a,x0,z0,f,pickV(a),sidewalk,placed,walkY);
           };
-          if(n===shelterAt){put1(CAT.bus_shelter,'wall');continue;}
-          if(lampSlot(n))put1(CAT.street_lamp,'kerb');
-          else{const k=pickW(pool('kerb').filter(a=>a.name!=='street_lamp'),rnd());if(rnd()<.8)put1(k,'kerb');}
-          if(rnd()<.55){const w=pickW(pool('wall'),rnd());put1(w,'wall');}
+          if(n===shelterAt){put1(streetAsset('bus_shelter'),'wall');continue;}
+          if(lampSlot(n))put1(streetAsset('street_lamp'),'kerb');
+          else{const k=pickW(streetPool('kerb','street_lamp'),rnd());if(rnd()<.4)put1(k,'kerb');}   // mobilier d'appoint : plus rare, pour des trottoirs lisibles
+          if(rnd()<.3){const w=pickW(streetPool('wall'),rnd());put1(w,'wall');}
         }
       }
     }
@@ -450,7 +465,7 @@
   function place(name,o,put,env){
     const a=CAT[name];if(!a)throw new Error('[Props] asset inconnu : '+name);
     const f=((o.facing||0)%4+4)%4,rnd=prng(o.seed||1),vr=o.variant||a.pal[Math.floor(rnd()*a.pal.length)];
-    emitAsset({put,env,tc:GTC()},a,vr,STREET_STYLE,f,Math.round(o.x),Math.round(o.z),(x,z)=>[x,z],o.y||0,0);
+    emitAsset({put,env,tc:GTC(),tier:0},a,vr,STREET_STYLE,f,Math.round(o.x),Math.round(o.z),(x,z)=>[x,z],o.y||0,0);
   }
   window.BrickProps=Object.freeze({catalog:CAT,buildInterior,cityDecor,place,footRot});
 })();

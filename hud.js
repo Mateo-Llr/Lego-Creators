@@ -22,6 +22,63 @@
   const portrait=document.getElementById('portrait'),heartsEl=document.getElementById('hearts');
   if(!portrait||!heartsEl)return;
 
+  // ================= HUD en miroir (en haut à gauche) =================
+  // Le HUD garde exactement sa mise en page actuelle, symétrisée gauche <-> droite. La symétrie est calculée à partir du style réel
+  // des éléments (position, flex, marges, paddings, arrondis, alignement du texte) : rien à recopier dans styles.css.
+  // Pour revenir au côté d'origine : MIRROR=false.
+  const MIRROR=true;
+  let mirrorDone=false;const mirrorSaved=new Map();
+  function hudRoot(){
+    const r=document.getElementById('hud');if(r&&r.contains(portrait))return r;
+    let a=portrait;while(a&&!a.contains(heartsEl))a=a.parentElement;
+    return a&&a!==document.body&&a!==document.documentElement?a:portrait;
+  }
+  function mirrorHud(){
+    const root=hudRoot();
+    mirrorSaved.forEach((props,el)=>props.forEach((v,p)=>{if(v)el.style.setProperty(p,v);else el.style.removeProperty(p);}));
+    mirrorSaved.clear();
+    if(!root.getClientRects().length)return;                 // HUD masqué : on réessaiera à l'affichage
+    const ops=[],W=document.documentElement.clientWidth;
+    const set=(el,p,v)=>ops.push([el,p,v]);
+    const swap=(el,cs,a,b)=>{if(cs[a]!==cs[b]){set(el,a.replace(/[A-Z]/g,m=>'-'+m.toLowerCase()),cs[b]);set(el,b.replace(/[A-Z]/g,m=>'-'+m.toLowerCase()),cs[a]);}};
+    const FLIP={'flex-start':'flex-end','flex-end':'flex-start','left':'right','right':'left','start':'end','end':'start'};
+    [root,...root.querySelectorAll('*')].forEach(el=>{
+      if(!(el instanceof HTMLElement))return;
+      const cs=getComputedStyle(el),parent=el.parentElement,pcs=parent&&el!==root?getComputedStyle(parent):null;
+      // position : on réaccroche l'élément du côté opposé
+      if(cs.position==='fixed'||cs.position==='absolute'){
+        const right=parseFloat(cs.right);
+        if(Number.isFinite(right)){set(el,'left',right+'px');set(el,'right','auto');}
+      }else if(cs.position==='relative'){
+        const l=parseFloat(cs.left),r=parseFloat(cs.right);
+        if(l||r){set(el,'left',(-(l||-r))+'px');set(el,'right','auto');}
+      }
+      swap(el,cs,'marginLeft','marginRight');swap(el,cs,'paddingLeft','paddingRight');
+      swap(el,cs,'borderTopLeftRadius','borderTopRightRadius');swap(el,cs,'borderBottomLeftRadius','borderBottomRightRadius');
+      swap(el,cs,'borderLeftWidth','borderRightWidth');swap(el,cs,'borderLeftColor','borderRightColor');swap(el,cs,'borderLeftStyle','borderRightStyle');
+      if(FLIP[cs.textAlign])set(el,'text-align',FLIP[cs.textAlign]);
+      if(cs.display.includes('flex')){
+        if(cs.flexDirection==='row')set(el,'flex-direction','row-reverse');
+        else if(cs.flexDirection==='row-reverse')set(el,'flex-direction','row');
+        else if(FLIP[cs.alignItems]&&cs.alignItems!=='start'&&cs.alignItems!=='end')set(el,'align-items',FLIP[cs.alignItems]);
+        if(cs.justifyContent==='left'||cs.justifyContent==='right')set(el,'justify-content',FLIP[cs.justifyContent]);
+      }
+      if(pcs&&pcs.display.includes('flex')&&pcs.flexDirection.startsWith('column')&&(cs.alignSelf==='flex-start'||cs.alignSelf==='flex-end'))set(el,'align-self',FLIP[cs.alignSelf]);
+      if(cs.float==='left'||cs.float==='right')set(el,'float',FLIP[cs.float]);
+    });
+    ops.forEach(([el,p,v])=>{
+      let m=mirrorSaved.get(el);if(!m){m=new Map();mirrorSaved.set(el,m);}
+      if(!m.has(p))m.set(p,el.style.getPropertyValue(p));
+      el.style.setProperty(p,v);
+    });
+    mirrorDone=true;
+  }
+  let mirrorRaf=0;
+  addEventListener('resize',()=>{
+    if(!MIRROR||!mirrorDone||mirrorRaf)return;
+    mirrorRaf=requestAnimationFrame(()=>{mirrorRaf=0;mirrorHud();layout();});
+  });
+
   // ================= Cœurs =================
   const heartSVG=c=>'data:image/svg+xml,'+encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M16 29C5 21 2 15 2 10a7 7 0 0 1 14-3 7 7 0 0 1 14 3c0 5-3 11-14 19z" fill="'+c+'" stroke="#000" stroke-width="2.4" stroke-linejoin="round"/></svg>');
@@ -72,6 +129,7 @@
 
   let cx=0,cy=0,R=0,frame=0,cal=null;
   function layout(){
+    if(MIRROR&&!mirrorDone&&portrait.getClientRects().length)mirrorHud();
     const r=portrait.getBoundingClientRect();if(!r.width)return;
     cx=r.left+r.width/2;cy=innerHeight-(r.top+r.height/2);R=r.width/2-1;
     hudCam.right=innerWidth;hudCam.top=innerHeight;hudCam.updateProjectionMatrix();

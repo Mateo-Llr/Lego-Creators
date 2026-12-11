@@ -187,6 +187,13 @@ const RigidBody=(()=>{
     settleHold=Math.max(0,settleHold+(on?1:-1));
     if(!settleHold&&settlePending){settlePending=false;settleSoon(60);}
   }
+  // Fin de restauration : évalue l'équilibre TOUT DE SUITE (et annule celui que holdSettle(false) aurait différé), pendant que l'écran de
+  // chargement est encore là. Avant, ce calcul (composantes connexes + équilibre de toute la scène) tombait en pleine partie, ~60 ms
+  // après la fin du chargement, sous forme d'un gros gel.
+  function flushSettle(){
+    clearTimeout(settleTimer);settleTimer=0;settlePending=false;
+    try{detachUnsupportedAssemblies();}catch(error){console.warn('[Construction] équilibre non évalué :',error);}
+  }
 
   // Une pièce ne peut être qu'à l'échelle 1 (rotation + translation) : toute autre matrice (échelle, cisaillement,
   // symétrie) viendrait d'un message corrompu ou malveillant et fabriquerait des boîtes de collision géantes.
@@ -546,6 +553,7 @@ const RigidBody=(()=>{
       });
 
       const analysis=BrickConnectors.analyze(raw);
+      const meshConnectors=analysis.connectors.slice();   // ceux qui ont servi à calculer analysis.boxes (avant scan exact / .dat / catalogue)
       // Sous-fichiers LDraw manquants (assets/ldraw/…) : le maillage est alors presque vide et aucun tenon / creux n'est
       // détecté. Les connecteurs du catalogue masquaient ce problème (ex. 4 « barres » sur le Car Base) : on le signale.
       const sourceText=String(raw.userData&&raw.userData.ldrawSourceText||'');
@@ -567,6 +575,9 @@ const RigidBody=(()=>{
         if(fix.removed.length||fix.added)console.info('[Construction] '+entry.name+' : '+fix.removed.length+' faux creux retiré(s) sur des tenons du .dat'+
           (fix.removed.length?' ('+fix.removed.join(' ; ')+')':'')+' ; '+fix.added+' tenon(s) ajouté(s) depuis le .dat');
       }catch(error){console.warn('[Construction] lecture des tenons du .dat impossible pour '+entry.name+' :',error&&error.message||error);}
+      // Les boîtes de collision ont été figées par analyze() avec les seuls tenons vus par le maillage : on les recalcule si le .dat en révèle d'autres.
+      try{refreshBoxesWithSourceStuds(raw,analysis,meshConnectors,sourceText,entry);}
+      catch(error){console.warn('[Construction] boîtes de collision non recalculées pour '+entry.name+' :',error&&error.message||error);}
       let incomplete='';
       if(/stu[dg]/i.test(sourceText)&&!analysis.connectors.some(c=>c.type==='stud'||c.type==='socket')){
         const absent=await missingDependencies(entry,sourceText);
@@ -698,6 +709,37 @@ const RigidBody=(()=>{
     u.addScaledVector(v,-u.dot(v)).normalize();
     return u.toArray();
   }
+  // Hauteur d'un tenon LDraw (stud.dat / stud2.dat) en LDU : de la base (origine de la matrice) au sommet.
+  const STUD_HEIGHT=4;
+  // Un tenon du .dat est-il déjà un tenon ordinaire du maillage, au même endroit ? (même convention que bodyBoxes() : position au sommet)
+  function studSiteCovered(site,connectors){
+    const axis=new THREE.Vector3(...site.axis),tip=new THREE.Vector3(...site.position).addScaledVector(axis,STUD_HEIGHT);
+    return connectors.some(c=>{
+      if(c.type!=='stud'||c.role!=='output'||c.rod||Math.abs((c.radius||0)-6)>.3||(c.depth||0)<STUD_HEIGHT-.1)return false;
+      if(new THREE.Vector3(...c.axis).dot(axis)<.95)return false;
+      const offset=new THREE.Vector3(...c.position).sub(tip),along=offset.dot(axis);
+      return Math.abs(along)<1&&offset.addScaledVector(axis,-along).length()<1;
+    });
+  }
+  // Boîtes de collision : BrickConnectors.analyze() les calcule UNE fois, en retirant les tenons qu'il a reconnus dans le maillage. Or le maillage
+  // se trompe sur les tenons ouverts (stud2.dat : creux au sommet vu comme un creux ou comme un « pion » de rayon 4), que la lecture du .dat
+  // corrige ensuite, mais APRÈS : les boîtes gardaient ces tenons comme du corps plein et la pièce « s'étalait » de 4 LDU (0,2 tenon) de ce côté,
+  // d'où des poses refusées contre ses voisines. Le .dat étant la vérité terrain, on recalcule les boîtes avec ses tenons en plus de ceux du
+  // maillage (union : une boîte ne peut que rétrécir vers le vrai corps, jamais regagner un tenon déjà retiré). Rien à faire si le maillage les
+  // avait tous vus : cas courant, aucun surcoût.
+  function refreshBoxesWithSourceStuds(raw,analysis,meshConnectors,sourceText,entry){
+    const missing=studSitesFromSource(sourceText).filter(site=>!studSiteCovered(site,meshConnectors));
+    if(!missing.length)return;
+    const extra=missing.map((site,k)=>({
+      name:'dat-stud-body-'+k,face:'dat',type:'stud',role:'output',radius:6,diameter:12,depth:STUD_HEIGHT,confidence:1,
+      position:site.position.map((v,i)=>v+site.axis[i]*STUD_HEIGHT),axis:site.axis
+    }));
+    const boxes=BrickConnectors.rebuildBoxes(raw,meshConnectors.concat(extra));
+    if(!boxes.length)return;   // analyse vide : on garde les boîtes d'origine
+    console.info('[Construction] '+entry.name+' : '+extra.length+' tenon(s) du .dat absent(s) du maillage retiré(s) des boîtes de collision ('+
+      analysis.boxes.length+' → '+boxes.length+' boîtes)');
+    analysis.boxes=boxes;
+  }
   // Retire les creux détectés sur un tenon du .dat et ajoute les tenons manquants. Renvoie {removed, added} pour le journal.
   function reconcileStudSites(analysis,sites){
     const out={removed:[],added:0};
@@ -747,8 +789,11 @@ const RigidBody=(()=>{
     };
     sites.forEach((s,k)=>{
       if(present(s))return;
+      // Position = SOMMET du tenon (convention de detect() / interiorStuds() / bodyBoxes() / connect()), pas la base : s.position est l'origine de
+      // la matrice LDraw, donc la base. Avec la base, connect() enfonçait la pièce de `depth` en trop (tenon 4 LDU plus bas que le creux)
+      // et recordsLinked() / jointAllows() jugeaient l'emboîtement trop profond.
       analysis.connectors.push({
-        name:'dat-stud-'+k,face:'dat',type:'stud',role:'output',position:s.position,axis:s.axis,up:perpendicularTo(s.axis),
+        name:'dat-stud-'+k,face:'dat',type:'stud',role:'output',position:s.position.map((v,i)=>v+s.axis[i]*STUD_HEIGHT),axis:s.axis,up:perpendicularTo(s.axis),
         radius:6,diameter:12,depth:4,confidence:1,hole:false,rod:false,fit:0
       });
       out.added++;
@@ -1633,7 +1678,7 @@ const RigidBody=(()=>{
   // ces 4 poses sont réellement différentes (tenons du dessus, du côté ou du dessous de la pièce posée). Avant, un seul quart de tour était
   // essayé (`rot`, 0 ou 1) : la pièce apparaissait « décalée » ou « à l'envers » sans que R puisse atteindre les autres. Maintenant les 4
   // sont essayées ; la première proposée est celle où le plus de tenons de la pièce posée regardent vers le haut, et R fait défiler les autres. V fait défiler TOUTES les orientations possibles.
-  let rollStep=0,rollOwner=null;
+  let rollStep=0,rollOwner=null,gripFlipStep=0,gripFlipOwner=null;
   let variantStep=0,variantOwner=null,variantFlashUntil=0,variantBadge=null;   // touche V : toutes les orientations possibles, une par une
   function showVariantBadge(text){
     if(!variantBadge){
@@ -2067,6 +2112,23 @@ const RigidBody=(()=>{
     });
     return {n,variants,aimPoint};
   }
+  // Deux poses coulissantes sur le même axe : même pièce support, connecteurs support alignés sur la même droite (les deux bouts d'un axe, les deux
+  // entrées d'un trou), et connecteurs de la pièce posée alignés sur la même droite, de même nature (même axe physique, sens opposés).
+  const TWIN_TOLERANCE=.06;
+  function onSameLine(pa,aa,pb,ab){
+    if(Math.abs(aa.dot(ab))<.99)return false;
+    const d=_twinD.subVectors(pb,pa);return d.addScaledVector(aa,-d.dot(aa)).length()<=TWIN_TOLERANCE;
+  }
+  const _twinD=new THREE.Vector3();
+  function slideTwin(p,lead){
+    if(p===lead)return true;
+    if(p.record.object!==lead.record.object)return false;
+    const pc=p.parent,lc=lead.parent,cc=p.child,lcc=lead.child;
+    if(pc.type!==lc.type||!!pc.rod!==!!lc.rod||!!pc.hole!==!!lc.hole||cc.type!==lcc.type||!!cc.rod!==!!lcc.rod||!!cc.hole!==!!lcc.hole)return false;
+    if(Math.abs((pc.radius||0)-(lc.radius||0))>.01||Math.abs((cc.radius||0)-(lcc.radius||0))>.01)return false;
+    if(!onSameLine(lead.record.position,lead.record.axis.clone().normalize(),p.record.position,p.record.axis.clone().normalize()))return false;
+    return onSameLine(new THREE.Vector3(...lcc.position),new THREE.Vector3(...lcc.axis).normalize(),new THREE.Vector3(...cc.position),new THREE.Vector3(...cc.axis).normalize());
+  }
   function slidePlan(parent,child,ghostObject,aim){
     if(isGripPair(parent.connector,child)&&parent.connector.type==='bar')return gripPlan(parent,child,ghostObject,aim);
     const n=parent.axis.clone().normalize(),Lp=parent.connector.depth||0,Lc=child.depth||0;
@@ -2200,10 +2262,13 @@ const RigidBody=(()=>{
       // Axe / trou : toutes les orientations autour de l'axe sont possibles (le choix de l'utilisateur, `turn`, départage) et la pièce coulisse.
       const sideways=!slide&&Math.abs(parent.axis.y)<.9;   // connecteur support horizontal : les 4 quarts de tour sont des poses distinctes
       (slide||sideways?[0,1,2,3]:[turn]).forEach(roll=>{
-        BrickConnectors.connect(owner,parent.connector,ghostObject,child,roll);
+        // Le roll autour de la barre est choisi automatiquement. R commande l'autre degré de liberté :
+        // un demi-tour longitudinal autour d'un axe perpendiculaire à la barre.
+        (slide?[0,1]:[0]).forEach(flip=>{
+        BrickConnectors.connect(owner,parent.connector,ghostObject,child,roll,!!flip);
         const plan=slide?slidePlan(parent,child,ghostObject,aim):null;
         const rotKey=quatKey(ghostObject.quaternion);let studUp=0;
-        if(sideways){if(!studUpCache.has(rotKey))studUpCache.set(rotKey,studUpScore(ghostObject));studUp=studUpCache.get(rotKey);}
+        if(sideways||slide){if(!studUpCache.has(rotKey))studUpCache.set(rotKey,studUpScore(ghostObject));studUp=studUpCache.get(rotKey);}
         if(slide&&!plan)return;
         const bonus=(parent.connector.confidence||0)*.01+(child.confidence||0)*.01;
         (plan?plan.variants:[{delta:0,penalty:0}]).forEach(variant=>{
@@ -2230,8 +2295,8 @@ const RigidBody=(()=>{
           const childAnchorBonus=child.offGrid?0.8:0;
           const linkKey=rotKey+'|'+Math.round(ghostObject.position.x*25)+','+Math.round(ghostObject.position.y*25)+','+Math.round(ghostObject.position.z*25);
           addPose({
-            parent:parent.connector,child,owner,roll,record:parent,slide:plan?{n:plan.n,delta:variant.delta,aimPoint:plan.aimPoint}:null,
-            base,sideways,rotKey,studUp,linkCount:simultaneousLinks(owner,linkKey),
+            parent:parent.connector,child,owner,roll,flip:!!flip,record:parent,slide:plan?{n:plan.n,delta:variant.delta,aimPoint:plan.aimPoint}:null,
+            base,sideways,rotKey,studUp,linkCount:simultaneousLinks(owner,linkKey),quat:ghostObject.quaternion.clone(),
             // Vrai pion / axe Technic (long) ; un tenon ordinaire (4 LDU) dans un trou de côté n'en est pas un : il ne doit pas supplanter la pose à plat.
             technic:(()=>{const rc=parent.connector.rod?parent.connector:child.rod?child:null;return !!rc&&(rc.depth||0)>=(rc.radius||0)*1.5;})(),
             tilt:plan&&turn%2?(base===1?0:1):base,
@@ -2246,10 +2311,12 @@ const RigidBody=(()=>{
           });
           if(plan){ghostObject.position.addScaledVector(plan.n,-variant.delta);ghostObject.updateMatrixWorld(true);}
         });
+        });
       });
     }));
     report.poses=poses.length;
     if(rollOwner!==selectedId){rollOwner=selectedId;rollStep=0;}
+    if(gripFlipOwner!==selectedId){gripFlipOwner=selectedId;gripFlipStep=0;}
     {
       // Orientations possibles autour d'un connecteur latéral : tenons vers le haut d'abord, puis R fait défiler les autres.
       const side=poses.filter(p=>p.sideways&&p.rotKey&&p.base===0);
@@ -2276,6 +2343,37 @@ const RigidBody=(()=>{
         if(performance.now()<variantFlashUntil)showVariantBadge('Orientation '+(index+1)+'/'+classes.length+' · V pour changer');
       }
     }
+    // La rotation autour de la barre reste automatique ; R ne choisit que le retournement longitudinal.
+    const gripSlides=poses.filter(p=>p.slide);
+    if(gripSlides.length){
+      // Dès qu'un axe est visé, sa pose coulissante passe avant les autres connecteurs fixes
+      // de la même pièce ; sinon R pouvait agir sur une autre liaison et l'axe semblait ignorer la touche.
+      poses.forEach(p=>{p.slidePriority=p.slide?Number(!!p.flip!==!!gripFlipStep):2;});   // barre / pince : ancien comportement
+      // Axe / trou (hors barre / pince) : R = à l'endroit ⇄ à l'envers, par rapport à la pose naturelle, quel que soit le connecteur utilisé.
+      // Classe 0 = orientation naturelle, 1 = demi-tour autour de l'axe (gauche / droite inchangés ; axe vertical : demi-tour perpendiculaire),
+      // 2 = toute autre orientation (quart de tour, bout pour bout…), jamais choisie en premier.
+      const axleSlides=gripSlides.filter(p=>p.quat&&p.slide&&!isGripPair(p.parent,p.child));
+      if(axleSlides.length){
+        const natural=axleSlides.reduce((x,y)=>(y.base<x.base||(y.base===x.base&&y.distance<x.distance))?y:x);
+        const nInv=natural.quat.clone().invert(),nAxis=natural.slide.n,wantInverted=!!(gripFlipStep&1);
+        const classes=new Map();
+        axleSlides.forEach(p=>{
+          let cls=2;
+          if(Math.abs(p.slide.n.dot(nAxis))>.99){
+            const rel=p.quat.clone().multiply(nInv),sn=Math.hypot(rel.x,rel.y,rel.z),n=p.slide.n;
+            const along=sn>1e-6?Math.abs(rel.x*n.x+rel.y*n.y+rel.z*n.z)/sn:1;
+            cls=sn<.1?0:(sn>.95&&(Math.abs(n.y)>.9?along<.2:along>.985))?1:2;
+          }
+          classes.set(p,cls);
+        });
+        const hasInverted=[...classes.values()].includes(1);
+        axleSlides.forEach(p=>{p.slidePriority=classes.get(p)===(wantInverted&&hasInverted?1:0)?0:1;});
+        report.notes.push('axe / trou : '+(wantInverted?(hasInverted?'pièce à l\u2019envers':'pas de pose à l\u2019envers possible'):'pièce à l\u2019endroit')+' (R)');
+      }
+      report.slideMode=true;
+      report.rollChoices=2;
+      report.notes.push('barre / pince : retournement longitudinal '+(gripFlipStep?'2/2':'1/2')+' (R) ; roll autour de la barre automatique');
+    }
     if(poses.length){
       const maxLinks=poses.reduce((best,p)=>Math.max(best,p.linkCount),0);
       const nearestAnchor=poses.filter(p=>p.linkCount===maxLinks)
@@ -2291,7 +2389,7 @@ const RigidBody=(()=>{
 
     const context=createCollisionContext();
     const applyPose=pose=>{
-      BrickConnectors.connect(pose.owner,pose.parent,ghostObject,pose.child,pose.roll);
+      BrickConnectors.connect(pose.owner,pose.parent,ghostObject,pose.child,pose.roll,!!pose.flip);
       if(pose.slide){ghostObject.position.addScaledVector(pose.slide.n,pose.slide.delta);ghostObject.updateMatrixWorld(true);}
     };
 
@@ -2301,31 +2399,100 @@ const RigidBody=(()=>{
     const leadPose=poses.filter(p=>p.slide&&p.technic).reduce((best,p)=>
       !best||p.linkCount>best.linkCount||(p.linkCount===best.linkCount&&p.distance<best.distance)?p:best,null);
     const hasFixedPose=poses.some(p=>!p.slide);
-    const bestFixedLinks=poses.reduce((best,p)=>p.slide?best:Math.max(best,p.linkCount),0);
-    if(leadPose&&(!hasFixedPose||leadPose.linkCount>bestFixedLinks)){
-      const pair=poses.filter(p=>p.slide&&p.record===leadPose.record&&p.child===leadPose.child);
+    if(leadPose){
+      // Même axe / même trou : une pièce a un connecteur par SENS (les deux bouts d'un axe ou d'une barre, les deux entrées d'un trou, axes opposés).
+      // Se limiter à un seul connecteur, c'était se limiter aux 4 quarts de tour autour de l'axe : la pièce ne pouvait jamais être retournée bout pour
+      // bout (axe à butée, pièce à face avant / arrière, barre L3 / L5…). On garde donc tous les connecteurs jumeaux, côté support comme côté pièce posée.
+      const pair=poses.filter(p=>p.slide&&slideTwin(p,leadPose));
+      // une orientation (rotKey) = une pose candidate : les jumeaux qui donnent la même orientation sont des doublons
+      const byRotation=new Map();
+      pair.forEach(p=>{const k=p.rotKey||('r'+(p.roll&3));if(!byRotation.has(k))byRotation.set(k,[]);byRotation.get(k).push(p);});
+      const leadAxis=leadPose.record.axis.clone().normalize(),leadChildAxis=new THREE.Vector3(...leadPose.child.axis).normalize();
       const valid=[];
-      for(let roll=0;roll<4;roll++){
-        const list=pair.filter(p=>(p.roll&3)===roll).sort((a,b)=>a.distance-b.distance);
+      byRotation.forEach(group=>{
+        const list=group.sort((a,b)=>a.distance-b.distance);
         let blockedBefore=false;
         for(const pose of list){
           applyPose(pose);rejectReason='';
           if(collides(ghostObject,pose.owner,pose.parent,pose.child,context)){blockedBefore=true;continue;}
           // un décalage le long de l'axe n'est accepté que s'il recouvre encore le point visé
           if(blockedBefore&&!ghostCoversAim(ghostObject,pose.slide.aimPoint))continue;
+          // sens de la pièce le long de l'axe : où pointe, dans le monde, le connecteur de départ de la pièce posée
+          ghostObject.updateMatrixWorld(true);
+          pose.facing=new THREE.Vector3(...pose.child.axis).transformDirection(ghostObject.matrixWorld).dot(leadAxis)>0?1:0;
+          pose.quat=ghostObject.quaternion.clone();
           valid.push(pose);break;
         }
-      }
-      report.notes.push('quarts de tour libres autour de l\u2019axe : '+(valid.map(p=>p.roll).join(', ')||'aucun'));
+      });
+      report.notes.push('orientations libres autour de l\u2019axe : '+valid.length+(valid.some(p=>p.facing!==valid[0].facing)?' (dont retournées bout pour bout)':''));
       if(valid.length){
         const natural=valid.reduce((a,b)=>(b.base<a.base||(b.base===a.base&&b.distance<a.distance))?b:a);
-        valid.sort((a,b)=>((a.roll-natural.roll+4)&3)-((b.roll-natural.roll+4)&3));
-        const pose=valid[((turn%valid.length)+valid.length)%valid.length];
-        applyPose(pose);rejectReason='';
-        collides(ghostObject,pose.owner,pose.parent,pose.child,context);   // remet le contexte de collision sur la pose retenue
-        report.rollChoices=valid.length;
-        return finish({parent:pose.parent,child:pose.child,turn:pose.roll,rollChoices:valid.length,collisionContext:context,
-          usedTarget:pose.owner!==target.object?{...target,object:pose.owner,connector:pose.parent}:undefined},'ok');
+        // Deux classes : même sens que la pose naturelle / sens inverse. Dans chaque classe, les poses se suivent par quart de tour autour de l'axe,
+        // à partir de la meilleure de la classe. R fait défiler en alternant (naturelle, retournée, naturelle +90°, retournée +90°…) : le 1er appui
+        // retourne déjà la pièce, comme une pince qu'on met à l'endroit puis à l'envers.
+        const rollAngle=(pose,ref)=>{const rel=pose.quat.clone().multiply(ref.quat.clone().invert());
+          const a=2*Math.atan2(rel.x*leadAxis.x+rel.y*leadAxis.y+rel.z*leadAxis.z,rel.w);return ((a%(2*Math.PI))+2*Math.PI)%(2*Math.PI);};
+        const classes=[0,1].map(f=>{
+          const members=valid.filter(p=>p.facing===f);if(!members.length)return [];
+          const ref=f===natural.facing?natural:members.reduce((a,b)=>(b.base<a.base||(b.base===a.base&&b.distance<a.distance))?b:a);
+          return members.sort((a,b)=>rollAngle(a,ref)-rollAngle(b,ref));
+        });
+        // R = à l'endroit / à l'envers. Demi-tour de la pièce AUTOUR DE L'AXE : elle garde son sens le long de l'axe (gauche et droite ne
+        // s'échangent pas), seul le dessus devient le dessous. Avant, R choisissait un « sens longitudinal » (`facing`) qui dépend du connecteur
+        // utilisé pour la pose et non de l'orientation réelle : sur une pièce symétrique, le résultat était identique à l'écran.
+        // Axe vertical : « dessus / dessous » n'a pas de sens autour de l'axe, on retourne alors la pièce bout pour bout (demi-tour perpendiculaire).
+        if(gripFlipStep&1){
+          const axisVertical=Math.abs(leadAxis.y)>.9;
+          let inverted=null,bestScore=0;
+          valid.forEach(p=>{
+            if(p===natural)return;
+            const rel=p.quat.clone().multiply(natural.quat.clone().invert());
+            const s=Math.hypot(rel.x,rel.y,rel.z);                       // sin(angle/2) : 1 = demi-tour
+            if(s<.95)return;
+            const along=Math.abs(rel.x*leadAxis.x+rel.y*leadAxis.y+rel.z*leadAxis.z)/s;   // 1 = rotation autour de l'axe
+            if(axisVertical?along>.2:along<.985)return;
+            if(s>bestScore){bestScore=s;inverted=p;}
+          });
+          if(inverted){
+            applyPose(inverted);rejectReason='';
+            collides(ghostObject,inverted.owner,inverted.parent,inverted.child,context);
+            report.rollChoices=2;report.slideMode=true;
+            report.notes.push('axe / trou : pièce à l\u2019envers (R), sens le long de l\u2019axe conservé');
+            return finish({parent:inverted.parent,child:inverted.child,turn:inverted.roll,slide:true,flip:!!inverted.flip,rollChoices:2,collisionContext:context,
+              usedTarget:inverted.owner!==target.object?{...target,object:inverted.owner,connector:inverted.parent}:undefined},'ok');
+          }
+          report.notes.push('axe / trou : pas de pose à l\u2019envers libre (collision), pose naturelle conservée');
+        }else{
+          const pose=natural;
+          applyPose(pose);rejectReason='';
+          collides(ghostObject,pose.owner,pose.parent,pose.child,context);
+          report.rollChoices=2;report.slideMode=true;
+          report.notes.push('axe / trou : pièce à l\u2019endroit (R pour l\u2019inverser)');
+          return finish({parent:pose.parent,child:pose.child,turn:pose.roll,slide:true,flip:!!pose.flip,rollChoices:2,collisionContext:context,
+            usedTarget:pose.owner!==target.object?{...target,object:pose.owner,connector:pose.parent}:undefined},'ok');
+        }
+        // R ne fait PAS tourner la pièce autour de l'axe : il choisit l'un des deux sens longitudinaux.
+        // Le quart de tour autour de la barre reste choisi automatiquement dans la classe retenue.
+        const wantedFacing=natural.facing^(gripFlipStep&1);
+        const selectedClass=classes[wantedFacing];
+        if(selectedClass.length){
+          selectedClass.sort((a,b)=>(a.base-b.base)||(a.distance-b.distance));
+          const pose=selectedClass[0];
+          applyPose(pose);rejectReason='';
+          collides(ghostObject,pose.owner,pose.parent,pose.child,context);
+          report.rollChoices=2;
+          report.notes.push('axe / trou : sens longitudinal '+(gripFlipStep?'inversé':'naturel')+' (R) ; rotation autour de l’axe automatique');
+          return finish({parent:pose.parent,child:pose.child,turn:pose.roll,slide:true,flip:!!pose.flip,rollChoices:2,collisionContext:context,
+            usedTarget:pose.owner!==target.object?{...target,object:pose.owner,connector:pose.parent}:undefined},'ok');
+        }
+        // Si une des deux orientations est impossible, l'autre reste utilisable.
+        const fallbackClass=classes[1-wantedFacing];
+        if(fallbackClass.length){
+          const pose=fallbackClass[0];applyPose(pose);rejectReason='';
+          collides(ghostObject,pose.owner,pose.parent,pose.child,context);
+          return finish({parent:pose.parent,child:pose.child,turn:pose.roll,slide:true,flip:!!pose.flip,rollChoices:2,collisionContext:context,
+            usedTarget:pose.owner!==target.object?{...target,object:pose.owner,connector:pose.parent}:undefined},'ok');
+        }
       }
       // aucun quart de tour libre : on retombe sur la logique ci-dessous, qui affichera la pose bloquée la plus proche
     }
@@ -2337,7 +2504,10 @@ const RigidBody=(()=>{
     // Verrou F : le nombre de liaisons ne passe PLUS avant la proximité du point visé. Sinon la pose qui recouvre le plus la pièce verrouillée
     // gagnait toujours et on ne pouvait jamais déborder pour ne toucher que d'un seul tenon. Il ne sert plus qu'à départager (distances arrondies à 0,02).
     const locked=!!target.lockObject;
-    const ordered=poses.slice().sort((a,b)=>(a.tilt-b.tilt)||(locked?0:b.linkCount-a.linkCount)||
+    const ordered=poses.slice().sort((a,b)=>
+      ((a.slidePriority===undefined?0:a.slidePriority)-(b.slidePriority===undefined?0:b.slidePriority))||
+      (a.slide&&b.slide?((a.base-b.base)||(b.studUp-a.studUp)):0)||
+      (a.tilt-b.tilt)||(locked?0:b.linkCount-a.linkCount)||
       (Number(!!a.slide)-Number(!!b.slide))||(locked?(Math.round(a.distance*50)-Math.round(b.distance*50))||(b.linkCount-a.linkCount):0)||(a.distance-b.distance));
     let firstBlocked=null;
     const poseStart=performance.now();
@@ -2345,11 +2515,14 @@ const RigidBody=(()=>{
     for(const pose of ordered.slice(0,160)){
       // Garde-fou pour les pièces complexes : on a déjà un emboîtement « bloqué » à afficher et le budget est dépassé.
       if(firstBlocked&&tried>=POSE_MIN_TRIES&&performance.now()-poseStart>POSE_BUDGET_MS){report.notes.push('essais interrompus (budget de temps) après '+tried+' poses');break;}
-      if(pose.tilt!==ordered[0].tilt&&!(firstBlocked&&/^pièce posée/.test(firstBlocked.reason||'')))break;   // autre orientation : seulement si une pièce posée gêne
+      const differentSlideOrientation=pose.slide&&pose.slidePriority!==undefined&&
+        pose.slidePriority!==ordered[0].slidePriority;
+      if(differentSlideOrientation&&!(firstBlocked&&pose.slide))break;
+      if(!pose.slide&&pose.tilt!==ordered[0].tilt&&!(firstBlocked&&/^pièce posée/.test(firstBlocked.reason||'')))break;
       // Verrou F : le repli ne doit pas s'éloigner de plus de LOCK_SLIDE_MAX de la pose visée (la liste est triée par proximité du centre).
       if(target.lockObject&&firstBlocked&&firstBlocked.body!==undefined&&pose.bodyDistance>firstBlocked.body+LOCK_SLIDE_MAX)continue;
       tried++;
-      BrickConnectors.connect(pose.owner,pose.parent,ghostObject,pose.child,pose.roll);
+      BrickConnectors.connect(pose.owner,pose.parent,ghostObject,pose.child,pose.roll,!!pose.flip);
       if(pose.slide){ghostObject.position.addScaledVector(pose.slide.n,pose.slide.delta);ghostObject.updateMatrixWorld(true);}
       rejectReason='';
       if(onTerrain&&!pose.slide&&!liftAboveTerrain(ghostObject,context)){
@@ -2372,7 +2545,7 @@ const RigidBody=(()=>{
         continue;
       }
       report.notes.push(ordered.length+' pose(s) essayée(s) au total, retenue : '+pose.parent.name+' ↔ '+pose.child.name);
-      return finish({parent:pose.parent,child:pose.child,turn:pose.roll,collisionContext:context,
+      return finish({parent:pose.parent,child:pose.child,turn:pose.roll,slide:!!pose.slide,flip:!!pose.flip,collisionContext:context,
         usedTarget:pose.owner!==target.object?{...target,object:pose.owner,connector:pose.parent}:undefined},'ok');
     }
     const free=(firstBlocked&&target.lockObject)?null:freePose(context);   // verrouillé : une pose emboîtée bloquée ne cède pas la place à une pose libre
@@ -2809,7 +2982,7 @@ const RigidBody=(()=>{
     }
     if(slideDrag){if(ghost)ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);lastCandidate=null;return;}   // glissement Technic en cours
     const state=[
-      build,selectedId,COLORS[color],rot,rollStep,variantStep,placementRevision,anchorLock?'L'+(anchorLock.object.userData.placementId||'?'):'',
+      build,selectedId,COLORS[color],rot,rollStep,gripFlipStep,variantStep,placementRevision,anchorLock?'L'+(anchorLock.object.userData.placementId||'?'):'',
       mouse.x.toFixed(3),mouse.y.toFixed(3),
       cam.position.x.toFixed(3),cam.position.y.toFixed(3),cam.position.z.toFixed(3),
       cam.quaternion.x.toFixed(4),cam.quaternion.y.toFixed(4),
@@ -3392,6 +3565,18 @@ const RigidBody=(()=>{
 
     console.info('[Construction] pose de '+object.userData.partName+' en '+(performance.now()-placeStart).toFixed(1)+' ms');
     return true;
+  }
+
+  function destroyConnected(object){
+    const root=rootPart(object)||object;
+    if(!root||!placed.has(root.userData&&root.userData.placementId))return 0;
+    const members=connectedPartsOf(root).filter(o=>placed.has(o.userData&&o.userData.placementId));
+    if(!members.length)return 0;
+    members.forEach(o=>{placed.delete(o.userData.placementId);disposeObject(o);});
+    placementRevision++;
+    lastCandidate=null;lastGhostState='';
+    detachUnsupportedAssemblies();
+    return members.length;
   }
 
   function removeAt(){
@@ -4221,7 +4406,13 @@ const RigidBody=(()=>{
     if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable))return;
     const key=String(event.key||'').toLowerCase();
     if(key==='v'&&build&&!eyedropper){variantStep++;variantFlashUntil=performance.now()+2500;lastGhostState='';lastGhostUpdate=0;event.preventDefault();}
-    if(key==='r'&&build&&!eyedropper){rollStep=(rollStep+1)&3;lastGhostState='';}   // s'ajoute au traitement de R existant (qui continue de faire tourner la pièce)
+    if(key==='r'&&build&&!eyedropper){
+      if((lastCandidate&&lastCandidate.candidate&&lastCandidate.candidate.slide)||(lastReport&&lastReport.slideMode&&Date.now()-lastReport.time<1500)){
+        gripFlipStep^=1;
+        buildHint('Axe / barre : '+(gripFlipStep?'à l\u2019envers':'à l\u2019endroit')+' · R pour inverser',1500);
+      }else rollStep=(rollStep+1)&3;
+      lastGhostState='';lastGhostUpdate=0;event.preventDefault();
+    }
     if(key==='i'){
       if(!build&&!eyedropper)return;         // uniquement en mode construction
       setEyedropper(!eyedropper);event.preventDefault();
@@ -4253,7 +4444,7 @@ const RigidBody=(()=>{
   window.BrickBuilder=Object.freeze({
     initialize,list,select,selectIndex,selectedPart,previewObject,
     getPlacedObjects(){return [...placed.values()];},
-    getConnectedParts:connectedPartsOf,
+    getConnectedParts:connectedPartsOf,destroyConnected,
     isSliding(){return !!(slideDrag||pivotDrag);},
     getStaticGroundHeight:staticGroundHeight,
     refreshObjects,setDynamic,settle,impactParts,isDynamic:o=>!!o&&(dynamicObjects.has(o)||activeDynamic.has(o)),
@@ -4261,7 +4452,7 @@ const RigidBody=(()=>{
     toggleEyedropper(){setEyedropper(!eyedropper);return eyedropper;},isEyedropper(){return eyedropper;},
     renderOptions,refreshOptions,updateGhost,updatePhysics,
     place,removeAt,serialize,addRemote,addRemoteBatch,preloadParts,updateRemote,removeRemote,prepareAssembly,cancelAssembly,clear,
-    blocksPlayer,groundHeight,holdSettle,isRigidMatrix,
+    blocksPlayer,groundHeight,holdSettle,flushSettle,isRigidMatrix,
     setDebug(on){debugOn=!!on;lastLogged='';return debugOn;},
     // --- Menu « Jonctions » (connector-debug.js) ---
     getDebugReport(){return lastReport;},

@@ -276,9 +276,12 @@
     for(let axis=0;axis<3;axis++){
       const a1=(axis+1)%3,a2=(axis+2)%3;
       for(const sign of [-1,1]){
-        const endpoint=sign<0?minimum[axis]:maximum[axis];
+        const extreme=sign<0?minimum[axis]:maximum[axis];
+        const endpoint=supportPlane(data,axis,sign,extreme);if(window.BRICK_SOCKET_DEBUG)console.info("[plan] axe "+axisNames[axis]+(sign<0?"-":"+")+" extreme="+extreme+" appui="+endpoint);   // dessous réel (≠ plan extrême si un appendice dépasse plus bas)
         const rim=vertices.filter(v=>Math.abs(v.point.getComponent(axis)-endpoint)<=PLANE_TOLERANCE)
           .map(v=>[v.point.getComponent(a1),v.point.getComponent(a2)]);
+        // Plan d'appui ≠ plan extrême : la boîte de calage de la grille ne vient que du corps (voir mainFootprint), pas des appendices.
+        const footprint=endpoint!==extreme?mainFootprint(data,axis,sign,endpoint):null;
         if(!rim.length)continue;
         const phases=new Map();
         studs.forEach(stud=>{
@@ -289,7 +292,7 @@
         if(!phases.size&&studs.length)continue; // une face sans tenon opposé n'est pas automatiquement un dessous creux
         if(!phases.size){
           let u0=Infinity,u1=-Infinity,v0=Infinity,v1=-Infinity;
-          rim.forEach(([u,v])=>{u0=Math.min(u0,u);u1=Math.max(u1,u);v0=Math.min(v0,v);v1=Math.max(v1,v);});
+          (footprint&&footprint.length?footprint:rim).forEach(([u,v])=>{u0=Math.min(u0,u);u1=Math.max(u1,u);v0=Math.min(v0,v);v1=Math.max(v1,v);});
           // Sans tenon opposé pour donner la phase de la grille (tuiles, plaques lisses…), on teste deux grilles :
           // celle décalée d'un demi-pas (empreinte de largeur paire : creux à ±10, pas sur l'intersection centrale)
           // et celle centrée sur la pièce (creux central, ex. tube / tenon sous une tuile ronde).
@@ -329,13 +332,17 @@
           }
           return flush>=2?endpoint:null;
         };
+        // Portée d'une paroi latérale : 100 LDU AU MINIMUM, mais jamais moins que la pièce entière. Avec 100 fixe, le rayon qui part d'un creux de
+        // bout de plaque vers la paroi opposée mesurait 106 LDU sur une 2×6 (86 pour le creux suivant) : il « ne trouvait pas de paroi », le creux
+        // comptait 3 côtés sur 4 et était refusé. Toute plaque d'au moins 6 tenons de long perdait ainsi ses deux creux de bout (87609, mais aussi
+        // 2×6, 2×8, 1×8…). Dans la boîte englobante, une paroi tournée vers le creux est une paroi, quelle que soit sa distance.
         const POCKET_REACH=100;
         const pocketSides=(u,v,open,ceiling)=>{   // nombre de directions (sur 4) où une paroi tournée vers le creux est à portée, à mi-profondeur
           const point=[0,0,0];point[axis]=(open+ceiling)/2;point[a1]=u;point[a2]=v;
           let sides=0;
           for(const lateral of [a1,a2])for(const direction of [-1,1]){
             const hit=firstHit(vertices,triangles,lateral,point[(lateral+1)%3],point[(lateral+2)%3],point[lateral],direction);
-            if(hit&&hit.front&&hit.t<=POCKET_REACH)sides++;
+            if(hit&&hit.front&&hit.t<=Math.max(POCKET_REACH,maximum[lateral]-minimum[lateral]+1))sides++;
           }
           return sides;
         };
@@ -346,6 +353,7 @@
           if(!list){list=vertices.filter(v=>Math.abs(v.point.getComponent(axis)-plane)<=PLANE_TOLERANCE).map(v=>[v.point.getComponent(a1),v.point.getComponent(a2)]);rimCache.set(key,list);}
           return list;
         };
+        let lastFail='';const fail=code=>{lastFail=code;return null;};
         const valid=(u,v)=>{
           let middle=firstHit(vertices,triangles,axis,u,v,start,dir),ringDepth=0;
           // Plafond percé au centre (trou de pion, tube creux : pièce à tenon étoilé 11609…) : le rayon central traverse.
@@ -363,10 +371,10 @@
               }
               if(n>=8)break;
             }
-            if(n<8||(middle&&middle.front===false&&middle.t<CAVITY_MIN_DEPTH))return null;
+            if(n<8||(middle&&middle.front===false&&middle.t<CAVITY_MIN_DEPTH))return fail('1');
             middle={t:sum/n,front:true};ringDepth=middle.t;
           }
-          if(!ringDepth&&firstHit(vertices,triangles,axis,u,v,start,-dir))return null;
+          if(!ringDepth&&firstHit(vertices,triangles,axis,u,v,start,-dir))return fail('2');
           // Obstacle dans l'empreinte du tenon : la position vient de la phase des tenons opposés, mais un tube / une paroi qui affleure le plan
           // d'ouverture à moins de 5 LDU de l'axe empêcherait le tenon d'entrer (30165 : tube central Ø16 et tenons du dessus à z = 0 donnaient des
           // creux faux en (±10 ; 0) qui chassaient les vrais creux (±10 ; ±10) via phantomLattice).
@@ -374,12 +382,12 @@
             const outsideStart=endpoint+sign*.1;
             for(let k=0;k<16;k++){
               const a=k*Math.PI/8,h=firstHit(vertices,triangles,axis,u+Math.cos(a)*5,v+Math.sin(a)*5,outsideStart,dir);
-              if(h&&h.front&&h.t<=.3)return null;
+              if(h&&h.front&&h.t<=.3)return fail('3');
             }
           }
           const ceiling=start+middle.t*dir,plane=openingPlane(u,v,ceiling);
           // La pièce doit border l'ouverture : on cherche le bord sur le plan d'ouverture (et non sur le bord de la boîte englobante).
-          if(!(plane===null?rim:rimAt(plane)).some(([x,y])=>Math.hypot(x-u,y-v)<=RIM))return null;
+          if(!(plane===null?rim:rimAt(plane)).some(([x,y])=>Math.hypot(x-u,y-v)<=RIM))return fail('4');
           let r3=0,r5=0;
           for(let k=0;k<8;k++){
             const a=k*Math.PI/4;
@@ -392,17 +400,19 @@
           // fermé sur ses quatre côtés. Un bord extérieur arrondi ne doit jamais compter comme une paroi de socket.
           // Un vrai creux est fermé sur les côtés. Sans ce test, un point EN PLEIN AIR au-dessus d'un bout bas (rayon qui frôle une pente, bord
           // de la boîte à moins de RIM) passait pour un creux : connecteur fantôme (11477 : « socket » à 8 LDU au-dessus de l'extrémité basse).
-          if(r3>=7&&r5>=3)return pocketSides(u,v,plane===null?endpoint:plane,ceiling)===4?{middle,plane,ceiling}:null;
+          if(r3>=7&&r5>=3)return pocketSides(u,v,plane===null?endpoint:plane,ceiling)===4?{middle,plane,ceiling}:fail('pocket');
           // Plafond ajouré (tuile « grille » 2412b, plaques à fentes) : les rayons de l'anneau traversent les fentes.
           // Le creux est accepté s'il est fermé latéralement : à mi-profondeur, un rayon dans chacune des 4 directions
           // du plan de la grille rencontre une paroi tournée vers le creux.
-          return pocketEnclosed(u,v,plane===null?endpoint:plane,ceiling)?{middle,plane,ceiling}:null;
+          return pocketEnclosed(u,v,plane===null?endpoint:plane,ceiling)?{middle,plane,ceiling}:fail('pocket');
         };
         phases.forEach(([pu,pv])=>{
           const u0=minimum[a1]+mod(pu-minimum[a1]),v0=minimum[a2]+mod(pv-minimum[a2]);
           for(let u=u0;u<=maximum[a1]+1e-6;u+=PITCH)for(let v=v0;v<=maximum[a2]+1e-6;v+=PITCH){
             const key=Math.round(u*10)+','+Math.round(v*10);if(taken.has(key))continue;
-            const hit=valid(u,v);if(!hit)continue;taken.add(key);
+            const hit=valid(u,v);
+            if(!hit){if(window.BRICK_SOCKET_DEBUG)console.info('[Creux] face '+axisNames[axis]+(sign<0?'-':'+')+' u='+u.toFixed(1)+' v='+v.toFixed(1)+' refusé (test '+lastFail+')');continue;}
+            taken.add(key);
             found.push({u,v,hit});
           }
         });
@@ -422,6 +432,13 @@
           // Un écart de ≤ 2 LDU avec la boîte englobante est un liseré / chanfrein de bord (54200, 85984 : 1 LDU), pas un étagement :
           // la pièce repose sur son point le plus bas. Seuls les vrais étagements (≥ 4 LDU, ex. dessous à deux niveaux de la 11477) comptent.
           if(Math.abs(plane-endpoint)<=2)plane=endpoint;
+          // Creux percé dans le plafond d'une cavité plus large (évidement central de 87609 : plafond à 12 LDU du dessous, poche montant à 4) :
+          // openingPlane() y mesure le plan du plafond environnant (12), mais un tenon n'y arrive pas par le plafond, il monte depuis le dessous à
+          // travers la cavité, qui est fermée sur ses quatre côtés entre le plan le plus bas et ce plafond. L'ouverture utile est donc le plan le plus
+          // bas, comme pour les autres creux de la même plaque. Sinon connect() enfonçait de 4 LDU un tenon posé sur la poche, la plaque entrait dans
+          // le mur de tenons et la pose était refusée ; seuls les creux au plan bas restaient, d'où des poses décalées d'un tenon à gauche ou à droite.
+          // Un vrai dessous étagé (11477 : pièce basse d'un seul côté) n'est pas fermé sur ses quatre côtés à mi-hauteur : inchangé.
+          else if(hit.plane!==null&&Math.abs(hit.plane-endpoint)>=CAVITY_MIN_DEPTH&&pocketSides(u,v,endpoint,hit.plane)===4)plane=endpoint;
           const position=[0,0,0],direction=[0,0,0];position[axis]=plane;position[a1]=u;position[a2]=v;direction[axis]=sign;
           result.push({name:'socket-build-'+axisNames[axis]+'-'+(sign<0?'min':'max')+'-'+result.length,
             face:axis+':'+sign,type:'socket',role:'input',position,axis:direction,up:axis===1?[0,0,1]:[0,1,0],
@@ -430,6 +447,75 @@
       }
     }
     return result;
+  }
+
+  // Plan d'appui RÉEL d'une face de la boîte englobante. Quand une pièce porte, côté dessous, un élément qui dépasse plus bas que le corps
+  // (pinces horizontales de la 30350c : 2 LDU sous la tuile ; crochets, dents…), le plan extrême de la boîte englobante n'est plus le dessous de la
+  // pièce mais le bout de cet élément. La phase de la grille de creux (calée sur les sommets de ce plan) était alors prise sur les seules pinces :
+  // creux fantômes au milieu de la tuile et aucun creux à la place des vrais. Si les faces tournées vers l'extérieur du plan extrême sont une
+  // fraction négligeable de celles d'un plan voisin (≤ SUPPORT_BAND LDU) ET débordent de l'emprise de celui-ci, ce plan voisin est le dessous réel.
+  const SUPPORT_BAND=12,SUPPORT_MINOR=.25,SUPPORT_SIGNIFICANT=.2;
+  function supportPlane(data,axis,sign,endpoint){
+    const {vertices,triangles}=data,a1=(axis+1)%3,a2=(axis+2)%3,areas=new Map();
+    for(const [ia,ib,ic] of triangles){
+      const A=vertices[ia],B=vertices[ib],C=vertices[ic],pa=A.point,pb=B.point,pc=C.point;
+      const level=Math.round(pa.getComponent(axis)*20)/20;
+      if(Math.abs(pb.getComponent(axis)-pa.getComponent(axis))>1e-3||Math.abs(pc.getComponent(axis)-pa.getComponent(axis))>1e-3)continue;   // pas dans un plan perpendiculaire à l'axe
+      if(A.normal.getComponent(axis)*sign<.5)continue;                                                                                          // tournée vers l'extérieur uniquement
+      const distance=(endpoint-level)*sign;
+      if(distance<-PLANE_TOLERANCE||distance>SUPPORT_BAND)continue;
+      const area=Math.abs((pb.getComponent(a1)-pa.getComponent(a1))*(pc.getComponent(a2)-pa.getComponent(a2))-(pc.getComponent(a1)-pa.getComponent(a1))*(pb.getComponent(a2)-pa.getComponent(a2)))/2;
+      areas.set(level,(areas.get(level)||0)+area);
+    }
+    // Le plan principal est le plus EXTÉRIEUR des plans significatifs (≥ SUPPORT_SIGNIFICANT du plus grand) : le rebord du dessous, et non le plafond
+    // du creux (plus grand, mais tourné vers le même côté, plus en retrait).
+    let maxArea=0,endArea=0;
+    areas.forEach((area,level)=>{maxArea=Math.max(maxArea,area);if(Math.abs(level-endpoint)<=PLANE_TOLERANCE)endArea+=area;});
+    let main=null,mainArea=0;
+    areas.forEach((area,level)=>{
+      if(area<SUPPORT_SIGNIFICANT*maxArea)return;
+      if(main===null||(endpoint-level)*sign<(endpoint-main)*sign){main=level;mainArea=area;}
+    });
+    if(main===null||Math.abs(main-endpoint)<=PLANE_TOLERANCE||endArea>=SUPPORT_MINOR*mainArea)return endpoint;
+    // Le plan extrême doit déborder de l'emprise du plan principal (sinon c'est un étage de la pièce, pas un appendice : 11477).
+    const bounds=[Infinity,-Infinity,Infinity,-Infinity];
+    vertices.forEach(({point})=>{
+      if(Math.abs(point.getComponent(axis)-main)>PLANE_TOLERANCE)return;
+      const u=point.getComponent(a1),v=point.getComponent(a2);
+      bounds[0]=Math.min(bounds[0],u);bounds[1]=Math.max(bounds[1],u);bounds[2]=Math.min(bounds[2],v);bounds[3]=Math.max(bounds[3],v);
+    });
+    const outside=vertices.some(({point})=>{
+      if(Math.abs(point.getComponent(axis)-endpoint)>PLANE_TOLERANCE)return false;
+      const u=point.getComponent(a1),v=point.getComponent(a2);
+      return u<bounds[0]-1||u>bounds[1]+1||v<bounds[2]-1||v>bounds[3]+1;
+    });
+    return outside?main:endpoint;
+  }
+
+  // Emprise du dessous proprement dit : sur le plan d'appui, plus grande composante connexe (par sommets partagés) de faces tournées vers l'extérieur.
+  // Les appendices qui affleurent le même plan sans toucher le corps (embouts des pinces de la 30350c, à y = 8 comme le rebord de la tuile mais
+  // 6 LDU plus loin) étiraient sinon la boîte de calage de la grille d'un tenon entier (74 LDU au lieu de 60 : parité inversée, grille décalée).
+  function mainFootprint(data,axis,sign,plane){
+    const {vertices,triangles}=data,a1=(axis+1)%3,a2=(axis+2)%3,parent=new Map(),area=new Map(),pts=new Map();
+    const key=p=>Math.round(p.getComponent(a1)*20)+','+Math.round(p.getComponent(a2)*20);
+    const find=k=>{let r=k;while(parent.get(r)!==r)r=parent.get(r);while(parent.get(k)!==r){const n=parent.get(k);parent.set(k,r);k=n;}return r;};
+    const tris=[];
+    for(const [ia,ib,ic] of triangles){
+      const V=[vertices[ia],vertices[ib],vertices[ic]];
+      if(V.some(({point})=>Math.abs(point.getComponent(axis)-plane)>PLANE_TOLERANCE)||V[0].normal.getComponent(axis)*sign<.5)continue;
+      const [pa,pb,pc]=V.map(v=>v.point);
+      const a=Math.abs((pb.getComponent(a1)-pa.getComponent(a1))*(pc.getComponent(a2)-pa.getComponent(a2))-(pc.getComponent(a1)-pa.getComponent(a1))*(pb.getComponent(a2)-pa.getComponent(a2)))/2;
+      const keys=[pa,pb,pc].map(key);
+      keys.forEach((k,i)=>{if(!parent.has(k)){parent.set(k,k);area.set(k,0);}pts.set(k,[[pa,pb,pc][i].getComponent(a1),[pa,pb,pc][i].getComponent(a2)]);});
+      keys.slice(1).forEach(k=>{const x=find(keys[0]),y=find(k);if(x!==y)parent.set(y,x);});
+      tris.push([keys[0],a]);
+    }
+    tris.forEach(([k,a])=>{const r=find(k);area.set(r,(area.get(r)||0)+a);});
+    let best=null,bestArea=-1;
+    area.forEach((a,r)=>{if(parent.get(r)===r&&a>bestArea){bestArea=a;best=r;}});
+    if(best===null)return null;
+    const rim=[];pts.forEach((uv,k)=>{if(find(k)===best)rim.push(uv);});
+    return rim;
   }
 
   // Boîtes de collision voxelisées : on retire d'abord les surfaces des tenons sortants pour qu'ils puissent
@@ -527,6 +613,15 @@
   }
 
   function analyze(root){return analyzeData(collectGeometry(root),root);}
+  // Recalcule les boîtes de collision avec une liste de connecteurs DIFFÉRENTE de celle vue par le maillage dans analyzeData().
+  // Les boîtes sont figées dès analyze() : tout tenon que le maillage n'a pas reconnu à ce moment-là (tenon ouvert stud2.dat pris pour un
+  // creux ou un « pion », tenon que seule la lecture du .dat retrouve ensuite) n'est pas retiré du volume de collision. Son cylindre est alors
+  // voxelisé comme du corps plein : la pièce paraît plus large / plus haute qu'elle ne l'est (87609 : 4 tenons latéraux = 4 blocs de 12×12×4 LDU
+  // dépassant du flanc). `connectors` doit suivre la convention de bodyBoxes() : tenon = position au SOMMET, axe vers l'extérieur.
+  function rebuildBoxes(root,connectors){
+    const data=collectGeometry(root);
+    return data.vertices.length?bodyBoxes(data,connectors):[];
+  }
   function analyzeData(data,root){
     if(!data.vertices.length)return {connectors:[],boxes:[],bounds:null};
     const detected=detect(root,data),studs=detected.filter(c=>c.type==='stud'&&c.role==='output').concat(interiorStuds(data));
@@ -546,8 +641,26 @@
     // la grille s'y centre sur la boîte entière et donne des « creux » à 4 LDU des vrais, 12 LDU trop bas, profonds de 16 : la pièce se posait
     // sur ces faux creux, décalée et flottante. Deux creux de tenons Ø12 ne peuvent pas être à moins de 12 LDU l'un de l'autre sans coïncider.
     const lateralGap=(a,b)=>Math.hypot(...[0,1,2].filter(i=>Math.abs(a.axis[i])<.5).map(i=>a.position[i]-b.position[i]));
-    const phantomLattice=c=>/^socket-[xyz]-(min|max)-\d+-\d+$/.test(c.name||'')&&gridSockets.some(g=>
-      g.axis.every((v,i)=>Math.abs(v-c.axis[i])<1e-6)&&lateralGap(g,c)>=1&&lateralGap(g,c)<2*STUD_RADIUS);
+    // Creux de grille (latticeSockets) centré sur la boîte englobante : un tenon qui dépasse d'un côté (tenons latéraux de 87609, z jusqu'à -14)
+    // décale le centre, donc toute la grille, de quelques LDU (2 ici). Ses creux tombent à côté des vrais, qui sont sur la phase des tenons
+    // opposés ; s'il n'y a pas de vrai creux voisin pour les chasser (bouts de plaque), ils restaient et ancraient la pièce 2 LDU hors grille.
+    // Un creux de grille à moins de 4 LDU d'un nœud de la phase des tenons, sans être dessus, est un écart de centrage : fantôme.
+    // (Un décalage d'un demi-tenon, plaque « jumper », est à 10 LDU : jamais touché.)
+    const nearMissLattice=c=>{
+      const m=/^socket-([xyz])-(min|max)-\d+-\d+$/.exec(c.name||'');if(!m)return false;
+      const ai='xyz'.indexOf(m[1]),sign=m[2]==='max'?1:-1,a1=(ai+1)%3,a2=(ai+2)%3;
+      const gap=(x,y)=>{const d=Math.abs(x-y)%PITCH;return Math.min(d,PITCH-d);};
+      let near=false;
+      for(const s of uniqueStuds){
+        if(s.axis[ai]!==-sign)continue;
+        const du=gap(c.position[a1],s.position[a1]),dv=gap(c.position[a2],s.position[a2]);
+        if(du<=.5&&dv<=.5)return false;
+        if(du<=4&&dv<=4)near=true;
+      }
+      return near;
+    };
+    const phantomLattice=c=>/^socket-[xyz]-(min|max)-\d+-\d+$/.test(c.name||'')&&(nearMissLattice(c)||gridSockets.some(g=>
+      g.axis.every((v,i)=>Math.abs(v-c.axis[i])<1e-6)&&lateralGap(g,c)>=1&&lateralGap(g,c)<2*STUD_RADIUS));
     const offGridSockets=offGridCandidates.filter(c=>!phantomLattice(c));
     offGridSockets.forEach(c=>{c.offGrid=true;c.confidence=Math.max(.6,Number(c.confidence)||0);});
     const uniqueDetectedStuds=uniqueStuds.filter(c=>!detected.some(d=>d.type==='stud'&&d.position.every((v,i)=>Math.abs(v-c.position[i])<.1)));
@@ -1339,7 +1452,7 @@
     return new THREE.Matrix4().compose(position,rotation,new THREE.Vector3(1,1,1));
   }
 
-  function connect(parent,parentConnector,child,childConnector,quarterTurns=0){
+  function connect(parent,parentConnector,child,childConnector,quarterTurns=0,flipLongitudinal=false){
     if(!canConnect(parentConnector,childConnector)){
       throw new Error('Connecteurs incompatibles : '+parentConnector.type+' ('+parentConnector.role+') / '+
         childConnector.type+' ('+childConnector.role+').');
@@ -1351,7 +1464,10 @@
     const insertionDepth=Math.min(parentConnector.depth||0,childConnector.depth||0);
     const insertion=new THREE.Matrix4().makeTranslation(0,0,-insertionDepth);
     const roll=new THREE.Matrix4().makeRotationZ(((quarterTurns|0)%4)*Math.PI/2);
-    const targetFrame=parentFrame.multiply(insertion).multiply(new THREE.Matrix4().makeRotationY(Math.PI)).multiply(roll);
+    // Demi-tour longitudinal autour de X, perpendiculaire à l'axe Z de la barre.
+    // Le point d'accrochage reste fixe, mais l'extrémité avant/arrière de la pièce s'inverse.
+    const flip=flipLongitudinal?new THREE.Matrix4().makeRotationX(Math.PI):new THREE.Matrix4();
+    const targetFrame=parentFrame.multiply(insertion).multiply(new THREE.Matrix4().makeRotationY(Math.PI)).multiply(roll).multiply(flip);
     const childWorld=targetFrame.multiply(connectorFrame(childConnector).invert());
     const childLocal=child.parent.matrixWorld.clone().invert().multiply(childWorld);
     childLocal.decompose(child.position,child.quaternion,child.scale);
@@ -1360,5 +1476,5 @@
     return child;
   }
 
-  window.BrickConnectors=Object.freeze({detect,analyze,analyzeData,canConnect,explain,findCompatible,connect});
+  window.BrickConnectors=Object.freeze({detect,analyze,analyzeData,rebuildBoxes,canConnect,explain,findCompatible,connect});
 })();

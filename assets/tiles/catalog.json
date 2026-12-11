@@ -14633,6 +14633,860 @@
       "category": "Pièces spéciales",
       "file": "3505.dat",
       "library": "official"
+    },
+    {
+      "id": "3028",
+      "name": "Plate  6 x 12",
+      "category": "Plaques",
+      "file": "3028.dat",
+      "library": "official"
+    },
+    {
+      "id": "3456",
+      "name": "Plate  6 x 14",
+      "category": "Plaques",
+      "file": "3456.dat",
+      "library": "official"
+    },
+    {
+      "id": "68568",
+      "name": "Plate  3 x  3 with  2 x  2 Corner Round and  2 x  2 with  1 x  1 Corner Round Cutout",
+      "category": "Plaques",
+      "file": "68568.dat",
+      "library": "official"
+    },
+    {
+      "id": "32000",
+      "name": "Technic Brick  1 x  2 with Holes",
+      "category": "Briques",
+      "file": "32000.dat",
+      "library": "official"
+    },
+    {
+      "id": "14419",
+      "name": "Plate  1 x  2 with Socket Joint-8 with Friction and Ball Joint-8",
+      "category": "Plaques",
+      "file": "14419.dat",
+      "library": "official"
+    },
+    {
+      "id": "14704",
+      "name": "Plate  1 x  2 with Socket Joint-8 with Friction Centre",
+      "category": "Plaques",
+      "file": "14704.dat",
+      "library": "official"
+    },
+    {
+      "id": "22890",
+      "name": "Plate  1 x  2 with Ball Joint-8 on End",
+      "category": "Plaques",
+      "file": "22890.dat",
+      "library": "official"
+    },
+    {
+      "id": "14417",
+      "name": "Plate  1 x  2 with Ball Joint-8 on Side",
+      "category": "Plaques",
+      "file": "14417.dat",
+      "library": "official"
+    },
+    {
+      "id": "41682",
+      "name": "Bracket  2 x  2 -  1 x  2 Up Centred",
+      "category": "Supports et équerres",
+      "file": "41682.dat",
+      "library": "official"
+    },
+    {
+      "id": "60592c01",
+      "name": "Window  1 x  2 x  2 without Sill w/ Trans-Clear Glass (Complete)",
+      "category": "Pièces spéciales",
+      "file": "60592c01.dat",
+      "library": "official"
+    },
+    {
+      "id": "60594",
+      "name": "Window  1 x  4 x  3 without Shutter Tabs",
+      "category": "Pièces spéciales",
+      "file": "60594.dat",
+      "library": "official"
+    },
+    {
+      "id": "60608",
+      "name": "Window  1 x  2 x  3 Pane with Thick Corner Tabs",
+      "category": "Pièces spéciales",
+      "file": "60608.dat",
+      "library": "official"
+    },
+    {
+      "id": "86210",
+      "name": "Glass for Window  1 x  4 x  3 Opening",
+      "category": "Pièces spéciales",
+      "file": "86210.dat",
+      "library": "official"
+    },
+    {
+      "id": "2719",
+      "name": "Technic Plate  1 x 10 with Holes",
+      "category": "Plaques",
+      "file": "2719.dat",
+      "library": "official"
+    },
+    {
+      "id": "2730",
+      "name": "Technic Brick  1 x 10 with Holes",
+      "category": "Briques",
+      "file": "2730.dat",
+      "library": "official"
+    },
+    {
+      "id": "4477",
+      "name": "Plate  1 x 10",
+      "category": "Plaques",
+      "file": "4477.dat",
+      "library": "official"
+    },
+    {
+      "id": "6111",
+      "name": "Brick  1 x 10",
+      "category": "Briques",
+      "file": "6111.dat",
+      "library": "official"
+    },
+    {
+      "id": "26604",
+      "name": "Brick  1 x  1 with Studs on Two Adjacent Sides",
+      "category": "Briques",
+      "file": "26604.dat",
+      "library": "official"
+    },
+    {
+      "id": "4733",
+      "name": "Brick  1 x  1 with Studs on Four Sides",
+      "category": "Briques",
+      "file": "4733.dat",
+      "library": "official"
+    },
+    {
+      "id": "60475a",
+      "name": "Brick  1 x  1 with Clip Vertical (Thick U-Clip) and Solid Stud",
+      "category": "Briques",
+      "file": "60475a.dat",
+      "library": "official"
+    },
+    {
+      "id": "18653",
+      "name": "Arch  1 x  3 x  2 Inverted",
+      "category": "Pièces spéciales",
+      "file": "18653.dat",
+      "library": "official"
+    },
+    {
+      "id": "22885",
+      "name": "Brick  1 x  2 x  1.667 with Studs on 1 Side",
+      "category": "Briques",
+      "file": "22885.dat",
+      "library": "official"
+    },
+    {
+      "id": "30236",
+      "name": "Brick  1 x  2 with Handle",
+      "category": "Briques",
+      "file": "30236.dat",
+      "library": "official"
+    },
+    {
+      "id": "32952",
+      "name": "Brick  1 x  1 x  1.667 with Studs on 1 Side",
+      "category": "Briques",
+      "file": "32952.dat",
+      "library": "official"
+    },
+    {
+      "id": "88292",
+      "name": "Arch  1 x  3 x  2 Ogee",
+      "category": "Pièces spéciales",
+      "file": "88292.dat",
+      "library": "official"
+    },
+    {
+      "id": "15456",
+      "name": "Plate  2 x  2 with Towball and Centre Hole",
+      "category": "Plaques",
+      "file": "15456.dat",
+      "library": "official"
+    },
+    {
+      "id": "18674",
+      "name": "Plate  2 x  2 Round with  1 Centre Stud",
+      "category": "Plaques",
+      "file": "18674.dat",
+      "library": "official"
+    },
+    {
+      "id": "23893",
+      "name": "Plate  2 x  2 with Groove with 1 Centre Stud",
+      "category": "Plaques",
+      "file": "23893.dat",
+      "library": "official"
+    },
+    {
+      "id": "3680",
+      "name": "Turntable  2 x  2 Plate Base",
+      "category": "Plaques",
+      "file": "3680.dat",
+      "library": "official"
+    },
+    {
+      "id": "64799",
+      "name": "Plate  4 x  4 with Open Centre  2 x  2",
+      "category": "Plaques",
+      "file": "64799.dat",
+      "library": "official"
+    },
+    {
+      "id": "2921",
+      "name": "Brick  1 x  1 with Handle",
+      "category": "Briques",
+      "file": "2921.dat",
+      "library": "official"
+    },
+    {
+      "id": "3937",
+      "name": "Hinge  1 x  2 Base",
+      "category": "Pièces spéciales",
+      "file": "3937.dat",
+      "library": "official"
+    },
+    {
+      "id": "3938",
+      "name": "Hinge  1 x  2 Top",
+      "category": "Pièces spéciales",
+      "file": "3938.dat",
+      "library": "official"
+    },
+    {
+      "id": "26047",
+      "name": "Plate  1 x  1 Round with Horizontal Handle on Side",
+      "category": "Plaques",
+      "file": "26047.dat",
+      "library": "official"
+    },
+    {
+      "id": "32828",
+      "name": "Plate  1 x  1 Round with Bar",
+      "category": "Plaques",
+      "file": "32828.dat",
+      "library": "official"
+    },
+    {
+      "id": "7508",
+      "name": "Plate  1 x  2 Round with Horizontal Handle on Side",
+      "category": "Plaques",
+      "file": "7508.dat",
+      "library": "official"
+    },
+    {
+      "id": "3823",
+      "name": "Windscreen  2 x  4 x  2",
+      "category": "Pièces spéciales",
+      "file": "3823.dat",
+      "library": "official"
+    },
+    {
+      "id": "60479",
+      "name": "Plate  1 x 12",
+      "category": "Plaques",
+      "file": "60479.dat",
+      "library": "official"
+    },
+    {
+      "id": "6112",
+      "name": "Brick  1 x 12",
+      "category": "Briques",
+      "file": "6112.dat",
+      "library": "official"
+    },
+    {
+      "id": "98138",
+      "name": "Tile  1 x  1 Round with Groove",
+      "category": "Tuiles",
+      "file": "98138.dat",
+      "library": "official"
+    },
+    {
+      "id": "66913",
+      "name": "Minifig Headset Around Neck",
+      "category": "Pièces spéciales",
+      "file": "66913.dat",
+      "library": "official"
+    },
+    {
+      "id": "92947",
+      "name": "Brick  2 x  2 Round with Grille",
+      "category": "Briques",
+      "file": "92947.dat",
+      "library": "official"
+    },
+    {
+      "id": "30367a",
+      "name": "Cylinder  2 x  2 with Dome Top with Blocked Stud",
+      "category": "Pièces spéciales",
+      "file": "30367a.dat",
+      "library": "official"
+    },
+    {
+      "id": "30377",
+      "name": "Minifig Mechanical Arm with Clips Parallel",
+      "category": "Pièces spéciales",
+      "file": "30377.dat",
+      "library": "official"
+    },
+    {
+      "id": "87994",
+      "name": "Bar  3L",
+      "category": "Pièces spéciales",
+      "file": "87994.dat",
+      "library": "official"
+    },
+    {
+      "id": "2465",
+      "name": "Brick  1 x 16",
+      "category": "Briques",
+      "file": "2465.dat",
+      "library": "official"
+    },
+    {
+      "id": "85975",
+      "name": "Minifig Hat Fez",
+      "category": "Pièces spéciales",
+      "file": "85975.dat",
+      "library": "official"
+    },
+    {
+      "id": "15332",
+      "name": "Fence Spindled  1 x  4 x  2 with 4 Studs",
+      "category": "Pièces spéciales",
+      "file": "15332.dat",
+      "library": "official"
+    },
+    {
+      "id": "30056",
+      "name": "Fence Spindled  4 x  4 x  2 Quarter Round with  2 Studs",
+      "category": "Pièces spéciales",
+      "file": "30056.dat",
+      "library": "official"
+    },
+    {
+      "id": "4599b",
+      "name": "Tap  1 x  1 without Hole in Spout",
+      "category": "Pièces spéciales",
+      "file": "4599b.dat",
+      "library": "official"
+    },
+    {
+      "id": "6020",
+      "name": "Bar  7 x  3 with Double Clips",
+      "category": "Pièces spéciales",
+      "file": "6020.dat",
+      "library": "official"
+    },
+    {
+      "id": "92438",
+      "name": "Plate  8 x 16",
+      "category": "Plaques",
+      "file": "92438.dat",
+      "library": "official"
+    },
+    {
+      "id": "24309",
+      "name": "Slope Brick Curved  3 x  2",
+      "category": "Briques",
+      "file": "24309.dat",
+      "library": "official"
+    },
+    {
+      "id": "4697b",
+      "name": "Technic Pneumatic T-Piece - Type 2",
+      "category": "Pièces spéciales",
+      "file": "4697b.dat",
+      "library": "official"
+    },
+    {
+      "id": "6134",
+      "name": "Hinge  2 x  2 Top",
+      "category": "Pièces spéciales",
+      "file": "6134.dat",
+      "library": "official"
+    },
+    {
+      "id": "63965a",
+      "name": "Bar  6L with Thick Stop",
+      "category": "Pièces spéciales",
+      "file": "63965a.dat",
+      "library": "official"
+    },
+    {
+      "id": "87618",
+      "name": "Bar  4.5L with Handle",
+      "category": "Pièces spéciales",
+      "file": "87618.dat",
+      "library": "official"
+    },
+    {
+      "id": "28621",
+      "name": "Minifig Head with Vented Stud",
+      "category": "Pièces spéciales",
+      "file": "28621.dat",
+      "library": "official"
+    },
+    {
+      "id": "93555",
+      "name": "Minifig Skate",
+      "category": "Pièces spéciales",
+      "file": "93555.dat",
+      "library": "official"
+    },
+    {
+      "id": "u9180c01",
+      "name": "Minifig Conical Flask TransClear with Coloured Base",
+      "category": "Pièces spéciales",
+      "file": "u9180c01.dat",
+      "library": "official"
+    },
+    {
+      "id": "27925",
+      "name": "Tile  2 x  2 Corner Round",
+      "category": "Tuiles",
+      "file": "27925.dat",
+      "library": "official"
+    },
+    {
+      "id": "3063b",
+      "name": "Brick  2 x  2 Corner Round with Stud Notch",
+      "category": "Briques",
+      "file": "3063b.dat",
+      "library": "official"
+    },
+    {
+      "id": "56902c01",
+      "name": "Wheel Rim  8 x 18 with Deep Centre Groove and Peghole with Tyre  7/ 45 x 17 Offset Tread with Middle Band",
+      "category": "Pièces spéciales",
+      "file": "56902c01.dat",
+      "library": "official"
+    },
+    {
+      "id": "11062",
+      "name": "Support  2 x  2 x  7 Lamppost with  4 Base Flutes",
+      "category": "Supports et équerres",
+      "file": "11062.dat",
+      "library": "official"
+    },
+    {
+      "id": "12939",
+      "name": "Arch  1 x  6 x  2 with Very Thin Top",
+      "category": "Pièces spéciales",
+      "file": "12939.dat",
+      "library": "official"
+    },
+    {
+      "id": "24866",
+      "name": "Plate  1 x  1 with  5 Petals",
+      "category": "Plaques",
+      "file": "24866.dat",
+      "library": "official"
+    },
+    {
+      "id": "33291",
+      "name": "Plate  1 x  1 Round with Tabs",
+      "category": "Plaques",
+      "file": "33291.dat",
+      "library": "official"
+    },
+    {
+      "id": "4740",
+      "name": "Dish  2 x  2 Inverted",
+      "category": "Pièces spéciales",
+      "file": "4740.dat",
+      "library": "official"
+    },
+    {
+      "id": "7261",
+      "name": "Slope Brick 45  2 x  2 Inverted with Inner Stopper Ring without Bottom Stud",
+      "category": "Briques",
+      "file": "7261.dat",
+      "library": "official"
+    },
+    {
+      "id": "98283",
+      "name": "Brick  1 x  2 with Embossed Bricks",
+      "category": "Briques",
+      "file": "98283.dat",
+      "library": "official"
+    },
+    {
+      "id": "u8040",
+      "name": "Mursten Door  1 x  2 x  4 with Handle (Front) and 8 Panes (Back)",
+      "category": "Pièces spéciales",
+      "file": "u8040.dat",
+      "library": "unofficial"
+    },
+    {
+      "id": "4181",
+      "name": "Train Door  1 x  4 x  5 Left",
+      "category": "Pièces spéciales",
+      "file": "4181.dat",
+      "library": "official"
+    },
+    {
+      "id": "4182",
+      "name": "Train Door  1 x  4 x  5 Right",
+      "category": "Pièces spéciales",
+      "file": "4182.dat",
+      "library": "official"
+    },
+    {
+      "id": "4183",
+      "name": "Glass for Train Door",
+      "category": "Pièces spéciales",
+      "file": "4183.dat",
+      "library": "official"
+    },
+    {
+      "id": "6019",
+      "name": "Plate  1 x  1 with Clip Horizontal (Thick U-Clip)",
+      "category": "Plaques",
+      "file": "6019.dat",
+      "library": "official"
+    },
+    {
+      "id": "60476",
+      "name": "Brick  1 x  1 with Clip Horizontal (Thick C-Clip)",
+      "category": "Briques",
+      "file": "60476.dat",
+      "library": "official"
+    },
+    {
+      "id": "30350c",
+      "name": "Tile  2 x  3 with Clips Horizontal (Thick U-Clips)",
+      "category": "Tuiles",
+      "file": "30350c.dat",
+      "library": "official"
+    },
+    {
+      "id": "30041",
+      "name": "Plate  6 x  8 Trap Door Frame",
+      "category": "Plaques",
+      "file": "30041.dat",
+      "library": "official"
+    },
+    {
+      "id": "30042",
+      "name": "Plate  4 x  5 Trap Door",
+      "category": "Plaques",
+      "file": "30042.dat",
+      "library": "official"
+    },
+    {
+      "id": "3899",
+      "name": "Minifig Cup",
+      "category": "Pièces spéciales",
+      "file": "3899.dat",
+      "library": "official"
+    },
+    {
+      "id": "32739",
+      "name": "Slope Brick 45  4 x  6 x  0.667 Double",
+      "category": "Briques",
+      "file": "32739.dat",
+      "library": "official"
+    },
+    {
+      "id": "11213",
+      "name": "Plate  6 x  6 Round with Hole and Snapstud",
+      "category": "Plaques",
+      "file": "11213.dat",
+      "library": "official"
+    },
+    {
+      "id": "11476",
+      "name": "Plate  1 x  2 with Clip Horizontal on Side (Thick C-Clip)",
+      "category": "Plaques",
+      "file": "11476.dat",
+      "library": "official"
+    },
+    {
+      "id": "18654",
+      "name": "Technic Beam  1",
+      "category": "Pièces spéciales",
+      "file": "18654.dat",
+      "library": "official"
+    },
+    {
+      "id": "22886",
+      "name": "Brick  1 x  2 x  3 without Understud",
+      "category": "Briques",
+      "file": "22886.dat",
+      "library": "official"
+    },
+    {
+      "id": "32039",
+      "name": "Technic Connector (Axle/Bush) Type 1",
+      "category": "Pièces spéciales",
+      "file": "32039.dat",
+      "library": "official"
+    },
+    {
+      "id": "32184",
+      "name": "Technic Cross Block 1 x 3 (Axle/Pin/Axle)",
+      "category": "Pièces spéciales",
+      "file": "32184.dat",
+      "library": "official"
+    },
+    {
+      "id": "3702",
+      "name": "Technic Brick  1 x  8 with Holes",
+      "category": "Briques",
+      "file": "3702.dat",
+      "library": "official"
+    },
+    {
+      "id": "3706",
+      "name": "Technic Axle  6",
+      "category": "Pièces spéciales",
+      "file": "3706.dat",
+      "library": "official"
+    },
+    {
+      "id": "42863",
+      "name": "Aircraft Fuselage Forward Bottom  4 x 18 x  1.333 with  2 x 14 Recesssed Center and 13 Holes",
+      "category": "Pièces spéciales",
+      "file": "42863.dat",
+      "library": "unofficial"
+    },
+    {
+      "id": "42918",
+      "name": "Slope Brick Curved  8 x  2",
+      "category": "Briques",
+      "file": "42918.dat",
+      "library": "official"
+    },
+    {
+      "id": "48729b",
+      "name": "Bar  1.5L with Clip with Truncated Sides and Hole in Shaft",
+      "category": "Pièces spéciales",
+      "file": "48729b.dat",
+      "library": "official"
+    },
+    {
+      "id": "50304",
+      "name": "Wing  3 x  8 Pentagonal Right",
+      "category": "Pièces spéciales",
+      "file": "50304.dat",
+      "library": "official"
+    },
+    {
+      "id": "50305",
+      "name": "Wing  3 x  8 Pentagonal Left",
+      "category": "Pièces spéciales",
+      "file": "50305.dat",
+      "library": "official"
+    },
+    {
+      "id": "5090",
+      "name": "Bracket  1 x  6 with  1 x  4 Cutout -  2x  6 Up",
+      "category": "Supports et équerres",
+      "file": "5090.dat",
+      "library": "official"
+    },
+    {
+      "id": "5540",
+      "name": "Slope Brick 45  2 x  4 with Cutout without Studs",
+      "category": "Briques",
+      "file": "5540.dat",
+      "library": "official"
+    },
+    {
+      "id": "5842",
+      "name": "Brick  2 x  4 x  1 with Curved Top",
+      "category": "Briques",
+      "file": "5842.dat",
+      "library": "official"
+    },
+    {
+      "id": "73111",
+      "name": "Brick  3 x  3 x  2 Round with Recessed Centre",
+      "category": "Briques",
+      "file": "73111.dat",
+      "library": "official"
+    },
+    {
+      "id": "65617",
+      "name": "Brick  3 x  3 x  1 Corner Round with Curved Top",
+      "category": "Briques",
+      "file": "65617.dat",
+      "library": "official"
+    },
+    {
+      "id": "61072",
+      "name": "Plate  1 x  2 with Exhaust Ports",
+      "category": "Plaques",
+      "file": "61072.dat",
+      "library": "official"
+    },
+    {
+      "id": "93095",
+      "name": "Panel  1 x  2 x  1 with Thin Central Divider and Rounded Corners",
+      "category": "Pièces spéciales",
+      "file": "93095.dat",
+      "library": "official"
+    },
+    {
+      "id": "15672",
+      "name": "Slope Plate 45  2 x  1",
+      "category": "Plaques",
+      "file": "15672.dat",
+      "library": "official"
+    },
+    {
+      "id": "3037",
+      "name": "Slope Brick 45  2 x  4",
+      "category": "Briques",
+      "file": "3037.dat",
+      "library": "official"
+    },
+    {
+      "id": "3038",
+      "name": "Slope Brick 45  2 x  3",
+      "category": "Briques",
+      "file": "3038.dat",
+      "library": "official"
+    },
+    {
+      "id": "3297",
+      "name": "Slope Brick 33  3 x  4",
+      "category": "Briques",
+      "file": "3297.dat",
+      "library": "official"
+    },
+    {
+      "id": "3298",
+      "name": "Slope Brick 33  3 x  2",
+      "category": "Briques",
+      "file": "3298.dat",
+      "library": "official"
+    },
+    {
+      "id": "3939",
+      "name": "Slope Brick 33  3 x  6",
+      "category": "Briques",
+      "file": "3939.dat",
+      "library": "official"
+    },
+    {
+      "id": "4161",
+      "name": "Slope Brick 33  3 x  3",
+      "category": "Briques",
+      "file": "4161.dat",
+      "library": "official"
+    },
+    {
+      "id": "4445",
+      "name": "Slope Brick 45  2 x  8",
+      "category": "Briques",
+      "file": "4445.dat",
+      "library": "official"
+    },
+    {
+      "id": "5654",
+      "name": "Slope Brick 13  4 x  1",
+      "category": "Briques",
+      "file": "5654.dat",
+      "library": "official"
+    },
+    {
+      "id": "47456",
+      "name": "Slope Brick Curved  2 x  3 x 0.667 with Fin and 2 Top Studs",
+      "category": "Briques",
+      "file": "47456.dat",
+      "library": "official"
+    },
+    {
+      "id": "50943",
+      "name": "Car Engine  2 x  2 with Air Scoop",
+      "category": "Pièces spéciales",
+      "file": "50943.dat",
+      "library": "official"
+    },
+    {
+      "id": "65635",
+      "name": "Plate  2 x  6 with Side Bricks  1 x  2 x  1.333 with Axlehole",
+      "category": "Plaques",
+      "file": "65635.dat",
+      "library": "official"
+    },
+    {
+      "id": "23444",
+      "name": "Bar  6 x  3 with  4 Studs",
+      "category": "Pièces spéciales",
+      "file": "23444.dat",
+      "library": "official"
+    },
+    {
+      "id": "65634",
+      "name": "Car Base  6 x 12 with 6 Studs on Each Side",
+      "category": "Pièces spéciales",
+      "file": "65634.dat",
+      "library": "official"
+    },
+    {
+      "id": "65632",
+      "name": "Windscreen  6 x  6 x  1.667 Curved",
+      "category": "Pièces spéciales",
+      "file": "65632.dat",
+      "library": "official"
+    },
+    {
+      "id": "90370",
+      "name": "Minifig Microphone",
+      "category": "Pièces spéciales",
+      "file": "90370.dat",
+      "library": "official"
+    },
+    {
+      "id": "18977",
+      "name": "Tyre 11.2/ 28 x 17.6 Intermediate",
+      "category": "Pièces spéciales",
+      "file": "18977.dat",
+      "library": "official"
+    },
+    {
+      "id": "66727",
+      "name": "Wheel Rim 11 x 18 with Drilled Disc Brake",
+      "category": "Pièces spéciales",
+      "file": "66727.dat",
+      "library": "official"
+    },
+    {
+      "id": "29117a",
+      "name": "Wheel Rim 11 x 18 Front with  5 Wide Spokes",
+      "category": "Pièces spéciales",
+      "file": "29117a.dat",
+      "library": "official"
+    },
+    {
+      "id": "18975",
+      "name": "Plate  2 x  4 with Side Bricks  1 x  2 x  1.333 with Hole",
+      "category": "Plaques",
+      "file": "18975.dat",
+      "library": "official"
+    },
+    {
+      "id": "18972",
+      "name": "Windscreen  5 x  4 x  1.667 Curved",
+      "category": "Pièces spéciales",
+      "file": "18972.dat",
+      "library": "official"
     }
   ]
 }

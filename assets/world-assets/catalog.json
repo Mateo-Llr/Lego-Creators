@@ -1,0 +1,253 @@
+{
+  "version": 1,
+  "assets": [
+    {
+      "id": "street_lamp",
+      "name": "Lampadaire",
+      "tags": [
+        "ville"
+      ],
+      "zones": [
+        "trottoir"
+      ],
+      "foot": [
+        2,
+        2
+      ],
+      "parts": [
+        {
+          "w": 2,
+          "d": 2,
+          "h": 0.4,
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "color": "Dark Bluish Gray"
+        },
+        {
+          "w": 1,
+          "d": 1,
+          "h": 1.2,
+          "x": -0.5,
+          "y": 0.4,
+          "z": -0.5,
+          "color": "Black",
+          "repeat": 3
+        },
+        {
+          "w": 1,
+          "d": 4,
+          "h": 0.4,
+          "x": -0.5,
+          "y": 4.0,
+          "z": 1.0,
+          "color": "Black"
+        },
+        {
+          "w": 1,
+          "d": 1,
+          "h": 1.2,
+          "x": -0.5,
+          "y": 2.8,
+          "z": 2.5,
+          "color": "LIGHT"
+        }
+      ],
+      "specs": [],
+      "weight": 1,
+      "kind": "assembly",
+      "created": 0
+    },
+    {
+      "id": "trash_bin",
+      "name": "Poubelle",
+      "tags": [
+        "ville"
+      ],
+      "zones": [
+        "trottoir"
+      ],
+      "foot": [
+        2,
+        2
+      ],
+      "parts": [
+        {
+          "model": "92926.dat",
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "color": "Dark Green"
+        }
+      ],
+      "specs": [],
+      "weight": 1,
+      "kind": "assembly",
+      "created": 0
+    },
+    {
+      "id": "tree",
+      "name": "Arbre feuillu",
+      "tags": [
+        "forêt"
+      ],
+      "zones": [
+        "sol naturel"
+      ],
+      "foot": [
+        6,
+        6
+      ],
+      "parts": [
+        {
+          "w": 1,
+          "d": 1,
+          "h": 1.2,
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "color": "Dark Brown",
+          "role": "trunk"
+        },
+        {
+          "w": 6,
+          "d": 6,
+          "h": 0.4,
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "color": "Bright Green",
+          "role": "canopy",
+          "level": 0
+        },
+        {
+          "w": 4,
+          "d": 4,
+          "h": 0.4,
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "color": "Green",
+          "role": "canopy",
+          "level": 1
+        },
+        {
+          "w": 2,
+          "d": 2,
+          "h": 0.4,
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "color": "Bright Green",
+          "role": "canopy",
+          "level": 2
+        }
+      ],
+      "specs": [],
+      "weight": 6,
+      "kind": "assembly",
+      "created": 0
+    },
+    {
+      "id": "pine",
+      "name": "Conifère",
+      "tags": [
+        "forêt"
+      ],
+      "zones": [
+        "sol naturel"
+      ],
+      "foot": [
+        6,
+        6
+      ],
+      "parts": [
+        {
+          "w": 1,
+          "d": 1,
+          "h": 1.2,
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "color": "Dark Brown",
+          "role": "trunk"
+        },
+        {
+          "w": 6,
+          "d": 6,
+          "h": 0.4,
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "color": "Dark Green",
+          "role": "canopy",
+          "level": 0
+        },
+        {
+          "w": 4,
+          "d": 4,
+          "h": 0.4,
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "color": "Dark Green",
+          "role": "canopy",
+          "level": 1
+        },
+        {
+          "w": 2,
+          "d": 2,
+          "h": 0.4,
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "color": "Dark Green",
+          "role": "canopy",
+          "level": 2
+        }
+      ],
+      "specs": [],
+      "weight": 2,
+      "kind": "assembly",
+      "created": 0
+    },
+    {
+      "id": "bush",
+      "name": "Buisson",
+      "tags": [
+        "forêt"
+      ],
+      "zones": [
+        "sol naturel"
+      ],
+      "foot": [
+        4,
+        4
+      ],
+      "parts": [
+        {
+          "w": 4,
+          "d": 4,
+          "h": 1.2,
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "color": "Green"
+        },
+        {
+          "w": 2,
+          "d": 2,
+          "h": 1.2,
+          "x": 0,
+          "y": 1.2,
+          "z": 0,
+          "color": "Bright Green"
+        }
+      ],
+      "specs": [],
+      "weight": 1,
+      "kind": "assembly",
+      "created": 0
+    }
+  ]
+}

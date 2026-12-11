@@ -21,6 +21,19 @@ bar.addEventListener('click',e=>{const b=e.target.closest('button');if(b&&e.deta
 document.getElementById('newWorldBtn').onclick=()=>{
   settingsPanel.hidden=true;settingsBtn.setAttribute('aria-expanded','false');newWorld();
 };
+const firstPersonFovInput=document.getElementById('firstPersonFov');
+const firstPersonFovValue=document.getElementById('firstPersonFovValue');
+let firstPersonFov=85;
+try{const savedFov=Number(localStorage.getItem('lego.firstPersonFov'));if(Number.isFinite(savedFov)&&savedFov>=60&&savedFov<=115)firstPersonFov=savedFov;}catch(e){}
+if(firstPersonFovInput){
+  firstPersonFovInput.value=String(firstPersonFov);
+  if(firstPersonFovValue)firstPersonFovValue.textContent=firstPersonFov+'°';
+  firstPersonFovInput.addEventListener('input',()=>{
+    firstPersonFov=Math.max(60,Math.min(115,Number(firstPersonFovInput.value)||85));
+    if(firstPersonFovValue)firstPersonFovValue.textContent=firstPersonFov+'°';
+    try{localStorage.setItem('lego.firstPersonFov',String(firstPersonFov));}catch(e){}
+  });
+}
 settingsBtn.onclick=()=>{
   const open=settingsPanel.hidden;
   if(open)closeTransientPanels();
@@ -186,6 +199,30 @@ function saveWorldNow(){
     if(playerJson!==savedPlayerJson){localStorage.setItem(WORLD_PLAYER_KEY,playerJson);savedPlayerJson=playerJson;}
   }catch(error){console.warn('[Sauvegarde] Monde non sauvegardé :',error);}
 }
+// Restauration des pièces du joueur. Avant : « for … await addRemote(spec) » = une pièce à la fois, chacune attendant le chargement de son
+// type (.dat, connecteurs, scan, boîtes de collision) avant que la suivante ne démarre → maisons et véhicules apparaissaient pièce par pièce,
+// avec un accroc à chaque ajout. Maintenant, comme prepareAssembly :
+//  1) preloadParts : tous les types distincts sont chargés d'abord (en parallèle, sans rien poser) ;
+//  2) les pièces sont posées par tranches : dans une tranche, aucune image n'est dessinée entre deux pièces (les types sont en cache) ;
+//  3) flushSettle : l'équilibre de la structure est évalué une seule fois, ici, et non en pleine partie après le chargement.
+// L'ordre des pièces non chargées (orphanSpecs) reste celui de la sauvegarde. Progression : window.__worldLoadProgress = {done,total}.
+const RESTORE_SLICE=200;
+async function restoreParts(specs){
+  const total=specs.length,failed=[];window.__worldLoadProgress={done:0,total};
+  try{await BrickBuilder.preloadParts(specs.map(spec=>spec&&spec.id));}
+  catch(error){console.warn('[Sauvegarde] Préchargement des pièces incomplet :',error&&error.message||error);}
+  for(let i=0;i<total;i+=RESTORE_SLICE){
+    const slice=specs.slice(i,i+RESTORE_SLICE);
+    let results;
+    try{results=await BrickBuilder.addRemoteBatch(slice);}
+    catch(error){console.warn('[Sauvegarde] Tranche non chargée (conservée dans la sauvegarde) :',error&&error.message||error);results=[];}
+    slice.forEach((spec,j)=>{if(!results[j]&&spec&&spec.kind==='part')failed.push(spec);});
+    window.__worldLoadProgress.done=Math.min(total,i+slice.length);
+    await new Promise(resolve=>requestAnimationFrame(resolve));   // une image entre deux tranches : l'écran reste vivant
+  }
+  failed.forEach(spec=>orphanSpecs.push(spec));
+  if(typeof BrickBuilder.flushSettle==='function')BrickBuilder.flushSettle();
+}
 async function restoreWorldSave(){
   let data;try{data=JSON.parse(localStorage.getItem(WORLD_SAVE_KEY)||'null');}catch(e){return;}
   if(!data||data.version!==1)return;
@@ -207,15 +244,7 @@ async function restoreWorldSave(){
       // chargées sont gardées (orphanSpecs) et réécrites à chaque sauvegarde, au lieu d'être effacées.
       BrickBuilder.holdSettle(true);   // pas de chute pendant que la structure se reconstruit
       try{
-        for(const spec of data.parts){
-          try{
-            const object=await BrickBuilder.addRemote(spec);
-            if(!object&&spec&&spec.kind==='part')orphanSpecs.push(spec);
-          }catch(error){
-            console.warn('[Sauvegarde] Pièce non chargée (conservée dans la sauvegarde) :',error&&error.message||error);
-            if(spec&&spec.kind==='part')orphanSpecs.push(spec);
-          }
-        }
+        await restoreParts(data.parts);
       }finally{BrickBuilder.holdSettle(false);}   // puis les pièces restées en l'air tombent
     }
     if(data.player&&[data.player.x,data.player.y,data.player.z].every(Number.isFinite)){pl.x=data.player.x;pl.y=data.player.y;pl.z=data.player.z;if(Number.isFinite(data.player.heading))pl.heading=data.player.heading;}
@@ -243,7 +272,7 @@ renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;   // om
     renderer.shadowMap.needsUpdate=true;
   }
   setShadowSize(SHADOW_SIZE);
-  let frameN=0,shN=0;
+  let frameN=0;
 
   // ---------- Mouvement : inertie, course, saut variable, animations procédurales ----------
 // Le monde n'est plus généré qu'avec de vraies pièces LDraw (world-parts.js) : on attend leur chargement avant la première génération.
@@ -440,7 +469,7 @@ ST.t+=dt;perfEma+=(Math.min(.2,rawDt)-perfEma)*.04;worldSaveClock+=dt;if(worldSa
 attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt);
   if(window.BrickBuilder&&typeof BrickBuilder.updatePhysics==='function')BrickBuilder.updatePhysics(dt);
   if(window.VehicleSystem)VehicleSystem.update(dt);
-  if(k.a)yaw+=1.8*dt;if(k.e&&!(window.VehicleSystem&&VehicleSystem.isDriving()))yaw-=1.8*dt;
+
   if(camKey.up)pitch=Math.max(CAM_PITCH_MIN,pitch-1.6*dt);if(camKey.down)pitch=Math.min(CAM_PITCH_MAX,pitch+1.6*dt);   // Page ↑ : camera vers le bas (regard relevé) · Page ↓ : caméra vers le haut (regard vers le sol)
   if(window.touchInput&&touchInput.look){yaw-=touchInput.lx*2.6*dt;pitch=Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,pitch+touchInput.ly*1.5*dt));}   // joystick droit : caméra
   let ix=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0), iz=(k.z||k.w||k.arrowup?1:0)-(k.s||k.arrowdown?1:0);
@@ -525,7 +554,8 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   const lk=lerpK(9,dt);
   const lead=window.VehicleSystem&&VehicleSystem.cameraLead?VehicleSystem.cameraLead():null;   // en voiture : anticipation selon la vitesse
   ST.camX+=(pl.x+(vel.x+(lead?lead.x:0))*.12-ST.camX)*lk;ST.camZ+=(pl.z+(vel.z+(lead?lead.z:0))*.12-ST.camZ)*lk;ST.camY+=((pl.y+2.8+_cd.offset)-ST.camY)*lerpK(air?4:9,dt);
-  const f=55+Math.min(1,hv/11)*7+(lead?lead.fov:0);ST.fov+=(f-ST.fov)*lerpK(4,dt);if(Math.abs(cam.fov-ST.fov)>.05){cam.fov=ST.fov;cam.updateProjectionMatrix();}
+  const firstPersonActive=typeof isFirstPerson==='function'&&isFirstPerson();
+  const f=firstPersonActive?firstPersonFov:55+Math.min(1,hv/11)*7+(lead?lead.fov:0);ST.fov+=(f-ST.fov)*lerpK(4,dt);if(Math.abs(cam.fov-ST.fov)>.05){cam.fov=ST.fov;cam.updateProjectionMatrix();}
   ST.shake*=Math.exp(-9*dt);const sh=Math.sin(ST.t*70)*ST.shake;
   const tx=ST.camX,ty=ST.camY,tz=ST.camZ;
   pitch=Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,pitch));   // bornes d'inclinaison (souris, tactile, manette)
@@ -620,7 +650,9 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   moneyUpdate(dt);
   if(window.NPCs&&!window.__worldLoading)NPCs.update(dt);   // PNJ qui se promènent (npc.js)
   frameN++;if((frameN&3)===0)updateStudVisibility();
-  if(++shN>=(dt>.040?3:dt>.022?2:1)){shN=0;renderer.shadowMap.needsUpdate=true;}
+  // Rafraîchir la carte à chaque rendu : la lumière suit le joueur et les objets/chunks changent en déplacement.
+  // L’ancien délai de 1 à 3 images laissait des ombres périmées, visibles comme des apparitions/disparitions.
+  renderer.shadowMap.needsUpdate=true;
   scene.updateMatrixWorld();sceneMatricesFresh=true;   // unique mise à jour des matrices pour le rendu principal (voir core.js)
   if(composer&&useFX){
     try{composer.render(dt);}catch(e){composer=null;ui();renderer.render(scene,cam);}

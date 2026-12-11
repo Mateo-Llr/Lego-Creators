@@ -56,6 +56,8 @@ if(FREEZE_MATRICES){
   scene.add=function(){sceneAdd.apply(this,arguments);for(let i=0;i<arguments.length;i++){const o=arguments[i];if(o&&o.isObject3D)o.matrixWorldNeedsUpdate=true;}return this;};   // tout objet ajouté est calculé au moins une fois
 }
 const cam=new THREE.PerspectiveCamera(55,1,.05,700);
+// Référence explicite pour les outils isolés (menu de construction, raycasts, etc.).
+window.worldCamera=cam;
 // Ciel type LEGO Worlds : zénith bleu franc, horizon clair qui rejoint la brume, disque de soleil net + halo chaud.
 // Les couleurs viennent de LOOK (skyHorizon / skyZenith) ; la brume du terrain lointain (fogDay) doit rester proche de l'horizon.
 const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:false,
@@ -157,7 +159,7 @@ function refreshEnvironment(){
 const hemi=new THREE.HemisphereLight(0xcfe6ff,0x9bb26a,LOOK.hemi+.1);scene.add(hemi);
 const sun=new THREE.DirectionalLight(0xffeccc,LOOK.sun); sun.position.set(24,38,16); sun.castShadow=true;
 sun.shadow.mapSize.set(1536,1536); sun.shadow.bias=-.00025; sun.shadow.normalBias=.025; sun.shadow.radius=4;
-Object.assign(sun.shadow.camera,{left:-28,right:28,top:28,bottom:-28,near:1,far:120});
+Object.assign(sun.shadow.camera,{left:-32,right:32,top:32,bottom:-32,near:1,far:160});
 scene.add(sun,sun.target);
 const fill=new THREE.DirectionalLight(0x9cc8ff,LOOK.fill);fill.position.set(-20,14,-18);scene.add(fill); // lumière de contre-jour froide
 // Océan en tuiles LEGO instanciées (les nuages sont dans le shader du ciel, ci-dessus)
@@ -364,6 +366,13 @@ class WorldBrickRecord{
   }
   set g(v){this._g=v;}
 }
+// Boîte de collision invisible (modèles LDraw dédiés du décor : poubelle, assemblages) : même grille spatiale que les briques, aucun mesh.
+window.BrickWorldAddCollider=(w,d,h,cx,y,cz,color=0)=>{
+  if(!activeChunkBuild||activeChunkBuild.tier>0)return null;   // collisions seulement autour du joueur, comme les briques du décor
+  const b=new WorldBrickRecord(null,cx,y,cz,w,d,h,color,null,false,null);   // color : couleur de la pièce (pipette)
+  b.idx=bricks.push(b)-1;gridAdd(b);b.chunkOwner=activeChunkBuild;activeChunkBuild.bricks.push(b);return b;
+};
+window.BrickWorldAddMesh=(mesh,x,y,z)=>{mesh.position.set(x,y,z);scene.add(mesh);if(activeChunkBuild)activeChunkBuild.meshes.push(mesh);return mesh;};
 function addBrick(w,d,h,cx,y,cz,color,persisted=null,tile=false,skipGrid=false){
   // Décor d'un chunk (arbres, cactus, rochers, maisons) : AUCUN mesh par brique. La pièce est mise en attente et flushChunkBatches()
   // les regroupe en quelques InstancedMesh (avant : un objet + un draw call par brique, des centaines par chunk dans les déserts / forêts).
@@ -465,16 +474,23 @@ const rawExtensionLevel=(ix,iz)=>{
   const riverB=Math.abs(rz-Math.sin(rx*.0085+seed*.0023)*31);
   const riverC=Math.abs((rx+rz*.42)-Math.sin((rz-rx*.28)*.009+seed*.0011)*47);
   const riverDistance=Math.min(riverA,riverB,riverC);
-  const riverCut=1-smooth01(1.35,5.2,riverDistance);
+  // Berge fluviale à berges progressives : le lit reste sous le niveau du terrain,
+  // mais la transition est étalée pour éviter les fossés aux parois abruptes.
+  const riverCut=1-smooth01(1.8,8.5,riverDistance);
   height*=land;
   height*=1-riverCut*.997;
   // Le coeur des villes est aplani dans le champ de hauteur lui-même : les routes en tuiles lisses
   // reposent sur une assise continue, sans île artificielle ni plateforme flottante.
   const city=cityInfo(wx,wz);
-  if(city&&land>.72&&climate.mountainRegion<.70&&riverCut<.22){
+  // En ville, le sol urbain passe AU-DESSUS du cours d'eau : routes, trottoirs et lots
+  // restent continus. Le chenal est ainsi masqué sous la plateforme urbaine, comme sous un pont.
+  if(city&&land>.72&&climate.mountainRegion<.70){
     const dist=Math.hypot(wx-city.cx,wz-city.cz);
     const blend=1-smooth01(city.radius*.94,city.radius*1.02,dist);
     height=height*(1-blend)+8*blend;
+    // Trottoirs surélevés d'une plaque (0,4) : une vraie bordure de 1 plaque, franchissable sans sauter (STEP > P).
+    // Seulement là où la plateforme est pleinement aplanie (blend=1) : la classe de route y est définie.
+    if(blend>=1){const rk=cityRoadClassRaw(ix,iz);if(rk===2||rk===5)height=CITY_LEVEL+1;}
   }
   return Math.max(0,Math.min(104,Math.round(height)));
 };
@@ -714,7 +730,7 @@ waterFar.position.y=P/2;waterFar.frustumCulled=false;waterFar.visible=false;wate
 waterFar.castShadow=waterFar.receiveShadow=false;scene.add(waterFar);
 function terrainType(ix,iz,L){
   if(L<1)return 0;
-  if(L===CITY_LEVEL){const k=cityRoadKind(ix,iz,L);if(k)return 10+k;}   // 11 bitume · 12 trottoir · 13 ligne jaune · 14 passage piéton
+  if(L===CITY_LEVEL||L===CITY_WALK_LEVEL){const k=cityRoadKind(ix,iz,L);if(k)return 10+k;}   // 11 bitume · 12 bordure · 13 ligne jaune · 14 passage piéton · 15 trottoir intérieur
   const wx=ix-HALF+.5,wz=iz-HALF+.5,c=climateAt(wx,wz);
   const desert=c.dryRegion>.54&&c.moisture<.53&&c.warmth>.40;
   const alpine=c.mountainRegion>.64;
@@ -743,6 +759,7 @@ function brickRect(w,d,cx,cz,y,color,alongX){
   return list;
 }
 function treeBricks(wx,baseY,wz,trunkHeight,leaf,trunk){
+  if(window.BrickWorldAssets&&typeof BrickWorldAssets.treeParts==='function'){const ix=Math.floor(wx+HALF),iz=Math.floor(wz+HALF),roll=hsh(ix,iz,seed+0x71f3);const asset=BrickWorldAssets.forestParts(wx,baseY,wz,trunkHeight,leaf,trunk,roll);if(asset&&asset.length)return asset;}
   const list=[];
   for(let k=0;k<trunkHeight;k++)list.push([1,1,H,wx,baseY+k*H,wz,trunk]);   // Brick 1 x 1 (3005)
   [6,4,2].forEach((size,i)=>list.push(...brickRect(size,size,wx+.5,wz+.5,baseY+(trunkHeight+i)*H,leaf,i%2===0)));
@@ -919,7 +936,8 @@ function buildStartDecor(cx,cz){
 //    dans la grille spatiale (aucun objet par brique : une tour de 50 étages représentait ~500 briques à tenons).
 // Échelle « habitable » : un intérieur de maison fait 36 à 48 tenons de côté (le personnage mesure ~5 tenons de haut),
 // un étage fait CITY_STOREY rangées de briques (7,2 tenons sous plafond). Îlot = CITY_PITCH - 2*CITY_HW = 104 cases ; les bâtiments sont collés au trottoir.
-const CITY_SPACING=900,CITY_PITCH=152,CITY_LEVEL=8,CITY_STOREY=6;   // pas de la trame : rue de 48 cases + îlot de 104
+const CITY_SPACING=900,CITY_PITCH=152,CITY_LEVEL=8,CITY_STOREY=6;
+const CITY_WALK_LEVEL=CITY_LEVEL+1;   // niveau des trottoirs : une plaque au-dessus de la chaussée   // pas de la trame : rue de 48 cases + îlot de 104
 const CITY_TROT=8, CITY_CH=16;       // trottoir chaque côté (8) et demi-chaussée (16 : 4 voies de 8) en cases
 const CITY_HW=CITY_TROT+CITY_CH;     // demi-largeur de rue = 24 (rue de 48 cases : trottoir 8 + chaussée 32 + trottoir 8, au lieu de 40)
 const CITY_WALK=CITY_HW+4;   // passage piéton de 4 cases juste avant le carrefour
@@ -927,7 +945,8 @@ const CITY_BLOCK=CITY_PITCH-2*CITY_HW;   // côté d'un îlot constructible (104
 const palHex=(name,fallback)=>{try{const v=Palette.hex(name);return v==null||Number.isNaN(v)?fallback:v;}catch(e){return fallback;}};
 const CITY_ASPHALT=palHex('Dark Bluish Gray',0x6D6E5C),CITY_SIDEWALK=palHex('Light Bluish Gray',0xA0A5A9);
 const CITY_YELLOW=palHex('Yellow',0xF2CD37),CITY_WHITE=palHex('White',0xF2F3F2);
-const CITY_PAINT=[CITY_ASPHALT,CITY_SIDEWALK,CITY_YELLOW,CITY_WHITE];   // classes de route 1..4
+const CITY_CURB=2;   // bordure de trottoir côté chaussée : 2 cases d'épaisseur, couleur « trottoir » actuelle
+const CITY_PAINT=[CITY_ASPHALT,CITY_SIDEWALK,CITY_YELLOW,CITY_WHITE,CITY_ASPHALT];   // classes de route 1..5 (5 = reste du trottoir, couleur de la chaussée)
 const CITY_TOWER_WALLS=[palHex('Light Bluish Gray',0xA0A5A9),palHex('White',0xF2F3F2),palHex('Dark Bluish Gray',0x6D6E5C),palHex('Sand Blue',0x6074A1)];
 const CITY_OFFICE_WALLS=[palHex('Tan',0xE4CD9E),palHex('Light Bluish Gray',0xA0A5A9),palHex('Red',0xC91A09),palHex('White',0xF2F3F2),palHex('Dark Tan',0x958A73)];
 const CITY_HOUSE_WALLS=[palHex('Tan',0xE4CD9E),palHex('White',0xF2F3F2),palHex('Yellow',0xF2CD37),palHex('Red',0xC91A09),palHex('Sand Green',0xA0BCAC)];
@@ -985,34 +1004,59 @@ function cityWarp(c,u,v){
   // était quand même calculée — 2 hachages + 4 sinus + un tableau — pour CHAQUE case de ville du relief.) Gardée pour les appelants externes.
   return [u,v];
 }
-function roadClass(u,v){   // 0 = îlot · 1 bitume · 2 trottoir · 3 double ligne jaune · 4 passage piéton
+function roadClass(u,v){   // 0 = îlot · 1 bitume · 2 bordure de trottoir · 3 double ligne jaune · 4 passage piéton · 5 trottoir intérieur
   const h=CITY_PITCH/2;
   const a=((u+h)%CITY_PITCH+CITY_PITCH)%CITY_PITCH-h,b=((v+h)%CITY_PITCH+CITY_PITCH)%CITY_PITCH-h;
   const inA=a>=-CITY_HW&&a<CITY_HW,inB=b>=-CITY_HW&&b<CITY_HW;
   if(!inA&&!inB)return 0;
   const asA=inA&&a>=-CITY_CH&&a<CITY_CH,asB=inB&&b>=-CITY_CH&&b<CITY_CH;
   if(asA||asB){
+    // Marquage : plus de tirets blancs entre les voies. Double ligne jaune CONTINUE au centre de la chaussée (deux traits d'une case,
+    // une case de bitume entre les deux), interrompue seulement par le passage piéton et le carrefour.
     if(asA&&!inB){
-      if(((b>=CITY_HW&&b<CITY_WALK)||(b>=-CITY_WALK&&b<-CITY_HW))&&(a&1)===0)return 4;
-      if(Math.abs(a)===1&&cityDash(v))return 3;
-      if(Math.abs(a)===CITY_CH/2&&cityDash(v))return 4;   // séparation des voies : tirets blancs
+      if((b>=CITY_HW&&b<CITY_WALK)||(b>=-CITY_WALK&&b<-CITY_HW))return(a&1)===0?4:1;   // passage piéton : bandes une case sur deux
+      if(a===-1||a===1)return 3;
     }
     if(asB&&!inA){
-      if(((a>=CITY_HW&&a<CITY_WALK)||(a>=-CITY_WALK&&a<-CITY_HW))&&(b&1)===0)return 4;
-      if(Math.abs(b)===1&&cityDash(u))return 3;
-      if(Math.abs(b)===CITY_CH/2&&cityDash(u))return 4;
+      if((a>=CITY_HW&&a<CITY_WALK)||(a>=-CITY_WALK&&a<-CITY_HW))return(b&1)===0?4:1;
+      if(b===-1||b===1)return 3;
     }
     return 1;
   }
-  return 2;
+  // Trottoir : 2 cases de bordure (classe 2, gris clair) le long de la chaussée, le reste (classe 5) a la couleur de la route.
+  // Dans les angles, la distance à la chaussée est la plus petite des deux distances.
+  const da=inA?(a<0?-CITY_CH-1-a:a-CITY_CH):1e9,db=inB?(b<0?-CITY_CH-1-b:b-CITY_CH):1e9;
+  return Math.min(da,db)<CITY_CURB?2:5;
 }
-function cityRoadKind(ix,iz,L){   // classe de route de la case (ix,iz) de niveau L, 0 si ce n'est pas une rue
-  if(L!==CITY_LEVEL)return 0;                                    // rejet immédiat : seule la plateforme de ville (niveau 8) est pavée
+// Classe de route SANS tenir compte du niveau (sert au champ de hauteur lui-même : c'est lui qui décide quelles cases sont des trottoirs).
+function cityRoadClassRaw(ix,iz){
   const list=chunkCities(ix>>5,iz>>5);if(!list.length)return 0;
   const wx=ix-HALF+.5,wz=iz-HALF+.5;let c=null,bd=Infinity;
   for(let i=0;i<list.length;i++){const k=list[i],d=Math.hypot(wx-k.cx,wz-k.cz);if(d<k.radius&&d<bd){bd=d;c=k;}}
   if(!c||bd>c.radius*.94)return 0;
-  return roadClass(ix-(c.cx+HALF),iz-(c.cz+HALF));   // cityWarp() est l'identité : on évite l'allocation d'un tableau par case
+  return roadClass(ix-(c.cx+HALF),iz-(c.cz+HALF));
+}
+function cityRoadKind(ix,iz,L){   // classe de route de la case (ix,iz) de niveau L, 0 si ce n'est pas une rue
+  if(L!==CITY_LEVEL&&L!==CITY_WALK_LEVEL)return 0;               // rejet immédiat : seule la plateforme de ville est pavée
+  const k=cityRoadClassRaw(ix,iz);
+  if(!k)return 0;
+  return (k===2||k===5)===(L===CITY_WALK_LEVEL)?k:0;              // trottoir (2 et 5) ⇔ niveau 9 ; chaussée et marquage ⇔ niveau 8
+}
+// Détail d'une case de trottoir : dist = distance (en cases) à la chaussée, along = coordonnée le long de la rue, axis = 'x' (rue le long de x) ou 'z'.
+// null si la case n'est pas un trottoir. Utilisé par world-assets.js pour aligner lampadaires et poubelles sur la bordure.
+function citySidewalkInfo(ix,iz){
+  if(cityRoadClassRaw(ix,iz)<2)return null;
+  const list=chunkCities(ix>>5,iz>>5);if(!list.length)return null;
+  const wx=ix-HALF+.5,wz=iz-HALF+.5;let c=null,bd=Infinity;
+  for(let i=0;i<list.length;i++){const k=list[i],d=Math.hypot(wx-k.cx,wz-k.cz);if(d<k.radius&&d<bd){bd=d;c=k;}}
+  if(!c)return null;
+  const u=ix-(c.cx+HALF),v=iz-(c.cz+HALF),h=CITY_PITCH/2;
+  const a=((u+h)%CITY_PITCH+CITY_PITCH)%CITY_PITCH-h,b=((v+h)%CITY_PITCH+CITY_PITCH)%CITY_PITCH-h;
+  const inA=a>=-CITY_HW&&a<CITY_HW,inB=b>=-CITY_HW&&b<CITY_HW;
+  if(!inA&&!inB)return null;
+  const da=inA?(a<0?-CITY_CH-1-a:a-CITY_CH):1e9,db=inB?(b<0?-CITY_CH-1-b:b-CITY_CH):1e9;
+  if(inA&&inB)return{dist:Math.min(da,db),along:0,axis:'corner',u,v};
+  return inA?{dist:da,along:v,axis:'z',side:a<0?-1:1,u,v}:{dist:db,along:u,axis:'x',side:b<0?-1:1,u,v};   // inA : rue qui longe z (x = travers) ; side : -1 si la chaussée est du côté + de la case
 }
 function cityRoadAt(wx,wz){const ix=Math.floor(wx+HALF),iz=Math.floor(wz+HALF);return cityRoadKind(ix,iz,cellL(ix,iz))>0;}
 
@@ -1168,20 +1212,29 @@ function collectBuilding(x0,z0,w,d,base,courses,wallC,roof,kind,k,put,doorSouthA
 function buildCityBrickBuilding(lot,tier=0){
   collectBuilding(lot.x0-HALF,lot.z0-HALF,lot.w,lot.d,CITY_LEVEL*P,lot.courses,lot.wall,lot.roof,lot.kind,lot.k,
     (w,d,h,x,y,z,col)=>cityAddBrick(w,d,h,x,y,z,col,tier),lot.doorSouth,tier===0?0:1);   // à distance : dalles seulement (on voit l'intérieur à travers les vitres)
+  // Façades répétées (assemblage « façade » du catalogue) plaquées contre les murs extérieurs, autour du joueur seulement.
+  if(tier===0&&window.BrickWorldAssets&&typeof BrickWorldAssets.emitFacades==='function'){
+    try{BrickWorldAssets.emitFacades(lot,{HALF,base:CITY_LEVEL*P,H,P},tier);}catch(e){console.error('[Façades] erreur :',e);}
+  }
 }
 // Environnement fourni à props.js : tout ce qu'il doit savoir du monde, sans accès direct à ses variables.
 function cityPropsEnv(){
   return{HALF,CS,pitch:CITY_PITCH,hw:CITY_HW,ch:CITY_CH,block:CITY_BLOCK,level:CITY_LEVEL,H,P,has:hasBrickGeo,plates:cityPlatesInto,
     hash:(a,b,k)=>hsh(a,b,seed+k),lots:cityLots,
-    sidewalk:(ix,iz)=>{const L=cellL(ix,iz);return L===CITY_LEVEL&&cityRoadKind(ix,iz,L)===2;},
+    walk:CITY_WALK_LEVEL,roadKind:(ix,iz)=>{const k=cityRoadKind(ix,iz,cellL(ix,iz));return k===5?2:k;},   // 5 (trottoir intérieur) reste « trottoir » (2) pour props.js
+    curb:CITY_CURB,sidewalkInfo:citySidewalkInfo,
+    sidewalk:(ix,iz)=>{const L=cellL(ix,iz);if(L!==CITY_WALK_LEVEL)return false;const k=cityRoadKind(ix,iz,L);return k===2||k===5;},
     ground:(c,ix,iz)=>{const L=cellL(ix,iz);if(L!==CITY_LEVEL)return false;const wx=ix-HALF+.5,wz=iz-HALF+.5,ci=cityInfo(wx,wz);
       return!!ci&&ci.gx===c.gx&&ci.gz===c.gz&&Math.hypot(wx-c.cx,wz-c.cz)<=c.radius*.9&&cityRoadKind(ix,iz,L)===0;}};
 }
 function buildCityBricks(cx,cz,tier=0){   // tous les LOD : seules les pièces et leur résolution changent
   const list=chunkCities(cx,cz);if(!list.length)return;
-  if(window.BrickProps&&BrickProps.cityDecor){   // lampadaires, bancs, arbres, feux, jardins, parcs (props.js)
-    const env=cityPropsEnv(),put=(w,d,h,x,y,z,col)=>cityAddBrick(w,d,h,x,y,z,col,tier);
+  const env=cityPropsEnv(),put=(w,d,h,x,y,z,col)=>cityAddBrick(w,d,h,x,y,z,col,tier);
+  if(window.BrickProps&&BrickProps.cityDecor){
     for(const c of list){try{BrickProps.cityDecor(env,c,cx,cz,tier,put);}catch(e){console.error('[Décor de ville] erreur :',e);}}
+  }
+  if(window.BrickWorldAssets&&typeof BrickWorldAssets.cityDecor==='function'){   // après props.js : simple repli si props.js n'a posé aucun asset du catalogue
+    try{BrickWorldAssets.cityDecor(env,cx,cz,tier,put);}catch(e){console.error('[Assets de ville] erreur :',e);}
   }
   const sx=cx*CS,sz=cz*CS;
   for(const c of list){
@@ -1195,6 +1248,7 @@ function buildCityBricks(cx,cz,tier=0){   // tous les LOD : seules les pièces e
   }
 }
 window.BrickCities=Object.freeze({inCity:(x,z)=>!!cityInfo(x,z),isRoad:cityRoadAt});
+window.BrickWorldRefreshDecor=()=>{extensionChunks.forEach(clearExtensionChunk);extensionChunks.clear();chunkQueue=[];decorQueue=[];disposeQueue=[];extCenter.x=NaN;syncExtensionChunks(true);};
 
 function decorateChunk(cx,cz,chunk){   // arbres, décor de départ et cactus : tâche séparée du rendu du terrain
   if(isStartingChunk(cx,cz)){

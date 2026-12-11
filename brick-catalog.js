@@ -6,7 +6,7 @@
   let cache=null,request=null;
   function validPart(p){
     return !!p&&typeof p==='object'&&/^[a-z0-9][a-z0-9_.-]{0,39}$/i.test(p.id||'')&&
-      typeof p.name==='string'&&p.name.trim().length>0&&p.name.length<=100&&
+      typeof p.name==='string'&&p.name.trim().length>0&&p.name.length<=512&&
       typeof p.file==='string'&&/^[a-z0-9_.-]+\.dat$/i.test(p.file)&&
       (!p.library||p.library==='official'||p.library==='unofficial');
   }
