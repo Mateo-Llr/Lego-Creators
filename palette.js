@@ -44,11 +44,27 @@ const PAL=[
   [44,'Transparent Yellow','Trans-Yellow',0xF5CD2F,.55],[311,'Transparent Bright Green','Trans-Bright Green',0x56E646,.55],[48,'Transparent Green','Trans-Green',0x237841,.55],
   [42,'Transparent Light Blue','Trans-Light Blue',0xAEE9EF,.50],[43,'Transparent Blue','Trans-Dark Blue',0x0020A0,.55],[126,'Transparent Bright Bluish Violet','Trans-Purple',0xA5A5CB,.55],
   [113,'Transparent Medium Reddish Violet','Trans-Dark Pink',0xDF6695,.55],[47,'Transparent Fluorescent Reddish Orange','Trans-Neon Orange',0xFF800D,.55],
-  [49,'Transparent Fluorescent Green','Trans-Neon Green',0xC0FF00,.55],[111,'Transparent Brown','Trans-Black',0x635F52,.60]
+  [49,'Transparent Fluorescent Green','Trans-Neon Green',0xC0FF00,.55],[111,'Transparent Brown','Trans-Black',0x635F52,.60],
+  // Couleurs MÉTALLIQUES (mêmes teintes que les tenons-monnaie) : 6e colonne = teinte de rendu passée à BrickTile.material().
+  // La valeur hex reste l'identifiant unique : le bleu métal vaut 0x1E5AA9 pour ne pas se confondre avec le bleu plein (0x1E5AA8).
+  [null,'Metallic Silver','Metal Silver',0xC8CCD4,undefined,'#c8ccd4'],
+  [null,'Metallic Gold','Metal Gold',0xE8B92E,undefined,'#e8b92e'],
+  [null,'Metallic Blue','Metal Blue',0x1E5AA9,undefined,'#1e5aa8'],
+  [null,'Metallic Purple','Metal Purple',0xA23FD0,undefined,'#a23fd0'],
+  [297,'Warm Gold','Pearl Gold',0xAA7F2E,undefined,'#aa7f2e'],
+  [315,'Silver Metallic','Flat Silver',0x898788,undefined,'#898788'],
+  [316,'Titanium Metallic','Pearl Dark Gray',0x3E3C39,undefined,'#3e3c39'],
+  [147,'Metallic Sand Yellow','Flat Dark Gold',0x83724F,undefined,'#83724f'],
+  [334,'Gold Ink','Metallic Gold',0xB8860B,undefined,'#b8860b'],
+  [131,'Silver','Metallic Silver',0xA5A9B4,undefined,'#a5a9b4'],
+  [298,'Cool Silver Drum Lacq','Chrome Silver',0xE0E0E0,undefined,'#e0e0e0'],
+  [299,'Warm Gold Drum Lacq','Chrome Gold',0xE6C229,undefined,'#e6c229']
 ];
-const COLORS=PAL.map(c=>c[3]), NAMES=PAL.map(c=>c[1]+' / '+c[2]+' ('+c[0]+')');
+const COLORS=PAL.map(c=>c[3]), NAMES=PAL.map(c=>c[1]+' / '+c[2]+(c[0]===null?'':' ('+c[0]+')'));
 // Opacité par teinte (1 = pleine). Les teintes doivent être uniques dans la palette.
 const TRANSPARENT=new Map(PAL.filter(c=>c[4]!==undefined).map(c=>[c[3],c[4]]));
+// Teinte de rendu des couleurs métalliques.
+const METALLIC_CSS=new Map(PAL.filter(c=>c[5]!==undefined).map(c=>[c[3],c[5]]));
 if(new Set(COLORS).size!==COLORS.length)console.error('[Palette] deux couleurs ont la même teinte : la transparence ou l\'indice serait ambigu(ë).');
 
 // ---------- 2. Outils ----------
@@ -66,17 +82,32 @@ const Palette=(()=>{
   const has=value=>COLORS.includes(value);
   const alpha=value=>TRANSPARENT.has(value)?TRANSPARENT.get(value):1;   // opacité de la couleur (1 = pleine)
   const isTransparent=value=>TRANSPARENT.has(value);
-  const nearest=value=>{                                          // indice de la couleur de la palette la plus proche (une couleur pleine n'est jamais « arrondie » vers une transparente)
+  const isMetallic=value=>METALLIC_CSS.has(value);
+  const metalCss=value=>METALLIC_CSS.get(value);
+  // Matière métallique UNIQUE du jeu (celle des tenons-monnaie). Matière partagée : la cloner avant de la modifier.
+  const fallbackMetals=new Map();                                 // repli si tiles.js est absent
+  const metalMaterial=value=>{
+    const tint=METALLIC_CSS.get(value);
+    if(window.BrickTile)return window.BrickTile.material(tint);
+    if(!fallbackMetals.has(value))fallbackMetals.set(value,new THREE.MeshStandardMaterial({color:new THREE.Color(tint).convertSRGBToLinear(),metalness:.55,roughness:.32}));
+    return fallbackMetals.get(value);
+  };
+  const nearest=value=>{                                          // indice de la couleur la plus proche (jamais « arrondie » vers une transparente ou une métallique)
     const exact=COLORS.indexOf(value);if(exact>=0)return exact;
     let best=0,bestD=Infinity;
-    COLORS.forEach((c,i)=>{if(TRANSPARENT.has(c))return;const d=distance(value,c);if(d<bestD){bestD=d;best=i;}});
+    COLORS.forEach((c,i)=>{if(TRANSPARENT.has(c)||METALLIC_CSS.has(c))return;const d=distance(value,c);if(d<bestD){bestD=d;best=i;}});
     return best;
   };
-  const solidColors=COLORS.filter(c=>!TRANSPARENT.has(c));
+  const solidColors=COLORS.filter(c=>!TRANSPARENT.has(c)&&!METALLIC_CSS.has(c));
   const randomSolid=()=>solidColors[Math.floor(Math.random()*solidColors.length)];   // tirages aléatoires (vêtements des PNJ…) : jamais de couleur transparente
   // Pastille d'une couleur : pleine = aplat ; transparente = teinte semi-transparente sur damier (comme dans les logiciels de dessin).
   const paint=(el,value)=>{
     const a=alpha(value),s=el.style;
+    if(METALLIC_CSS.has(value)){   // reflet diagonal sur la teinte de rendu
+      s.backgroundColor=METALLIC_CSS.get(value);
+      s.backgroundImage='linear-gradient(135deg,rgba(255,255,255,.75),rgba(255,255,255,0) 40%,rgba(0,0,0,.35) 70%,rgba(255,255,255,.35))';
+      s.backgroundSize='';s.backgroundPosition='';return;
+    }
     if(a>=1){s.backgroundColor=css(value);s.backgroundImage='';s.backgroundSize='';s.backgroundPosition='';return;}
     const [r,g,b]=rgb(value),tint='rgba('+r+','+g+','+b+','+Math.min(1,a+.12).toFixed(2)+')';
     s.backgroundColor='#ffffff';
@@ -116,7 +147,7 @@ const Palette=(()=>{
   // Anciens enregistrements : la peau était un indice dans cette liste
   const legacySkins=Object.freeze([0xFAC80A,0xF6D7B3,0xBB805A,0xAA7D55,0x5F3109,0x352100,0xD7BA8C,0x969696,0xA5CA18,0x469BC3,0xCDA4DE,0xC8509B]);
 
-  return Object.freeze({hex,hexes:names=>names.map(n=>hex(n)),index,has,nearest,css,rgb,distance,officialName,sortedByDistance,alpha,isTransparent,randomSolid,paint,game,lists,defaults,legacySkins});
+  return Object.freeze({hex,hexes:names=>names.map(n=>hex(n)),index,has,nearest,css,rgb,distance,officialName,sortedByDistance,alpha,isTransparent,isMetallic,metalCss,metalMaterial,randomSolid,paint,game,lists,defaults,legacySkins});
 })();
 
 // ---------- 5. Composant d'interface : grille de briques ----------
@@ -138,6 +169,7 @@ function makePalette(host,get,pick){
     const [x,y,w,h]=rects[i],b=document.createElement('button');
     b.type='button';b.className='pal-brick';b.title=NAMES[i];b.setAttribute('aria-label',NAMES[i]);
     b.style.setProperty('--c','#'+c.toString(16).padStart(6,'0'));
+    if(Palette.isMetallic(c)){b.classList.add('pal-metal');b.style.setProperty('--c',Palette.metalCss(c));Palette.paint(b,c);}
     if(Palette.isTransparent(c)){b.classList.add('pal-trans');Palette.paint(b,c);}   // brique transparente : teinte sur damier (le fond inline l'emporte sur la feuille de style)
     b.style.gridColumn=(x+1)+' / span '+w;b.style.gridRow=(y+1)+' / span '+h;
     b.onclick=()=>pick(i);

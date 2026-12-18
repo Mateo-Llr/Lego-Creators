@@ -18,7 +18,9 @@ const LOOK={sun:.94,hemi:.48,fill:.24,exposure:1.035,knee:.84,saturation:1.065,c
   fogNear:140,fogFar:540,
   skyHorizon:0xA8D9FF,skyZenith:0x1F70F2,fogDay:0xAEDDFF,
   cloudCover:.52,cloudSpeed:1,          // nuages procéduraux (ciel) : couverture (0,45 = très nuageux · 0,52 = cumulus épars · 0,62 = quelques nuages), vitesse de dérive
-  dayStart:215};        // la partie démarre à ce temps (s) du cycle de 480 s : 0 = minuit, 120 = aube, 240 = midi (soleil au zénith), 360 = crépuscule
+  dayStart:215,
+  // Eau (shader procédural) : couleurs sRGB du bord (peu profond) → large (profond) ; chop = hauteur des vagues (pente) ; foam = intensité de l'écume du rivage
+  waterShallow:0x52E0CF,waterMid:0x23A4EE,waterDeep:0x0A4DC2,waterChop:.30,waterFoam:1};        // la partie démarre à ce temps (s) du cycle de 480 s : 0 = minuit, 120 = aube, 240 = midi (soleil au zénith), 360 = crépuscule
 const R=.45, STEP=.45, BASE=P, HALF=48;
 
 // Vernis brillant (clearcoat) : dans three r128 le shader des MeshPhysicalMaterial garde TOUT le code du vernis même quand clearcoat vaut 0,
@@ -55,7 +57,7 @@ if(FREEZE_MATRICES){
   const sceneAdd=scene.add;
   scene.add=function(){sceneAdd.apply(this,arguments);for(let i=0;i<arguments.length;i++){const o=arguments[i];if(o&&o.isObject3D)o.matrixWorldNeedsUpdate=true;}return this;};   // tout objet ajouté est calculé au moins une fois
 }
-const cam=new THREE.PerspectiveCamera(55,1,.05,700);
+const cam=new THREE.PerspectiveCamera(55,1,.2,700);
 // Référence explicite pour les outils isolés (menu de construction, raycasts, etc.).
 window.worldCamera=cam;
 // Ciel type LEGO Worlds : zénith bleu franc, horizon clair qui rejoint la brume, disque de soleil net + halo chaud.
@@ -139,7 +141,8 @@ const skyMesh=new THREE.Mesh(new THREE.SphereGeometry(300,32,16),skyMat);skyMesh
 scene.add(skyMesh);
 // Reflets du ciel sur le plastique : la carte d'environnement est REGÉNÉRÉE régulièrement par app.js
 // (refreshEnvironment) pour suivre le soleil, l'heure dorée et la nuit ; avant, elle restait figée sur le midi.
-let envPM=null,envScene=null,envBox=null,envRT=null;
+let envPM=null,envScene=null,envBox=null,envRT=null,envLast=0,envTimer=0;
+const ENV_MIN_MS=1500;   // intervalle minimal entre deux régénérations de la carte d'environnement (voir refreshEnvironment)
 try{
   envPM=new THREE.PMREMGenerator(renderer);envScene=new THREE.Scene();
   envScene.add(new THREE.Mesh(new THREE.SphereGeometry(100,32,16),skyMat));
@@ -149,8 +152,17 @@ try{
   gd.rotation.x=-Math.PI/2;gd.position.y=-25;envScene.add(gd);                       // rebond vert de l'herbe
   refreshEnvironment();
 }catch(e){console.warn('[Rendu] environnement indisponible :',e);}
+// PMREMGenerator.fromScene() rend le ciel (shader de nuages) dans 6 faces, floute chaque niveau et ALLOUE de nouvelles textures à chaque appel :
+// c'est une saccade franche si elle est appelée souvent. Le soleil ne bouge que de ~0,75°/s : les appels trop rapprochés sont regroupés en un seul,
+// différé (le dernier état est toujours rendu), ce qui ne change rien de visible (reflets déjà flous).
 function refreshEnvironment(){
   if(!envPM)return;
+  const now=performance.now();
+  if(envRT&&now-envLast<ENV_MIN_MS){
+    if(!envTimer)envTimer=setTimeout(()=>{envTimer=0;refreshEnvironment();},ENV_MIN_MS-(now-envLast)+20);
+    return;
+  }
+  envLast=now;
   try{
     const rt=envPM.fromScene(envScene,.02),old=envRT;
     envRT=rt;scene.environment=rt.texture;if(old)old.dispose();
@@ -179,6 +191,20 @@ function mergeGeos(list){
 }
 const hasBrickGeo=(w,d,h)=>!!geoCache[w+'x'+d+'x'+h];
 const missingGeoWarned=new Set();
+// `tile` d'addBrick / brickMesh : false = brique ordinaire · true = tuile lisse « TILE:LxP » · chaîne = clé de geoCache d'une pièce orientée
+// (« MASON:-z », « ROOF:3039:+x »…) ; si elle manque, repli sur la brique ordinaire de même empreinte.
+function shapedGeo(w,d,h,tile){
+  if(typeof tile==='string')return geoCache[tile]||brickGeo(w,d,h);
+  return tile?(geoCache['TILE:'+w+'x'+d]||brickGeo(w,d,h)):brickGeo(w,d,h);
+}
+// Décor des chunks éloignés (niveau ≥ 1, plus de 110 unités : un tenon fait ≤ 4 px) : même pièce LDraw, mais tenons à 8 pans et sans tubes ni parois internes,
+// exactement comme le terrain de ces anneaux (leanSource 'low'). Pentes, maçonnerie, encadrement de porte, formes absentes : géométrie complète.
+function farShapedGeo(w,d,h,tile){
+  const full=shapedGeo(w,d,h,tile);if(!full)return full;
+  const base=typeof tile==='string'?tile:tile?'TILE:'+w+'x'+d:w+'x'+d+'x'+h;
+  if(/^(SLOPE|ROOF|MASON|FRAME|LEAN|SPEC):/.test(base)||geoCache[base]!==full)return full;
+  try{return leanSource(base,'low')||full;}catch(e){return full;}
+}
 function brickGeo(w,d,h){   // géométrie LDraw de la pièce w×d×h, ou null si elle n'est pas chargée
   const key=w+'x'+d+'x'+h,g=geoCache[key];
   if(g)return g;
@@ -255,6 +281,7 @@ function buildLean(full,mode){
 }
 // key : clé de geoCache ('2x4x0.4', 'TILE:2x2'…), préfixe 'F:' = remplissage sous une plaque.
 function leanSource(key,mode){
+  if(key.startsWith('SLOPE:')||key.startsWith('ROOF:')||key.startsWith('MASON:'))return geoCache[key]||null;   // pentes : géométrie complète (le dessus n'est pas plat, buildLean ne s'applique pas)
   const fill=key.charCodeAt(0)===70&&key.charCodeAt(1)===58,base=fill?key.slice(2):key,full=geoCache[base];
   if(!full)return null;
   const m=fill?'fill':mode,ck=base+'|'+m;let e=leanCache.get(ck);
@@ -262,10 +289,26 @@ function leanSource(key,mode){
   let geo=null;try{geo=buildLean(full,m);}catch(error){console.warn('[Monde] allègement impossible pour',base,error);}
   e={full,geo:geo||full};leanCache.set(ck,e);return e.geo;
 }
+// Variantes « allégées » pour l'INTÉRIEUR des maisons (sols, cloisons, marches, meubles en briques) : mêmes dimensions, même dessus, mêmes tenons visibles,
+// mais sans tubes / nervures / parois internes que personne ne voit une fois la pièce posée (le décor de ville payait ~10x trop de triangles, deux fois : rendu + ombres).
+//  · 'surface' : dessus + tenons + parois extérieures + fond plat · 'fill' : parois extérieures seules (pièce recouverte dessus ET dessous : cloison intermédiaire)
+//  · noCast : la géométrie ne projette aucune ombre (sol posé à même le terrain : il ne peut rien ombrager de visible).
+// Renvoie une clé de geoCache (« LEAN:… ») utilisable comme « forme » de put(), ou la forme d'origine si la pièce ne s'y prête pas (pente, encadrement, forme absente).
+function interiorShape(w,d,h,shape,mode,noCast){
+  const base=shape||(w+'x'+d+'x'+h);
+  if(!geoCache[base]||/^(SLOPE|ROOF|MASON|FRAME|LEAN):/.test(base))return shape||null;
+  const key='LEAN:'+mode+(noCast?'N':'')+':'+base;
+  if(geoCache[key])return key;
+  let src=null;try{src=leanSource(mode==='fill'?'F:'+base:base,'surface');}catch(e){}
+  if(!src||!src.attributes||!src.attributes.position)return shape||null;
+  if(!src.boundingSphere)src.computeBoundingSphere();
+  const g=shellOf(src,src.boundingSphere);if(noCast)g.userData.noCast=true;
+  geoCache[key]=g;return key;
+}
 function prepareTerrainGeometry(){   // appelée une fois par world-parts.js : évite tout calcul pendant le jeu
   let n=0,t0=performance.now();
   for(const key in geoCache){
-    if(key.startsWith('SLOPE:'))continue;
+    if(key.startsWith('SLOPE:')||key.startsWith('ROOF:')||key.startsWith('MASON:'))continue;
     leanSource(key,'surface');n++;
     if(!key.startsWith('TILE:')){leanSource(key,'low');}
   }
@@ -283,6 +326,11 @@ const liteMats={};
 function liteMat(color){return liteMats[color]||(liteMats[color]=Object.assign(new THREE.MeshStandardMaterial({color:lin(color),roughness:.48,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));}
 const richChunkMats={};
 function richChunkMat(color){return richChunkMats[color]||(richChunkMats[color]=Object.assign(coatPatch(new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.43,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap})),{userData:{shared:true}}));}
+// Variantes à COULEUR PAR INSTANCE du décor : un seul matériau blanc pour toutes les briques, la couleur est portée par l'instance (même calcul que le terrain :
+// diffuse = blanc × couleur linéaire de l'instance = exactement la couleur qu'avait le matériau d'une couleur donnée). Avant : une brique « 2x4 rouge » et une « 2x4 bleue »
+// étaient deux groupes, donc deux appels de dessin (x3 avec les ombres et les normales du SSAO) ; maintenant toutes les « 2x4 » du chunk tiennent en un seul.
+function liteMatShared(){return liteMats.shared||(liteMats.shared=Object.assign(new THREE.MeshStandardMaterial({color:0xffffff,roughness:.48,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));}
+function richChunkMatShared(){return richChunkMats.shared||(richChunkMats.shared=Object.assign(coatPatch(new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.43,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap})),{userData:{shared:true}}));}
 // ---------- Matériaux spéciaux : vitres transparentes et lampes ----------
 // GLASS_ID / LAMP_ID sont des « couleurs » réservées (hors palette LEGO) : une brique posée avec l'une d'elles devient un panneau de verre
 // mince et transparent (12 triangles, aucune ombre portée, un seul matériau partagé) ou une brique à lueur propre. Voir props.js.
@@ -298,7 +346,7 @@ function paneGeo(w,d,h){   // panneau mince centré dans l'épaisseur du mur, po
 }
 const ZERO_M=new THREE.Matrix4().makeScale(0,0,0);
 function brickMesh(w,d,h,color,ghost,lite,tile=false){
-  const g=new THREE.Group(),geo=tile?(geoCache['TILE:'+w+'x'+d]||brickGeo(w,d,h)):brickGeo(w,d,h);
+  const g=new THREE.Group(),geo=shapedGeo(w,d,h,tile);
   if(color===GLASS_ID){const b=new THREE.Mesh(paneGeo(w,d,h),glassMat());b.matrixAutoUpdate=false;g.add(b);return g;}
   if(color===LAMP_ID&&geo){const b=new THREE.Mesh(geo,lampMat());b.castShadow=true;b.matrixAutoUpdate=false;g.add(b);return g;}
   if(!geo)return g;   // pièce LDraw absente : groupe vide (la collision reste valable)
@@ -335,15 +383,41 @@ function bricksNear(x0,z0,x1,z1){   // pièces dont une cellule touche le rectan
 function flushChunkBatches(chunk){
   const pend=chunk.pending;if(!pend||!pend.length)return;chunk.pending=[];
   const groups=new Map(),m=new THREE.Matrix4();
-  for(const p of pend){if(p.dead)continue;const key=p.geo.uuid+'|'+p.mat.uuid;let g=groups.get(key);if(!g)groups.set(key,g={geo:p.geo,mat:p.mat,items:[]});g.items.push(p);}
+  for(const p of pend){if(p.dead)continue;const key=p.geo.uuid+'|'+p.mat.uuid;let g=groups.get(key);if(!g)groups.set(key,g={geo:p.geo,mat:p.mat,items:[],inst:p.color>=0,aoKey:p.aoKey});g.items.push(p);}
+  const sphereBox=new THREE.Box3(),tmpV=new THREE.Vector3();
   groups.forEach(g=>{
-    const inst=new THREE.InstancedMesh(g.geo,g.mat,g.items.length);inst.matrixAutoUpdate=false;
+    // Culling : three r128 ne borne pas les instances (frustumCulled était forcé à false) → CHAQUE groupe de CHAQUE chunk était envoyé au GPU à
+    // chaque image, et aussi à la passe d'ombres (±32 unités seulement) : des centaines d'appels de dessin et des millions de triangles hors champ.
+    // On donne donc à chaque groupe une géométrie « coquille » (tampons partagés) dont la sphère englobante couvre ses instances.
+    const gb=g.geo.boundingBox||(g.geo.computeBoundingBox(),g.geo.boundingBox);
+    let x0=Infinity,y0=Infinity,z0=Infinity,x1=-Infinity,y1=-Infinity,z1=-Infinity;
+    for(const p of g.items){if(p.x<x0)x0=p.x;if(p.x>x1)x1=p.x;if(p.y<y0)y0=p.y;if(p.y>y1)y1=p.y;if(p.z<z0)z0=p.z;if(p.z>z1)z1=p.z;}
+    sphereBox.min.set(x0+gb.min.x,y0+gb.min.y,z0+gb.min.z);sphereBox.max.set(x1+gb.max.x,y1+gb.max.y,z1+gb.max.z);
+    const sphere=sphereBox.getBoundingSphere(new THREE.Sphere());sphere.radius+=.5;
+    const inst=new THREE.InstancedMesh(shellOf(g.geo,sphere),g.mat,g.items.length);inst.matrixAutoUpdate=false;inst.boundingSphere=sphere.clone();if(g.aoKey)inst.userData.aoKey=g.aoKey;
     g.items.forEach((p,i)=>{m.makeTranslation(p.x,p.y,p.z);inst.setMatrixAt(i,m);p.inst=inst;p.index=i;});
-    inst.instanceMatrix.needsUpdate=true;const glassB=!!(g.mat.userData&&g.mat.userData.glass);inst.castShadow=!glassB&&chunk.tier===0;inst.receiveShadow=!glassB&&chunk.tier===0;   // la carte d'ombres ne couvre que ±28 unités autour du joueur : les chunks de niveau 1 (à plus de 90 unités) n'y entrent jamais, inutile d'y échantillonner des ombresif(glassB)inst.renderOrder=3;   // vitres : ni ombre portée ni ombre reçue, dessinées après le reste
-    if(inst.computeBoundingSphere)inst.computeBoundingSphere();else inst.frustumCulled=false;   // l'ancienne version ne sait pas borner les instances
+    if(g.inst){const cols=new Float32Array(g.items.length*3);g.items.forEach((p,i)=>{const c=linRGB(p.color);cols[i*3]=c[0];cols[i*3+1]=c[1];cols[i*3+2]=c[2];});inst.instanceColor=new THREE.InstancedBufferAttribute(cols,3);}
+    inst.instanceMatrix.needsUpdate=true;const glassB=!!(g.mat.userData&&g.mat.userData.glass),noCast=!!(g.geo.userData&&g.geo.userData.noCast);
+    // la carte d'ombres ne couvre que ±32 unités autour du joueur : les chunks de niveau 1 (à plus de 90 unités) n'y entrent jamais, inutile d'y échantillonner des ombres.
+    // noCast : géométries qui ne peuvent rien ombrager de visible (sols des maisons posés à même le terrain).
+    inst.castShadow=!glassB&&!noCast&&chunk.tier===0;inst.receiveShadow=!glassB&&chunk.tier===0;
+    if(glassB)inst.renderOrder=3;   // vitres : ni ombre portée ni ombre reçue, dessinées après le reste (cette ligne était avalée par le commentaire précédent)
+    inst.frustumCulled=true;
     scene.add(inst);chunk.batches.push(inst);
   });
 }
+
+// Diagnostic : window.BrickWorldStats() (console) → par niveau de détail : chunks, objets, groupes de décor, instances et triangles (tous chunks confondus, visibles ou non).
+window.BrickWorldStats=()=>{
+  const rows={},tri=g=>(g.index?g.index.count:g.attributes.position.count)/3;
+  extensionChunks.forEach(c=>{
+    const k='niveau '+c.tier+' ('+c.lod+')',r=rows[k]||(rows[k]={chunks:0,objets:0,groupes_decor:0,instances:0,triangles_M:0});r.chunks++;
+    for(const m of c.meshes){if(!m||!m.geometry)continue;const n=m.isInstancedMesh?m.count:1;r.objets++;r.instances+=n;r.triangles_M+=tri(m.geometry)*n/1e6;}
+    for(const m of (c.batches||[])){r.groupes_decor++;r.instances+=m.count;r.triangles_M+=tri(m.geometry)*m.count/1e6;}
+  });
+  for(const k in rows)rows[k].triangles_M=+rows[k].triangles_M.toFixed(2);
+  console.table(rows);return rows;
+};
 
 const placedBricks=new Map();let placedVersion=0;   // placedVersion : incrémenté à chaque pose / retrait (évite des scans inutiles côté réseau)
 let activeChunkBuild=null,liteBricks=false;
@@ -355,9 +429,9 @@ function chunkKeyForWorld(x,z){return Math.floor((x+HALF)/CHUNK_SIZE)+','+Math.f
 // tout de suite. Mettre LAZY_PENDING_GROUPS à false pour retrouver l'ancien comportement (un groupe par brique, créé immédiatement).
 const LAZY_PENDING_GROUPS=true;
 class WorldBrickRecord{
-  constructor(g,x,y,z,w,d,h,color,persisted,noGrid,pend){
-    this._g=g;this.x=x;this.y=y;this.z=z;this.w=w;this.d=d;this.h=h;this.color=color;this.persisted=persisted;this.noGrid=noGrid;this.pend=pend;
-    this.idx=0;this.chunkOwner=null;this.cellKeys=null;this.stamp=0;   // champs déclarés d'avance : une seule « forme » d'objet pour toutes les briques
+  constructor(g,x,y,z,w,d,h,color,persisted,noGrid,pend,noCameraCollision){
+    this._g=g;this.x=x;this.y=y;this.z=z;this.w=w;this.d=d;this.h=h;this.color=color;this.persisted=persisted;this.noGrid=noGrid;this.pend=pend;this.noCameraCollision=!!noCameraCollision;
+    this.idx=0;this.chunkOwner=null;this.cellKeys=null;this.stamp=0;this.shape=null;   // champs déclarés d'avance : une seule « forme » d'objet pour toutes les briques
   }
   get g(){
     let g=this._g;
@@ -369,26 +443,30 @@ class WorldBrickRecord{
 // Boîte de collision invisible (modèles LDraw dédiés du décor : poubelle, assemblages) : même grille spatiale que les briques, aucun mesh.
 window.BrickWorldAddCollider=(w,d,h,cx,y,cz,color=0)=>{
   if(!activeChunkBuild||activeChunkBuild.tier>0)return null;   // collisions seulement autour du joueur, comme les briques du décor
-  const b=new WorldBrickRecord(null,cx,y,cz,w,d,h,color,null,false,null);   // color : couleur de la pièce (pipette)
+  const b=new WorldBrickRecord(null,cx,y,cz,w,d,h,color,null,false,null,true);   // color : couleur de la pièce (pipette), noCameraCollision=true pour les assets du monde
   b.idx=bricks.push(b)-1;gridAdd(b);b.chunkOwner=activeChunkBuild;activeChunkBuild.bricks.push(b);return b;
 };
 window.BrickWorldAddMesh=(mesh,x,y,z)=>{mesh.position.set(x,y,z);scene.add(mesh);if(activeChunkBuild)activeChunkBuild.meshes.push(mesh);return mesh;};
-function addBrick(w,d,h,cx,y,cz,color,persisted=null,tile=false,skipGrid=false){
+function addBrick(w,d,h,cx,y,cz,color,persisted=null,tile=false,skipGrid=false,noCameraCollision=false){
+  // Encadrement de porte (« FRAME:… ») : jamais de boîte pleine (elle boucherait le passage) ; seuls ses deux montants (voir plus bas) bloquent le joueur.
+  const isFrame=typeof tile==='string'&&tile.startsWith('FRAME:');if(isFrame)skipGrid=true;
   // Décor d'un chunk (arbres, cactus, rochers, maisons) : AUCUN mesh par brique. La pièce est mise en attente et flushChunkBatches()
   // les regroupe en quelques InstancedMesh (avant : un objet + un draw call par brique, des centaines par chunk dans les déserts / forêts).
   let g=null,pend=null;
   if(activeChunkBuild&&!persisted&&activeChunkBuild.pending){
     if(!LAZY_PENDING_GROUPS){g=new THREE.Group();g.position.set(cx,y,cz);g.matrixAutoUpdate=false;g.updateMatrix();}
-    const glass=color===GLASS_ID,geo=glass?paneGeo(w,d,h):(tile?(geoCache['TILE:'+w+'x'+d]||brickGeo(w,d,h)):brickGeo(w,d,h));
-    if(geo){const mat=glass?glassMat():color===LAMP_ID?lampMat():activeChunkBuild.richCity?richChunkMat(color):liteMat(color);pend={geo,mat,x:cx,y,z:cz,dead:false,inst:null,index:0};activeChunkBuild.pending.push(pend);}
+    const glass=color===GLASS_ID,geo=glass?paneGeo(w,d,h):(activeChunkBuild.tier>=1?farShapedGeo(w,d,h,tile):shapedGeo(w,d,h,tile));
+    if(geo){const aoBase=!glass&&activeChunkBuild.tier===0?(typeof tile==='string'?tile:tile?'TILE:'+w+'x'+d:w+'x'+d+'x'+h):null,special=glass||color===LAMP_ID,mat=glass?glassMat():color===LAMP_ID?lampMat():activeChunkBuild.richCity?richChunkMatShared():liteMatShared();pend={geo,mat,color:special?-1:color,aoKey:aoBase&&geoCache[aoBase]===geo?aoBase:null,x:cx,y,z:cz,dead:false,inst:null,index:0};activeChunkBuild.pending.push(pend);}
   }else{
     g=brickMesh(w,d,h,color,false,liteBricks||!!activeChunkBuild,tile); g.position.set(cx,y,cz); scene.add(g);
     if(FREEZE_MATRICES){g.updateMatrix();g.children.forEach(c=>{c.updateMatrix();c.matrixAutoUpdate=false;});g.updateMatrixWorld(true);g.matrixAutoUpdate=false;}   // brique statique
   }
-  const b=new WorldBrickRecord(g,cx,y,cz,w,d,h,color,persisted,skipGrid,pend);
+  const b=new WorldBrickRecord(g,cx,y,cz,w,d,h,color,persisted,skipGrid,pend,noCameraCollision);
   if(g)g.userData.brick=b;
+  if(typeof tile==='string')b.shape=tile;   // pièce orientée (maçonnerie, pente) : mémorisée pour reconstruire le décor du chunk à l'identique
   b.idx=bricks.push(b)-1; if(!skipGrid)gridAdd(b);
   if(activeChunkBuild){b.chunkOwner=activeChunkBuild;activeChunkBuild.bricks.push(b);}
+  if(isFrame&&!persisted)for(const s of [-1,1])window.BrickWorldAddCollider(.5,d,h,cx+s*1.75,y,cz,color);   // montants de 0,5 tenon de chaque côté de l'ouverture
   if(persisted)persisted.object=b;
   return b;
 }
@@ -397,18 +475,28 @@ const GN=HALF*2,Lv=new Int8Array(GN*GN),Ty=new Uint8Array(GN*GN),occ=new Uint8Ar
 let seed=0,rs=0;
 // Streaming : 6 niveaux de détail concentriques, tous composés de pièces LDraw (distances en chunks).
 const CHUNK_SIZE=32,CS=CHUNK_SIZE,RENDER_RADIUS=18,LOD_HYST=.6;
+// PERF : rayon de STREAMING des chunks. La brume est déjà à ~90 % à 16 chunks (fogNear 140 / fogFar 540) : l'anneau « ultra » de 16,5 à 18 chunks (≈ 180 chunks,
+// ~55 objets dessinés par passe) n'ajoutait que des silhouettes noyées dans la brume. RENDER_RADIUS reste utilisé pour l'océan lointain (inchangé).
+const STREAM_RADIUS=16.5;
+// Relief en briques de pente (voir terrain-slopes.js) : false = retour exact au relief en plaques seules.
+const TERRAIN_SLOPES=true;
 // Les niveaux lointains conservent les pièces LDraw, mais échantillonnent le relief plus grossièrement.
 // Les géométries LDraw transformées sont fusionnées en un seul mesh statique par chunk distant.
+// Distances en chunks (1 chunk = 32 unités). PERF : « detail » allait jusqu'à 3,5 chunks (112 unités) ; chaque chunk détaillé coûte ~30 appels de dessin, répétés dans
+// les 3 passes (image, ombres, normales du SSAO) : c'est LE poste qui limite le CPU. À 2,6 chunks (83 unités, ~45 % de chunks détaillés en moins) un tenon
+// ne fait déjà plus que quelques pixels ; le niveau « mid » (mêmes pièces LDraw fusionnées, un seul appel par chunk) prend le relais. Remonter DETAIL_MAX à 3,5
+// pour retrouver l'ancien comportement. Les pièces posées par le joueur ne s'affichent que dans les chunks « detail » (voir syncPlacedBricks).
+const DETAIL_MAX=2.6,MID_MAX=6.0;
 const LOD_TIERS=[
-  {name:'detail',max:3.5,step:1},       // vraies pièces LDraw + bâtiments détaillés
-  {name:'mid',max:6.5,step:2},          // terrain LDraw fusionné + bâtiments encore détaillés
+  {name:'detail',max:DETAIL_MAX,step:1},       // vraies pièces LDraw + bâtiments détaillés
+  {name:'mid',max:MID_MAX,step:2},          // terrain LDraw fusionné + bâtiments encore détaillés
   {name:'far',max:9.5,step:4},           // terrain et bâtiments en silhouettes low-poly
   {name:'distant',max:12.5,step:8},
   {name:'horizon',max:15.5,step:16},
-  {name:'ultra',max:RENDER_RADIUS,step:32}
+  {name:'ultra',max:STREAM_RADIUS,step:32}
 ];
 const DETAIL_RADIUS=LOD_TIERS[0].max;
-const extensionChunks=new Map();
+const extensionChunks=new Map();window.__brickChunks=extensionChunks;   // accessible depuis app.js même si les const de ce fichier n'y sont pas visibles
 let worldReady=false;   // vrai une fois generateWorld() terminé (pièces LDraw chargées) : avant, aucun chunk ne doit être créé
 
 let chunkQueue=[],decorQueue=[],disposeQueue=[],waterQueue=[];
@@ -479,6 +567,9 @@ const rawExtensionLevel=(ix,iz)=>{
   const riverCut=1-smooth01(1.8,8.5,riverDistance);
   height*=land;
   height*=1-riverCut*.997;
+  // Montagnes en paliers d'une brique : les versants montent par marches de 3 plaques, chacune habillée d'une brique de pente.
+  // Le fondu (mountain) laisse les collines et le pied des massifs en plaques ; ailleurs rien ne change.
+  if(TERRAIN_SLOPES&&mountain>0)height+=(Math.round(height/3)*3-height)*Math.min(1,mountain*1.4);
   // Le coeur des villes est aplani dans le champ de hauteur lui-même : les routes en tuiles lisses
   // reposent sur une assise continue, sans île artificielle ni plateforme flottante.
   const city=cityInfo(wx,wz);
@@ -537,6 +628,39 @@ const cellL=(ix,iz)=>{
 };
 const moist=(wx,wz)=>fbm(wx*.03+50,wz*.03+50,seed+99);
 
+// ---------- Relief en pentes ----------
+// Chaque case a 4 coins [NO,NE,SO,SE] dont la hauteur (en plaques) vaut son niveau, SAUF si le sommet voisin est plus bas d'au moins
+// SLOPE_MIN_DROP plaques : le coin descend alors jusqu'à ce niveau (le plus bas des 4 cases qui se touchent en ce sommet). Deux cases voisines
+// partagent donc exactement la même arête : la surface est continue, les marches d'une brique deviennent des pentes, et les angles
+// (convexes / concaves) apparaissent tout seuls. Le pavage (makeTerrainSurface) cherche ensuite la pièce LDraw qui épouse ces 4 coins.
+// Les marches d'une seule plaque et l'eau restent des gradins ; les rues de ville restent des tuiles plates.
+const SLOPE_MIN_DROP=1;   // une marche d'une plaque suffit : les pentes douces (18°, 33°) montent d'environ une plaque par case
+const slopeSurface=new Map();   // case → coins [NO,NE,SO,SE] (plaques) des pentes réellement posées dans les chunks construits (collisions, tir)
+const slopeKey=(ix,iz)=>(ix+32768)*65536+(iz+32768);
+const slopeLv=v=>v<1?0:v;
+const cornerH=(Lc,a,b,c,d,md=SLOPE_MIN_DROP)=>(Lc>=1&&Lc-Math.min(a,b,c,d)>=md)?Math.min(a,b,c,d):Lc;   // les rues (types >= 11) ne sont jamais posées en pente : voir makeTerrainSurface
+function cornersFromLevels(Lc,nw,n,ne,w,e,sw,s,se,out,o,md){
+  out[o]=cornerH(Lc,nw,n,w,Lc,md);out[o+1]=cornerH(Lc,n,ne,Lc,e,md);out[o+2]=cornerH(Lc,w,Lc,sw,s,md);out[o+3]=cornerH(Lc,Lc,e,s,se,md);
+}
+const scratchCorners=new Int16Array(4);
+function isSlopeCell(ix,iz){   // pente posée (chunk construit) ou marche d'au moins 2 plaques (prudent avant la construction) : pas de décor dessus
+  if(!TERRAIN_SLOPES)return false;
+  if(slopeSurface.size&&slopeSurface.has(slopeKey(ix,iz)))return true;
+  const g=(x,z)=>slopeLv(cellL(x,z));
+  cornersFromLevels(g(ix,iz),g(ix-1,iz-1),g(ix,iz-1),g(ix+1,iz-1),g(ix-1,iz),g(ix+1,iz),g(ix-1,iz+1),g(ix,iz+1),g(ix+1,iz+1),scratchCorners,0,2);
+  const c=scratchCorners;return c[0]!==c[1]||c[0]!==c[2]||c[0]!==c[3];
+}
+// Hauteur réelle du sol en (wx,wz) : suit les pentes posées. À utiliser pour la marche, la pose et le tir à la place de cellL()*P.
+function terrainSurfaceY(wx,wz){
+  const ix=Math.floor(wx+HALF),iz=Math.floor(wz+HALF);
+  if(slopeSurface.size){
+    const t=slopeSurface.get(slopeKey(ix,iz));
+    if(t){const u=wx+HALF-ix,v=wz+HALF-iz;return P*(t[0]*(1-u)*(1-v)+t[1]*u*(1-v)+t[2]*(1-u)*v+t[3]*u*v);}
+  }
+  return cellL(ix,iz)*P;
+}
+function cellTopMax(ix,iz){const t=slopeSurface.size?slopeSurface.get(slopeKey(ix,iz)):null;return t?P*Math.max(t[0],t[1],t[2],t[3]):cellL(ix,iz)*P;}
+
 function genTerrain(){   // même relief procédural partout : le spawn n'a ni île, ni plateau, ni biome réservé
   for(let z=0;z<GN;z++)for(let x=0;x<GN;x++)Lv[z*GN+x]=rawExtensionLevel(x,z);
   // Adoucit uniquement les ruptures trop abruptes, sans créer de bordure autour de la zone de départ.
@@ -580,12 +704,15 @@ float lwH(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(
 float lwN(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(lwH(i),lwH(i+vec2(1.,0.)),f.x),mix(lwH(i+vec2(0.,1.)),lwH(i+vec2(1.,1.)),f.x),f.y);}`)
     .replace('#include <color_fragment>',`#include <color_fragment>
 {
-  float g=(lwN(vWP.xz*.11)-.5)*.16+(lwN(vWP.xz*.55+7.)-.5)*.12+(lwN(vWP.xz*2.1+19.)-.5)*.10+(lwN(vWP.xz*.9+vWP.y*.7)-.5)*.06;
+  // Filtrage par octave : une octave dont la période approche la taille d'un pixel produit du moiré (traits/quadrillage au loin).
+  // Chaque fréquence est donc coupée avant d'atteindre cette limite ; seules les basses fréquences subsistent à l'horizon.
+  float w21=1.-smoothstep(25.,70.,vLwD),w09=1.-smoothstep(50.,130.,vLwD),w55=1.-smoothstep(110.,260.,vLwD);
+  float g=(lwN(vWP.xz*.11)-.5)*.16+(lwN(vWP.xz*.55+7.)-.5)*.12*w55+(lwN(vWP.xz*2.1+19.)-.5)*.10*w21+(lwN(vWP.xz*.9+vWP.y*.7)-.5)*.06*w09;
   float fade=1.-.65*smoothstep(110.,420.,vLwD);
   diffuseColor.rgb*=1.+g*fade;
 }`);
 };
-if(FAR_GRAIN)terrainLowMat.customProgramCacheKey=()=>'terrainLowGrain2';
+if(FAR_GRAIN)terrainLowMat.customProgramCacheKey=()=>'terrainLowGrain3';
 const LIN_CACHE={};
 function linRGB(hex){let c=LIN_CACHE[hex];if(!c){const o=lin(hex);c=LIN_CACHE[hex]=[o.r,o.g,o.b];}return c;}
 // Surface LEGO : le dessus de chaque niveau est toujours coiffé de vraies plates LDraw,
@@ -633,7 +760,70 @@ function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt,mergeAll=false)
     if(g.n*6+6>g.a.length){const b=new Float32Array(g.a.length*2);b.set(g.a);g.a=b;}
     const o=g.n*6,a=g.a;a[o]=x;a[o+1]=y;a[o+2]=z;a[o+3]=rgb[0];a[o+4]=rgb[1];a[o+5]=rgb[2];g.n++;
   };
+  // Coins de chaque case (de -1 à CS : les voisines du chunk servent aux murs de soutènement), voir « Relief en pentes ».
+  const SL=TERRAIN_SLOPES&&window.BrickSlopes&&BrickSlopes.available();
+  const TW=CS+2,TU=new Int16Array(SL?TW*TW*4:0);
+  if(SL){
+    const W2=CS+4,LG=new Int16Array(W2*W2);
+    for(let j=-2;j<CS+2;j++)for(let i=-2;i<CS+2;i++)LG[(j+2)*W2+i+2]=slopeLv(lvAt(i,j));
+    const q=(i,j)=>LG[(j+2)*W2+i+2];
+    for(let j=-1;j<=CS;j++)for(let i=-1;i<=CS;i++)
+      cornersFromLevels(q(i,j),q(i-1,j-1),q(i,j-1),q(i+1,j-1),q(i-1,j),q(i+1,j),q(i-1,j+1),q(i,j+1),q(i+1,j+1),TU,((j+1)*TW+i+1)*4);
+  }
+  const EDGE=[[1,3],[0,2],[2,3],[0,1]];   // arête de la voisine tournée vers nous : voisine à l'ouest, à l'est, au nord, au sud
+  const faceLow=(ni,nj,s)=>{if(!SL)return lvAt(ni,nj);const o=((nj+1)*TW+ni+1)*4,e=EDGE[s];return Math.min(TU[o+e[0]],TU[o+e[1]]);};
   const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),quat=new THREE.Quaternion(),scale=new THREE.Vector3(1,1,1);
+  if(SL){
+    // Passe 1 : pentes. Chaque case dont les coins ne sont pas plats cherche, parmi les pièces mesurées (4 rotations, grandes empreintes d'abord),
+    // celle dont tous les coins épousent le relief ; la pièce peut englober des cases plates voisines (le haut plat d'une pente 2x1, par exemple).
+    const V=BrickSlopes.pieces;
+    // Deux tours : d'abord les coins (surface non plane : convexe ou concave), pour que les pièces d'angle ne se fassent pas voler leurs cases
+    // par les pentes droites voisines ; ensuite tout le reste.
+    for(let pass=0;pass<2;pass++)for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
+      const idx=z*CS+x,L=lv[idx];if(L<1||used[idx]||tp[idx]>=11)continue;
+      const o0=((z+1)*TW+x+1)*4;if(TU[o0]===TU[o0+1]&&TU[o0]===TU[o0+2]&&TU[o0]===TU[o0+3])continue;
+      if(pass===0&&TU[o0]+TU[o0+3]===TU[o0+1]+TU[o0+2])continue;
+      let hit=null;
+      for(let vi=0;vi<V.length&&!hit;vi++){
+        const v=V[vi];
+        for(let k=0;k<v.cells.length&&!hit;k++){
+          if(v.flat[k])continue;   // la case courante doit tomber sur une partie inclinée de la pièce
+          const ax=x-k%v.w,az=z-((k/v.w)|0);
+          if(ax<0||az<0||ax+v.w>CS||az+v.d>CS)continue;
+          let B=null,ok=true;
+          for(let cz=0;cz<v.d&&ok;cz++)for(let cx=0;cx<v.w;cx++){
+            const ci=(az+cz)*CS+ax+cx;
+            if(used[ci]||lv[ci]<1||tp[ci]!==tp[idx]){ok=false;break;}
+            const t=((az+cz+1)*TW+ax+cx+1)*4,r=v.cells[cz*v.w+cx];
+            if(B===null){B=Math.max(TU[t],TU[t+1],TU[t+2],TU[t+3])-Math.max(r[0],r[1],r[2],r[3]);if(B<0){ok=false;break;}}
+            if(TU[t]!==B+r[0]||TU[t+1]!==B+r[1]||TU[t+2]!==B+r[2]||TU[t+3]!==B+r[3]){ok=false;break;}
+          }
+          if(ok)hit={v,ax,az,B};
+        }
+      }
+      if(!hit)continue;   // aucune pièce ne correspond : la case sera une plaque plate à son niveau (repli ci-dessous)
+      const {v,ax,az,B}=hit,hex=colorAt(sx+ax+(v.w>>1),sz+az+(v.d>>1),Math.max(1,L)),rgb=linRGB(hex);
+      for(let cz=0;cz<v.d;cz++)for(let cx=0;cx<v.w;cx++){
+        const ci=(az+cz)*CS+ax+cx;used[ci]=1;
+        const t=((az+cz+1)*TW+ax+cx+1)*4,r=v.cells[cz*v.w+cx];
+        if(!v.flat[cz*v.w+cx]&&!mergeAll){   // collisions : seulement pour les chunks détaillés
+          const arr=[TU[t],TU[t+1],TU[t+2],TU[t+3]],key=slopeKey(sx+ax+cx,sz+az+cz);
+          slopeSurface.set(key,arr);(meshes.slopeCells||(meshes.slopeCells=[])).push([key,arr]);
+        }
+        // Murs de soutènement : sous la pièce, le long des côtés dont la voisine est plus basse (bricks 1x1 puis plaques, comme les plateaux)
+        for(let s=0;s<4;s++){
+          const ni=ax+cx+(s===0?-1:s===1?1:0),nj=az+cz+(s===2?-1:s===3?1:0);
+          if(ni>=ax&&ni<ax+v.w&&nj>=az&&nj<az+v.d)continue;   // côté interne à la pièce
+          let rem=B-Math.max(0,faceLow(ni,nj,s)),y=Math.max(0,faceLow(ni,nj,s))*P;
+          if(rem<=0)continue;
+          const fx=sx+ax+cx-HALF+.5,fz=sz+az+cz-HALF+.5;
+          while(hasBrick&&rem>=3){addTo('F:1x1x'+H,fx,y,fz,rgb);y+=H;rem-=3;}
+          while(rem>0){addTo('F:1x1x'+P,fx,y,fz,rgb);y+=P;rem--;}
+        }
+      }
+      addTo(v.key,sx+ax-HALF+v.w/2,B*P,sz+az-HALF+v.d/2,rgb);
+    }
+  }
   for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
     const idx=z*CS+x,L=lv[idx];if(L<1||used[idx])continue;
     const ix=sx+x,iz=sz+z,type=tp[idx];
@@ -664,10 +854,10 @@ function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt,mergeAll=false)
     for(let dz=0;dz<d;dz++)for(let dx=0;dx<w;dx++){
       if(dx>0&&dx<w-1&&dz>0&&dz<d-1)continue;
       const i=x+dx,j=z+dz;let nl=L;
-      if(dx===0)nl=Math.min(nl,lvAt(i-1,j));
-      if(dx===w-1)nl=Math.min(nl,lvAt(i+1,j));
-      if(dz===0)nl=Math.min(nl,lvAt(i,j-1));
-      if(dz===d-1)nl=Math.min(nl,lvAt(i,j+1));
+      if(dx===0)nl=Math.min(nl,faceLow(i-1,j,0));
+      if(dx===w-1)nl=Math.min(nl,faceLow(i+1,j,1));
+      if(dz===0)nl=Math.min(nl,faceLow(i,j-1,2));
+      if(dz===d-1)nl=Math.min(nl,faceLow(i,j+1,3));
       nl=Math.max(0,nl);
       let rem=Math.round((baseY-nl*P)/P),y=nl*P;
       if(rem<=0)continue;
@@ -702,7 +892,7 @@ function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt,mergeAll=false)
   }else groups.forEach((g,key)=>{
     const source=leanSource(key,'surface');if(!source)return;
     const geo=shellOf(source,sphere);   // tampons GPU partagés entre tous les chunks (avant : une copie complète par chunk et par forme)
-    const mesh=new THREE.InstancedMesh(geo,terrainMat,g.n);mesh.matrixAutoUpdate=false;mesh.boundingSphere=sphere.clone();
+    const mesh=new THREE.InstancedMesh(geo,terrainMat,g.n);mesh.matrixAutoUpdate=false;mesh.boundingSphere=sphere.clone();if(key.charCodeAt(1)!==58)mesh.userData.aoKey=key;   // aoKey : voir aoNormalPassSwap (les remplissages « F: » n'ont pas de tenons)
     const m=mesh.instanceMatrix.array,cols=new Float32Array(g.n*3),a=g.a;
     for(let k=0;k<g.n;k++){
       const o=k*16;m[o]=m[o+5]=m[o+10]=m[o+15]=1;m[o+12]=a[k*6];m[o+13]=a[k*6+1];m[o+14]=a[k*6+2];   // translation seule (pas de rotation ni d'échelle)
@@ -712,22 +902,200 @@ function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt,mergeAll=false)
     mesh.castShadow=true;mesh.receiveShadow=true;mesh.frustumCulled=true;scene.add(mesh);meshes.push(mesh);
   });
 }
+// Passe de NORMALES du SSAO (demi-résolution, voir app.js) : elle redessine tout le décor proche pour une occlusion douce et floutée. Les tenons à 16 pans y sont
+// du pur gaspillage : pendant cette seule passe, les pièces instanciées prennent leur variante 'low' (tenons à 8 pans, sans tubes ni parois internes).
+// L'image principale et les ombres gardent la géométrie complète. Mettre AO_LOW_NORMALS à false pour revenir au comportement précédent.
+const AO_LOW_NORMALS=true,aoSwapped=[];
+function aoSwapList(list){
+  if(!list)return;
+  for(let i=0;i<list.length;i++){
+    const m=list[i],u=m&&m.userData;if(!u||!u.aoKey||!m.isInstancedMesh||!m.visible)continue;   // masqué dans cette passe : inutile de changer sa géométrie
+    let lo=u.aoLow;
+    if(lo===undefined){
+      const src=leanSource(u.aoKey,'low');
+      lo=u.aoLow=(src&&src!==geoCache[u.aoKey]&&m.geometry.boundingSphere)?shellOf(src,m.geometry.boundingSphere):null;
+    }
+    if(!lo)continue;
+    u.aoFull=m.geometry;m.geometry=lo;aoSwapped.push(m);
+  }
+}
+function aoNormalPassSwap(){if(!AO_LOW_NORMALS)return;const mx=window.__aoSwapMaxTier===undefined?1:window.__aoSwapMaxTier;extensionChunks.forEach(c=>{if(c.tier>mx)return;aoSwapList(c.meshes);aoSwapList(c.batches);});}
+function aoNormalPassRestore(){for(let i=0;i<aoSwapped.length;i++){const m=aoSwapped[i];m.geometry=m.userData.aoFull;m.userData.aoFull=null;}aoSwapped.length=0;}
+function aoDisposeLow(m){const u=m.userData,l=u&&u.aoLow;if(l){l.attributes={};l.index=null;l.dispose();u.aoLow=undefined;}}   // coquille de la passe de normales : tampons partagés, seul le VAO est libéré
 function disposeMesh(m){
-  studMeshes.delete(m);waterBlocks.delete(m);scene.remove(m);
+  aoDisposeLow(m);studMeshes.delete(m);waterBlocks.delete(m);scene.remove(m);
   const g=m.geometry;
   if(g.userData&&g.userData.shell){g.attributes={};g.index=null;}   // tampons partagés avec geoCache : ne jamais les libérer (seul le VAO du chunk l'est)
   g.dispose();if(m.dispose)m.dispose();
 }   // m.dispose() libère aussi les buffers d'instances (fuite GPU avant)
-const waterTileMat=coatPatch(new THREE.MeshPhysicalMaterial({color:lin(G.water),roughness:.48,clearcoat:.18,clearcoatRoughness:.3,envMapIntensity:.25}));
-// Eau : vraies tuiles LDraw jusqu'à WATER_RADIUS chunks (le damier y est encore visible) ; au-delà, un seul grand plan à la même
-// hauteur et avec le même matériau remplace des centaines de chunks de tuiles (avant : jusqu'à ~1000 chunks d'eau, jamais écartés
-// par le culling, soit des milliers d'appels de dessin et des millions de triangles pour une surface plane).
-const waterChunks=new Map(),WATER_RADIUS=Math.min(RENDER_RADIUS,LOD_TIERS[2].max+.5);
-const waterFarMat=coatPatch(waterTileMat.clone());
-waterFarMat.polygonOffset=true;waterFarMat.polygonOffsetFactor=1;waterFarMat.polygonOffsetUnits=1;   // coplanaire avec les tuiles : les tuiles gagnent toujours
-const waterFar=new THREE.Mesh(new THREE.PlaneGeometry(2*RENDER_RADIUS*CS+64,2*RENDER_RADIUS*CS+64).rotateX(-Math.PI/2),waterFarMat);
-waterFar.position.y=P/2;waterFar.frustumCulled=false;waterFar.visible=false;waterFar.renderOrder=5;   // après le terrain : le test de profondeur évite de l'ombrer là où il est caché
+// ================= Eau : surface procédurale (shader) =================
+// Avant : des centaines de chunks de tuiles LDraw instanciées (un millier d'appels de dessin sur un océan) + un plan, en matériau physique plat.
+// Maintenant : UN SEUL plan à la hauteur de l'eau (P/2), avec un shader dédié. Le relief le recouvre par le test de profondeur (le terrain dépasse
+// toujours de l'eau : niveau 1 = P > P/2), donc l'eau n'a plus besoin d'aucune géométrie par chunk. Ce que fait le shader :
+//   · vagues : 4 houles directionnelles + 2 octaves de rides (normales analytiques, aucune texture) qui s'estompent avec la distance ;
+//   · Fresnel : transparente vue de dessus, miroir du ciel (dégradé, heure dorée, nuit ET nuages, mêmes uniformes que le ciel) vers l'horizon ;
+//   · soleil / lune : scintillement sur les rides + reflet large autour de l'axe du soleil ;
+//   · rivage : une petite carte de distance à la terre (1 texel par case, voir waterMask*) donne le dégradé turquoise → bleu profond selon
+//     l'éloignement de la côte, des caustiques dans les petits fonds et l'écume qui lèche le bord (le contour reste en escalier, comme le relief LEGO).
+// Les noms waterTileMat / waterFarMat / waterFar / waterChunks / syncWaterChunks sont conservés pour le reste du code.
+const WATER_MASK_N=9,WM_W=WATER_MASK_N*CS;                 // fenêtre de 9×9 chunks autour du joueur : 288×288 cases = 288×288 octets
+const wmLand=new Uint8Array(WM_W*WM_W),wmDist=new Float32Array(WM_W*WM_W),wmBytes=new Uint8Array(WM_W*WM_W);
+const wmTex=new THREE.DataTexture(wmBytes,WM_W,WM_W,THREE.LuminanceFormat,THREE.UnsignedByteType);
+wmTex.minFilter=wmTex.magFilter=THREE.LinearFilter;wmTex.generateMipmaps=false;wmTex.unpackAlignment=1;wmTex.needsUpdate=true;
+const waterU=THREE.UniformsUtils.merge([THREE.UniformsLib.fog,{
+  uTime:{value:0},uSkyTime:{value:0},uNight:{value:0},uWarm:{value:0},uCover:{value:LOOK.cloudCover},uWind:{value:LOOK.cloudSpeed},
+  uMaskOn:{value:0},uChop:{value:LOOK.waterChop},uFoam:{value:LOOK.waterFoam},
+  uSun:{value:new THREE.Vector3(24,38,16).normalize()},uHorizon:{value:new THREE.Color(LOOK.skyHorizon)},uZenith:{value:new THREE.Color(LOOK.skyZenith)},
+  uShallow:{value:lin(LOOK.waterShallow)},uMid:{value:lin(LOOK.waterMid)},uDeep:{value:lin(LOOK.waterDeep)},
+  uMask:{value:null},uMaskOrg:{value:new THREE.Vector2()}}]);
+waterU.uMask.value=wmTex;   // après la fusion : UniformsUtils.merge CLONE les textures, et c'est wmTex (pas son clone) qu'on met à jour
+const WATER_VS=`varying vec3 vWP;
+#include <fog_pars_vertex>
+void main(){
+  vec4 wp=modelMatrix*vec4(position,1.);
+  vWP=wp.xyz;
+  vec4 mvPosition=viewMatrix*wp;
+  gl_Position=projectionMatrix*mvPosition;
+  #include <fog_vertex>
+}`;
+const WATER_FS=`uniform float uTime,uSkyTime,uNight,uWarm,uCover,uWind,uMaskOn,uChop,uFoam;
+uniform vec3 uSun,uHorizon,uZenith,uShallow,uMid,uDeep;
+uniform sampler2D uMask;
+uniform vec2 uMaskOrg;
+varying vec3 vWP;
+#include <fog_pars_fragment>
+const mat2 ROT=mat2(1.6,1.2,-1.2,1.6);
+// ---- bruit de valeur (eau) : hachage robuste aux grandes coordonnées du monde ----
+float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+float vnoise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);}
+vec3 nd(vec2 p){   // bruit de valeur + ses dérivées analytiques (x : valeur, yz : gradient) : normales sans différences finies
+  vec2 i=floor(p),f=fract(p),u=f*f*(3.-2.*f),du=6.*f*(1.-f);
+  float a=hash(i),b=hash(i+vec2(1.,0.)),c=hash(i+vec2(0.,1.)),d=hash(i+vec2(1.,1.)),k=a-b-c+d;
+  return vec3(a+(b-a)*u.x+(c-a)*u.y+k*u.x*u.y,du*vec2((b-a)+k*u.y,(c-a)+k*u.x));
+}
+// ---- nuages : MÊMES fonctions que le shader du ciel (mêmes formes et même dérive, vues en miroir) ----
+float chash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+float cnoise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(chash(i),chash(i+vec2(1.,0.)),f.x),mix(chash(i+vec2(0.,1.)),chash(i+vec2(1.,1.)),f.x),f.y);}
+float cfbm3(vec2 p){float a=.5,s=0.;for(int i=0;i<3;i++){s+=a*cnoise(p);p=ROT*p;a*=.5;}return s/.875;}
+float cdens(vec2 p,float t){vec2 w=vec2(t*.0125,t*.0045);float b=cfbm3(p*.75+w);float d=cfbm3(p*3.+w*1.8+b*1.7);return b*.66+d*.42;}
+// Couleur du ciel dans la direction v (linéaire) : même dégradé, même heure dorée, même nuit que le shader du ciel ; nuages simplifiés.
+vec3 skyCol(vec3 v){
+  float h=clamp(v.y,0.,1.);
+  vec3 c=mix(uHorizon,uZenith,pow(h,.45));c=mix(c,uHorizon*1.04,(1.-smoothstep(0.,.16,h))*.6);
+  vec3 sh=normalize(vec3(uSun.x,0.,uSun.z)+vec3(1e-4,0.,0.)),vh=normalize(vec3(v.x,0.,v.z)+vec3(1e-4,0.,0.));
+  float az=max(dot(vh,sh),0.),band=1.-smoothstep(0.,.55,h);
+  c=mix(c,vec3(1.,.56,.32),uWarm*band*(.16+.74*pow(az,3.)));
+  c=mix(c,vec3(.93,.60,.74),uWarm*band*.14*(1.-az));
+  c*=1.-uWarm*.14*smoothstep(.25,1.,h);
+  if(v.y>.03){
+    vec2 p=v.xz/(v.y+.16)*2.2;
+    float f=cdens(p,uSkyTime*uWind),a=smoothstep(uCover,uCover+.14,f);
+    if(a>.002){
+      float thick=smoothstep(uCover,uCover+.36,f),warm=1.-smoothstep(0.,.5,uSun.y);
+      vec3 top=mix(vec3(1.,.99,.96),vec3(1.,.66,.40),warm*.85),under=mix(vec3(.58,.68,.88),vec3(.55,.45,.62),warm*.7);
+      vec3 cc=mix(under,top,clamp((1.-thick*.42)*.8+.22,0.,1.));   // sans l'ombre portée du ciel : éclairement moyen
+      a*=smoothstep(.015,.2,v.y);
+      cc=mix(cc,uHorizon*1.04,(1.-smoothstep(.02,.3,v.y))*.55);
+      c=mix(c,cc,a);
+    }
+  }
+  c=mix(c,vec3(.03,.05,.14),uNight*.94);
+  return pow(c,vec3(2.2));
+}
+// Une houle : ajoute sa hauteur et son gradient (d : direction, k : nombre d'onde, a : amplitude, w : vitesse)
+void wv(inout float h,inout vec2 g,vec2 p,vec2 d,float k,float a,float w,float t){
+  float ph=dot(p,d)*k+t*w;h+=sin(ph)*a;g+=d*(k*a*cos(ph));
+}
+void main(){
+  vec3 toCam=cameraPosition-vWP;
+  float dist=length(toCam);
+  vec3 col;
+  if(!gl_FrontFacing){
+    col=uDeep*.45;                                                   // vue de dessous (caméra sous la surface) : aplat bleu profond
+  }else{
+    vec3 V=toCam/dist,L=normalize(uSun);
+    float t=uTime,day=1.-uNight,sunUp=smoothstep(-.02,.14,L.y)*day;
+    vec2 p=vWP.xz;
+    // ---------- vagues : houles + rides ; s'aplanissent avec la distance (pas de scintillement, moins de calcul) ----------
+    float lodAmp=1.-smoothstep(70.,300.,dist);
+    vec2 q=p+vec2(sin(p.y*.21+t*.30),cos(p.x*.17-t*.25))*1.2;        // léger désordre : pas d'alignement visible des crêtes
+    float h=0.;vec2 g=vec2(0.);
+    wv(h,g,q,vec2(.924,.383),.62,.50,.95,t);
+    wv(h,g,q,vec2(-.309,.951),1.13,.30,1.30,t);
+    wv(h,g,q,vec2(.643,-.766),1.91,.18,1.70,t);
+    wv(h,g,q,vec2(-.866,-.500),3.30,.10,2.20,t);
+    g*=uChop*lodAmp;
+    if(dist<240.){
+      vec3 r1=nd(p*1.9+vec2(t*.33,t*.21)),r2=nd(p*4.3-vec2(t*.47,-t*.38)+17.3);
+      g+=(r1.yz*1.9*.055+r2.yz*4.3*.028)*lodAmp;
+    }
+    vec3 N=normalize(vec3(-g.x,1.,-g.y));
+    // ---------- distance au rivage (carte de 1 texel par case) : profondeur, caustiques, écume ----------
+    float dsh=32.;
+    if(uMaskOn>.5){
+      vec2 uv=(p-uMaskOrg)/${WM_W}.;
+      float s=texture2D(uMask,uv).r*255./8.;
+      vec2 m=min(uv,1.-uv)*${WM_W}.;                                  // distance (en cases) au bord de la fenêtre : fondu vers « eau profonde »
+      dsh=mix(32.,s,smoothstep(0.,14.,min(m.x,m.y)));
+    }
+    float edge=max(dsh-.5,0.);                                       // 0 = exactement sur la côte (le bord d'une case de terre)
+    // ---------- couleur du corps de l'eau ----------
+    vec3 body=mix(mix(uShallow,uMid,smoothstep(0.,5.,edge)),uDeep,smoothstep(4.,24.,edge));
+    if(edge<11.&&dist<200.){                                         // caustiques : réseau de lignes claires qui dansent dans les petits fonds
+      vec2 cq=p*.85;
+      float c1=1.-abs(vnoise(cq+vec2(t*.22,t*.15))*2.-1.),c2=1.-abs(vnoise(cq*1.7-vec2(t*.18,-t*.26)+9.1)*2.-1.);
+      float caus=smoothstep(.78,.98,(c1+c2)*.5)*(1.-smoothstep(1.,11.,edge))*(1.-smoothstep(120.,200.,dist));
+      body+=vec3(.55,.75,.62)*caus*.30*sunUp;
+    }
+    float lam=clamp(dot(N,L),0.,1.);
+    body*=mix(.60,.64+.44*lam,sunUp);                                // les pentes tournées vers le soleil sont plus claires : relief des vagues
+    body+=uShallow*.22*smoothstep(.35,1.,h*.5+.5)*sunUp;             // crêtes un peu translucides
+    body=mix(body,body*vec3(.12,.18,.36),uNight*.92);                // nuit : bleu très sombre
+    // ---------- Fresnel : reflet du ciel (et des nuages) ----------
+    float ndv=clamp(dot(N,V),0.,1.);
+    float F=min(1.,(.04+.96*pow(1.-ndv,5.))*1.35);
+    vec3 R=reflect(-V,N);R.y=abs(R.y);
+    col=mix(body,skyCol(R),F);
+    // ---------- soleil et lune : scintillement + reflet large ----------
+    vec3 H=normalize(L+V);float nh=max(dot(N,H),0.);
+    float near=1.-smoothstep(40.,220.,dist);                         // le grain fin s'éteint au loin (il scintillerait)
+    float sp=(pow(nh,900.)*2.4*near+pow(nh,120.)*.55+pow(nh,16.)*.08)*sunUp;
+    col+=pow(mix(vec3(1.,.95,.82),vec3(1.,.50,.20),uWarm),vec3(2.2))*sp;
+    vec3 Lm=-L,Hm=normalize(Lm+V);float nm=max(dot(N,Hm),0.);
+    col+=vec3(.55,.65,1.)*(pow(nm,500.)*1.1*near+pow(nm,60.)*.25)*smoothstep(0.,.2,Lm.y)*uNight;
+    // ---------- écume du rivage : bande irrégulière qui respire + lignes de vagues qui viennent mourir sur la côte ----------
+    if(uMaskOn>.5&&edge<4.&&dist<280.){
+      float fn=vnoise(p*1.3+vec2(t*.25,-t*.20))*.65+vnoise(p*3.7-vec2(t*.30,t*.12))*.35;
+      float ee=edge+(fn-.5)*.9+sin(t*1.1+p.x*.35+p.y*.27)*.12;
+      float foam=1.-smoothstep(.05,.62,ee);
+      float pulse=sin(edge*3.1-t*1.15)*.5+.5;
+      foam+=smoothstep(.55,1.,pulse)*(1.-smoothstep(1.,3.2,edge))*.45*smoothstep(.2,.8,fn);
+      foam=clamp(foam*uFoam,0.,1.)*(1.-smoothstep(120.,280.,dist));
+      vec3 foamC=vec3(.96,.99,1.)*mix(.80,1.,sunUp)*mix(1.,.28,uNight);
+      col=mix(col,foamC,foam*.92);
+    }
+  }
+  gl_FragColor=vec4(col,1.);
+  #include <encodings_fragment>
+  #include <fog_fragment>
+}`;
+const waterTileMat=new THREE.ShaderMaterial({uniforms:waterU,vertexShader:WATER_VS,fragmentShader:WATER_FS,fog:true,side:THREE.DoubleSide});
+waterTileMat.color=lin(G.water);   // conservé pour d'éventuels appelants externes (non utilisé par le shader : voir LOOK.waterShallow / waterMid / waterDeep)
+const waterFarMat=waterTileMat;
+const waterChunks=new Map(),WATER_RADIUS=Math.min(RENDER_RADIUS,LOD_TIERS[2].max+.5);   // waterChunks reste vide : plus aucune tuile d'eau par chunk
+const waterFar=new THREE.Mesh(new THREE.PlaneGeometry(2*RENDER_RADIUS*CS+64,2*RENDER_RADIUS*CS+64).rotateX(-Math.PI/2),waterTileMat);
+waterFar.position.y=P/2;waterFar.frustumCulled=false;waterFar.visible=false;waterFar.renderOrder=5;   // après le terrain : le test de profondeur épargne le shader sur tous les pixels déjà couverts
 waterFar.castShadow=waterFar.receiveShadow=false;scene.add(waterFar);
+// Uniformes partagés avec le ciel : recopiés une fois par image, juste avant le dessin du plan (soleil, nuit, heure dorée, nuages suivent app.js sans lui toucher).
+waterFar.onBeforeRender=function(){
+  const s=skyMat.uniforms,u=waterU;
+  u.uTime.value=performance.now()*.001;
+  u.uSkyTime.value=s.time.value;u.uNight.value=s.night.value;u.uWarm.value=s.warm.value;u.uCover.value=s.cover.value;u.uWind.value=s.windSpeed.value;
+  u.uSun.value.copy(s.sun.value);u.uHorizon.value.copy(s.horizon.value);u.uZenith.value.copy(s.zenith.value);
+};
+
 function terrainType(ix,iz,L){
   if(L<1)return 0;
   if(L===CITY_LEVEL||L===CITY_WALK_LEVEL){const k=cityRoadKind(ix,iz,L);if(k)return 10+k;}   // 11 bitume · 12 bordure · 13 ligne jaune · 14 passage piéton · 15 trottoir intérieur
@@ -779,54 +1147,56 @@ function chunkLevels(cx,cz){
   for(let z=0;z<CS;z++)for(let x=0;x<CS;x++)a[z*CS+x]=Lv[(sz+z)*GN+sx+x];
   return a;
 }
-function clearWaterChunk(chunk){chunk.meshes.forEach(disposeMesh);}
-function makeWaterChunk(cx,cz){   // océan en vraies tuiles LDraw lisses, pavées en grands formats
-  const lv=chunkLevels(cx,cz),used=new Uint8Array(CS*CS),groups=new Map();
-  const shapes=[[8,1],[6,1],[4,1],[2,2],[2,1],[1,1]].filter(([w,d])=>geoCache['TILE:'+w+'x'+d]);
-  if(!shapes.length)return null;
-  const sx=cx*CS,sz=cz*CS;
-  for(let z=0;z<CS;z++)for(let x=0;x<CS;x++){
-    const idx=z*CS+x;if(lv[idx]>=1||used[idx])continue;
-    let chosen=null;
-    for(const [w,d] of shapes){
-      if(x+w>CS||z+d>CS)continue;let ok=true;
-      for(let dz=0;dz<d&&ok;dz++)for(let dx=0;dx<w;dx++)if(used[(z+dz)*CS+x+dx]||lv[(z+dz)*CS+x+dx]>=1){ok=false;break;}
-      if(ok){chosen=[w,d];break;}
-    }
-    if(!chosen)continue;
-    const [w,d]=chosen,key='TILE:'+w+'x'+d;let list=groups.get(key);if(!list)groups.set(key,list=[]);
-    list.push({x:sx+x-HALF+w/2,z:sz+z-HALF+d/2});
-    for(let dz=0;dz<d;dz++)for(let dx=0;dx<w;dx++)used[(z+dz)*CS+x+dx]=1;
-  }
-  const meshes=[],sphere=new THREE.Sphere(new THREE.Vector3(sx-HALF+CS/2,0,sz-HALF+CS/2),Math.hypot(CS/2,CS/2)+1);
-  groups.forEach((items,key)=>{
-    const src=leanSource(key,'surface');if(!src)return;
-    const inst=new THREE.InstancedMesh(shellOf(src,sphere),waterTileMat,items.length);inst.matrixAutoUpdate=false;
-    const m=inst.instanceMatrix.array;
-    items.forEach((v,i)=>{const o=i*16;m[o]=m[o+5]=m[o+10]=m[o+15]=1;m[o+12]=v.x;m[o+13]=-P/2;m[o+14]=v.z;});
-    inst.instanceMatrix.needsUpdate=true;inst.castShadow=false;inst.receiveShadow=false;
-    // r128 ne borne pas les instances : la sphère du chunk est posée sur la géométrie partagée (shellOf), le culling fonctionne donc
-    // (avant : désactivé, tous les chunks d'eau étaient dessinés même derrière la caméra).
-    inst.boundingSphere=sphere.clone();inst.frustumCulled=true;scene.add(inst);meshes.push(inst);
-  });
-  return meshes.length?{meshes}:null;
+// ---------- Eau : carte de distance au rivage (fenêtre de 9×9 chunks autour du joueur) ----------
+// Remplace le pavage de tuiles d'eau par chunk. Un texel = une case : 0 sur la terre, sinon la distance (en cases) à la terre la plus proche,
+// plafonnée à ~32 et stockée sur 8 bits (×8). Construite par morceaux (un chunk par étape, dans le budget de temps du streaming), à partir
+// des mêmes niveaux que le terrain (chunkLevels, déjà en cache), puis lissée par une passe de distance en deux balayages (~2 ms) : aucun à-coup.
+// La fenêtre est reconstruite quand le joueur s'éloigne de 2 chunks de son centre ; la texture précédente reste utilisée en attendant.
+const wm={ready:false,cx0:0,cz0:0,job:null};
+function clearWaterChunk(chunk){chunk.meshes.forEach(disposeMesh);}   // conservé (plus aucun chunk d'eau n'existe)
+function waterMaskReset(){wm.ready=false;wm.job=null;waterQueue=[];waterU.uMaskOn.value=0;}
+function waterMaskStart(cx0,cz0){
+  wmLand.fill(0);
+  const job={cx0,cz0,left:WATER_MASK_N*WATER_MASK_N},q=[],mid=WATER_MASK_N/2-.5;
+  for(let j=0;j<WATER_MASK_N;j++)for(let i=0;i<WATER_MASK_N;i++)q.push({job,i,j,d:Math.hypot(i-mid,j-mid)});
+  q.sort((a,b)=>a.d-b.d);wm.job=job;waterQueue=q;
 }
-function syncWaterChunks(force){
+function waterMaskStep(s){
+  const job=s.job;if(job!==wm.job)return;                           // étape d'une fenêtre abandonnée depuis : ignorée
+  const lv=chunkLevels(job.cx0+s.i,job.cz0+s.j),ox=s.i*CS,oz=s.j*CS;
+  for(let z=0;z<CS;z++){let o=(oz+z)*WM_W+ox,k=z*CS;for(let x=0;x<CS;x++,o++,k++)wmLand[o]=lv[k]>=1?1:0;}   // même critère que le terrain : niveau >= 1 = terre
+  if(--job.left===0)waterMaskFinish(job);
+}
+function waterMaskFinish(job){
+  const W=WM_W,N=W*W,d=wmDist,BIG=1e4,D2=1.41421;
+  for(let i=0;i<N;i++)d[i]=wmLand[i]?0:BIG;
+  for(let y=0,i=0;y<W;y++)for(let x=0;x<W;x++,i++){                 // balayage avant (haut-gauche → bas-droite)
+    let v=d[i];if(v===0)continue;let a;
+    if(x>0){a=d[i-1]+1;if(a<v)v=a;}
+    if(y>0){a=d[i-W]+1;if(a<v)v=a;if(x>0){a=d[i-W-1]+D2;if(a<v)v=a;}if(x<W-1){a=d[i-W+1]+D2;if(a<v)v=a;}}
+    d[i]=v;
+  }
+  for(let y=W-1,i=N-1;y>=0;y--)for(let x=W-1;x>=0;x--,i--){        // balayage arrière
+    let v=d[i];if(v===0)continue;let a;
+    if(x<W-1){a=d[i+1]+1;if(a<v)v=a;}
+    if(y<W-1){a=d[i+W]+1;if(a<v)v=a;if(x<W-1){a=d[i+W+1]+D2;if(a<v)v=a;}if(x>0){a=d[i+W-1]+D2;if(a<v)v=a;}}
+    d[i]=v;
+  }
+  for(let i=0;i<N;i++){const v=d[i];wmBytes[i]=v>=31.8?254:(v*8)|0;}
+  wmTex.needsUpdate=true;
+  waterU.uMaskOrg.value.set(job.cx0*CS-HALF,job.cz0*CS-HALF);waterU.uMaskOn.value=1;
+  wm.cx0=job.cx0;wm.cz0=job.cz0;wm.ready=true;wm.job=null;
+}
+function syncWaterChunks(force){   // appelée à chaque image : le plan suit le joueur, la carte de rivage se recentre si besoin
   if(!worldReady)return;
-  if(!waterFar.visible&&!chunkQueue.length&&!waterQueue.length&&!isNaN(waterCenter.x))waterFar.visible=true;   // seulement une fois le monde proche construit (sinon un océan apparaîtrait un instant)
   waterFar.position.x=pl.x;waterFar.position.z=pl.z;
-  if(force){waterChunks.forEach(clearWaterChunk);waterChunks.clear();waterQueue=[];waterCenter.x=NaN;}
-  if(!updateCenter(waterCenter,force,.5))return;
-  const fx=waterCenter.fx,fz=waterCenter.fz,span=Math.ceil(WATER_RADIUS)+1,desired=new Set(),jobs=[];
-  for(let dz=-span;dz<=span;dz++)for(let dx=-span;dx<=span;dx++){
-    const cx=waterCenter.x+dx,cz=waterCenter.z+dz,key=cx+','+cz,d=Math.hypot(cx+.5-fx,cz+.5-fz);
-    if(d>WATER_RADIUS+(waterChunks.has(key)?.5:0))continue;
-    desired.add(key);
-    if(!waterChunks.has(key))jobs.push({key,cx,cz,d});
-  }
-  waterChunks.forEach((chunk,key)=>{if(!desired.has(key)){clearWaterChunk(chunk);waterChunks.delete(key);}});   // les chunks sans eau sont aussi mémorisés (avant : recalculés à chaque changement)
-  waterQueue=jobs.sort((a,b)=>a.d-b.d);
+  if(force)waterMaskReset();
+  const half=WATER_MASK_N>>1,tx=Math.floor((pl.x+HALF)/CS)-half,tz=Math.floor((pl.z+HALF)/CS)-half;
+  const cur=wm.job||(wm.ready?wm:null);
+  if(!cur||Math.abs(cur.cx0-tx)>=2||Math.abs(cur.cz0-tz)>=2)waterMaskStart(tx,tz);
+  if(!waterFar.visible&&wm.ready&&!chunkQueue.length&&!waterQueue.length)waterFar.visible=true;   // seulement une fois le monde proche construit (sinon un océan apparaîtrait un instant)
 }
+
 function makeDetailedChunk(cx,cz,chunk){   // pièces LDraw réelles en surface, remplissage instancié en dessous
   const sx=cx*CS,sz=cz*CS,lv=chunkLevels(cx,cz);
   makeTerrainSurface(lv,sx,sz,cx,cz,chunk.meshes,terrainHex,terrainType);
@@ -879,12 +1249,28 @@ function makeLowPolyChunk(cx,cz,chunk,step){
   }
   // Silhouettes des villes : un volume par bâtiment, fusionné dans le buffer du chunk.
   const city=chunkCities(cx,cz),base=CITY_LEVEL*P;
-  const box=(x0,z0,w,d,height,wallHex,roofHex)=>{
+  const box=(x0,z0,w,d,height,wallHex,roofHex,house)=>{
     const x1=x0+w,z1=z0+d,y0=base,y1=base+height,wall=linRGB(wallHex),roof=linRGB(roofHex);
     pushQuad([x0,y0,z0],[x1,y0,z0],[x1,y1,z0],[x0,y1,z0],wall);
     pushQuad([x1,y0,z0],[x1,y0,z1],[x1,y1,z1],[x1,y1,z0],wall);
     pushQuad([x1,y0,z1],[x0,y0,z1],[x0,y1,z1],[x1,y1,z1],wall);
     pushQuad([x0,y0,z1],[x0,y0,z0],[x0,y1,z0],[x0,y1,z1],wall);
+    if(!house){pushQuad([x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1],roof);return;}
+    // maison : toit à deux pans qui déborde, pignons dans la couleur du mur (même plan que collectHouse)
+    const plan=cityRoofPlan(x0,z0,w,d),yE=y1+P,yR=y1+P+plan.J*H+P,m=1;
+    if(plan.alongX){
+      const zm=(z0+z1)/2;
+      pushQuad([x0-m,yE,z0-m],[x1+m,yE,z0-m],[x1+m,yR,zm],[x0-m,yR,zm],roof);
+      pushQuad([x0-m,yR,zm],[x1+m,yR,zm],[x1+m,yE,z1+m],[x0-m,yE,z1+m],roof);
+      pushQuad([x0,y1,z0],[x0,y1,z1],[x0,yR,zm],[x0,yR,zm],wall);
+      pushQuad([x1,y1,z1],[x1,y1,z0],[x1,yR,zm],[x1,yR,zm],wall);
+    }else{
+      const xm=(x0+x1)/2;
+      pushQuad([x0-m,yE,z0-m],[x0-m,yE,z1+m],[xm,yR,z1+m],[xm,yR,z0-m],roof);
+      pushQuad([xm,yR,z0-m],[xm,yR,z1+m],[x1+m,yE,z1+m],[x1+m,yE,z0-m],roof);
+      pushQuad([x1,y1,z0],[x0,y1,z0],[xm,yR,z0],[xm,yR,z0],wall);
+      pushQuad([x0,y1,z1],[x1,y1,z1],[xm,yR,z1],[xm,yR,z1],wall);
+    }
     pushQuad([x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1],roof);
   };
   for(const c of city){
@@ -893,7 +1279,7 @@ function makeLowPolyChunk(cx,cz,chunk,step){
     for(let bj=bj0;bj<=bj1;bj++)for(let bi=bi0;bi<=bi1;bi++)for(const lot of cityLots(c,bi,bj)){
       const mx=lot.x0+lot.w/2,mz=lot.z0+lot.d/2;
       if(mx<sx||mx>=sx+CS||mz<sz||mz>=sz+CS)continue;
-      box(lot.x0-HALF,lot.z0-HALF,lot.w,lot.d,lot.courses*H,lot.wall,lot.roof);
+      box(lot.x0-HALF,lot.z0-HALF,lot.w,lot.d,lot.courses*H,lot.wall,lot.roof,lot.kind===2);
     }
   }
   if(!positions.length)return;
@@ -920,7 +1306,7 @@ function makeFarBrickChunk(cx,cz,chunk,step){
 const startDecor=new Map();
 function buildStartDecor(cx,cz){
   const list=startDecor.get(cx+','+cz);if(!list)return;
-  list.forEach(specs=>tryBuild(specs.map(a=>a.slice())));
+  list.forEach(specs=>tryBuild(specs.map(a=>a.slice()),specs[0][9]));
 }
 
 // ---------- Villes procédurales LEGO ----------
@@ -935,8 +1321,11 @@ function buildStartDecor(cx,cz){
 //    tenons des toits sont dessinés par un shader qui s'estompe avec la distance. Un bâtiment = 1 boîte de collision
 //    dans la grille spatiale (aucun objet par brique : une tour de 50 étages représentait ~500 briques à tenons).
 // Échelle « habitable » : un intérieur de maison fait 36 à 48 tenons de côté (le personnage mesure ~5 tenons de haut),
-// un étage fait CITY_STOREY rangées de briques (7,2 tenons sous plafond). Îlot = CITY_PITCH - 2*CITY_HW = 104 cases ; les bâtiments sont collés au trottoir.
-const CITY_SPACING=900,CITY_PITCH=152,CITY_LEVEL=8,CITY_STOREY=6;
+// un étage fait CITY_STOREY = 8 rangées de briques (9,6 tenons, 9,2 sous plafond). Îlot = CITY_PITCH - 2*CITY_HW = 104 cases ; les bâtiments sont collés au trottoir.
+const CITY_SPACING=900,CITY_PITCH=152,CITY_LEVEL=8,CITY_STOREY=8;
+// Étage (maison ou appartement) : 8 rangées de briques (9,6 tenons, soit 9,2 sous plafond ; le personnage mesure ~5).
+// 8 est aussi le maximum pour que l'escalier à marches d'une plaque (24 marches) tienne dans une maison de 36 tenons de profondeur.
+const HOUSE_STOREY=CITY_STOREY;
 const CITY_WALK_LEVEL=CITY_LEVEL+1;   // niveau des trottoirs : une plaque au-dessus de la chaussée   // pas de la trame : rue de 48 cases + îlot de 104
 const CITY_TROT=8, CITY_CH=16;       // trottoir chaque côté (8) et demi-chaussée (16 : 4 voies de 8) en cases
 const CITY_HW=CITY_TROT+CITY_CH;     // demi-largeur de rue = 24 (rue de 48 cases : trottoir 8 + chaussée 32 + trottoir 8, au lieu de 40)
@@ -949,7 +1338,7 @@ const CITY_CURB=2;   // bordure de trottoir côté chaussée : 2 cases d'épaiss
 const CITY_PAINT=[CITY_ASPHALT,CITY_SIDEWALK,CITY_YELLOW,CITY_WHITE,CITY_ASPHALT];   // classes de route 1..5 (5 = reste du trottoir, couleur de la chaussée)
 const CITY_TOWER_WALLS=[palHex('Light Bluish Gray',0xA0A5A9),palHex('White',0xF2F3F2),palHex('Dark Bluish Gray',0x6D6E5C),palHex('Sand Blue',0x6074A1)];
 const CITY_OFFICE_WALLS=[palHex('Tan',0xE4CD9E),palHex('Light Bluish Gray',0xA0A5A9),palHex('Red',0xC91A09),palHex('White',0xF2F3F2),palHex('Dark Tan',0x958A73)];
-const CITY_HOUSE_WALLS=[palHex('Tan',0xE4CD9E),palHex('White',0xF2F3F2),palHex('Yellow',0xF2CD37),palHex('Red',0xC91A09),palHex('Sand Green',0xA0BCAC)];
+const CITY_HOUSE_WALLS=[palHex('Tan',0xE4CD9E),palHex('White',0xF2F3F2),palHex('Sand Green',0xA0BCAC),palHex('Light Nougat',0xF6D7B3),palHex('Light Bluish Gray',0xA0A5A9),palHex('Dark Tan',0x958A73),palHex('Sand Blue',0x6074A1),palHex('Medium Nougat',0xAE7A59)];   // teintes douces : plus de jaune / rouge vifs
 const CITY_ROOFS=[palHex('Dark Bluish Gray',0x6D6E5C),palHex('Red',0xC91A09),palHex('Dark Red',0x720E0F),palHex('Reddish Brown',0x582A12),palHex('Black',0x1B2A34)];
 
 // ---- centres de ville : mémorisés (le calcul de hachage n'est fait qu'une fois par maille et par graine) ----
@@ -1077,7 +1466,7 @@ function genLots(c,bi,bj){
   const ev=v=>2*Math.floor(v/2),rr=(lo,span,r)=>ev(lo+r*span);   // entier pair dans [lo, lo+span)
   // add(x, z, largeur, profondeur, étages, k, maison?)
   const add=(x0,z0,w,d,floors,k,house)=>{   // (x0, z0) relatifs à l'îlot : 0 ou B-w = façade collée au trottoir
-    const courses=Math.max(1,floors)*S,kind=house?2:1;
+    const courses=Math.max(1,floors)*(house?HOUSE_STOREY:S),kind=house?2:1;
     const wall=kind===2?pick(CITY_HOUSE_WALLS,R(40+k)):courses>=18?pick(CITY_TOWER_WALLS,R(40+k)):pick(CITY_OFFICE_WALLS,R(40+k));
     const lot={x0:ox+x0,z0:oz+z0,w,d,courses,kind,wall,roof:pick(CITY_ROOFS,R(60+k)),k:R(80+k),doorSouth:z0+d/2>B/2};   // porte côté rue la plus proche
     const mxw=lot.x0+w/2-HALF,mzw=lot.z0+d/2-HALF,ci=cityInfo(mxw,mzw);
@@ -1101,7 +1490,7 @@ function genLots(c,bi,bj){
       if(R(12+i)<(houses?.22:.12))continue;
       const sx=(i&1)*cell,sz=(i>>1)*cell;
       const w=rr(38,7,R(16+i)),d=rr(38,7,R(20+i));
-      const floors=houses?1+(R(24+i)<.35?1:0):core?3+Math.floor(R(24+i)*5):mid?2+Math.floor(R(24+i)*4):1+Math.floor(R(24+i)*2);
+      const floors=houses?1+(R(24+i)<.38?1:0)+(R(95+i)<.08?1:0):core?3+Math.floor(R(24+i)*5):mid?2+Math.floor(R(24+i)*4):1+Math.floor(R(24+i)*2);
       add((i&1)?B-w:0,(i>>1)?B-d:0,w,d,floors,3+i,houses);   // chaque bâtiment est collé à l'angle extérieur de son îlot
     }
   }else if(pattern==='row'){
@@ -1111,9 +1500,10 @@ function genLots(c,bi,bj){
     add(0,0,w1,d1,1+(R(46)<.3?1:0),40,true);
     add(B-w2,B-d2,w2,d2,1+(R(47)<.3?1:0),41,true);
   }else if(pattern==='courtyard'){
-    // Ensemble en U autour d'une cour : deux ailes de 32 x 98 reliées par un bâtiment central
-    const f=core?3+Math.floor(R(31)*4):2+Math.floor(R(31)*2),wing=32,link=B-2*wing;
-    add(0,0,wing,B,f,31,false);add(B-wing,0,wing,B,Math.max(1,f+Math.floor(R(32)*3)-1),32,false);add(wing,0,link,38,f+1,33,false);
+    // Ensemble autour d'une cour : deux ailes parallèles, chacune coupée en deux immeubles de 36 x 48 (chacun a sa porte, sa cage d'escalier et ses logements ;
+    // l'ancienne aile unique de 32 x 104 n'avait qu'une porte et un intérieur trop étroit pour une cage + 2 logements)
+    const f=core?3+Math.floor(R(31)*4):2+Math.floor(R(31)*2),wing=36,dep=48,g2=()=>Math.max(1,f+Math.floor(R(32)*3)-1);
+    add(0,0,wing,dep,f,31,false);add(0,B-dep,wing,dep,g2(),34,false);add(B-wing,0,wing,dep,g2(),32,false);add(B-wing,B-dep,wing,dep,f,35,false);
   }
   out.pattern=pattern;   // lu par props.js : un îlot « park » devient un parc
   return out;
@@ -1152,7 +1542,7 @@ function cityRow(L,c,opts,lensArr,wallC){   // une rangée d'un mur de longueur 
   }
   fill(0,L,wallC);return out;
 }
-function cityAddBrick(w,d,h,x,y,z,color,tier){addBrick(w,d,h,x,y,z,color,null,false,tier>0);}
+function cityAddBrick(w,d,h,x,y,z,color,tier,shape,noCameraCollision){addBrick(w,d,h,x,y,z,color,null,shape||false,tier>0,noCameraCollision);}
 // Dalle de plaques w x d (w et d pairs) : grandes plaques 4xN quand c'est possible, 2xN sinon. sink(w,d,x,z,color) reçoit chaque plaque.
 function cityPlatesInto(x0,z0,w,d,y,color,put){
   for(let r=0;r<d;){
@@ -1173,12 +1563,19 @@ function cityPlatesInto(x0,z0,w,d,y,color,put){
 function cityPlates(x0,z0,w,d,y,color,tier){cityPlatesInto(x0,z0,w,d,y,color,(a,b,h,x,yy,z,col)=>cityAddBrick(a,b,h,x,yy,z,col,tier));}
 // Liste de toutes les pièces d'un bâtiment (parois, ouvertures, toit) : put(w,d,h,cx,y,cz,color). Sert aux villes et aux maisons de départ.
 function collectBuilding(x0,z0,w,d,base,courses,wallC,roof,kind,k,put,doorSouthArg,lod=0){   // lod : 0 = meublé · 1 = dalles d'étage seules · 2 = coque vide (ancien rendu)
-  const S=CITY_STOREY,lensX=cityLens(false),lensZ=cityLens(true),doorH=Math.min(5,courses-1),doorSouth=doorSouthArg===undefined?k<.5:doorSouthArg;
-  const doorHalf=w>=30?3:2,winRows=kind===2?[2,3]:[1,2,3,4];   // maison : bandeau de 2 rangées ; immeuble : 4 rangées vitrées par étage
+  if(kind===2)return collectHouse(x0,z0,w,d,base,courses,wallC,roof,k,put,doorSouthArg,lod);   // maisons : murs texturés, bordures, fenêtres cadrées, porte, toit à pignons
+  const S=CITY_STOREY,lensX=cityLens(false),lensZ=cityLens(true),doorH=Math.min(6,courses-1),doorSouth=doorSouthArg===undefined?k<.5:doorSouthArg;
+  const doorHalf=w>=30?3:2,winRows=kind===2?[2,3]:[2,3,4,5];   // immeuble : 4 rangées vitrées par étage (2 rangées de mur dessous, 2 dessus)
   // sol intérieur (plaques d'une plaque d'épaisseur, couleur selon le bâtiment) + seuil devant la porte pour franchir la marche sans sauter
   const floorC=CITY_FLOORS[Math.floor(k*CITY_FLOORS.length)%CITY_FLOORS.length];
-  cityPlatesInto(x0+1,z0+1,w-2,d-2,base,floorC,put);
-  {const tw=2*doorHalf,tz=doorSouth?z0+d:z0;if(hasBrickGeo(tw,2,P))put(tw,2,P,x0+(w>>1),base,tz,floorC);}
+  if(lod>=2)cityPlatesInto(x0+1,z0+1,w-2,d-2,base,floorC,put);   // sinon le sol est posé par houseInterior() (ou par le repli ci-dessous)
+  // Plus de plaque de seuil au pas de la porte : comme pour les maisons, on pose la pièce d'encadrement de porte (LDraw 60596, 1 x 4 x 6).
+  // Elle remplit exactement l'ouverture de 4 tenons ; les grandes portes (6 tenons) et les bâtiments trop bas restent sans cadre, sans plaque.
+  {const frameKey='FRAME:60596:'+(doorSouth?'S':'N');
+   if(doorHalf===2&&doorH===6&&shapeOk(frameKey)){
+     let doorC=CITY_ACCENTS[Math.floor(hsh(x0|0,z0|0,seed+5302)*CITY_ACCENTS.length)%CITY_ACCENTS.length];if(doorC===wallC)doorC=CITY_ACCENTS[1];
+     put(4,1,6*H,x0+(w>>1),base,doorSouth?z0+d-.5:z0+.5,doorC,frameKey);
+   }}
   for(let c=0;c<courses;c++){
     const y=base+c*H,windows=c<courses-1&&winRows.includes(c%S),doorRow=c<doorH;
     // murs nord / sud : toute la largeur ; murs ouest / est : entre les deux, pour que les angles s'imbriquent
@@ -1190,7 +1587,21 @@ function collectBuilding(x0,z0,w,d,base,courses,wallC,roof,kind,k,put,doorSouthA
       cityRow(d-2,c,{door:0,windows},lensZ,wallC).forEach(p=>put(1,p[1],H,cx,y,z0+1+p[0]+p[1]/2,p[2]));
     });
   }
-  if(lod<2&&window.BrickProps&&BrickProps.buildInterior){   // dalles d'étage, escaliers, cloisons, mobilier (props.js)
+  // ---- intérieur : cage d'escalier commune + 2 logements par palier à chaque étage (houseInterior, mode apt : voir « IMMEUBLES » ci-dessus) ----
+  let furnished=lod>=2;
+  if(lod<2){
+    try{
+      const spanOf=(L,lens)=>{const o=[];cityRow(L,0,{door:0,windows:true},lens,0).forEach(p=>{if(p[2]===CITY_GLASS)o.push([p[0],p[0]+p[1]]);});return o;};
+      const ns=spanOf(w,lensX).map(s=>[Math.max(0,s[0]-1),Math.min(w-2,s[1]-1)]),we=spanOf(d-2,lensZ);
+      const trim=colorLuma(wallC)>.5?colorShade(wallC,.66):colorMix(wallC,0xE8E4DA,.55);
+      let accent=CITY_ACCENTS[Math.floor(hsh(x0|0,z0|0,seed+5301)*CITY_ACCENTS.length)%CITY_ACCENTS.length];if(accent===wallC)accent=CITY_ACCENTS[0];
+      houseInterior({x0,z0,w,d,base,floors:Math.max(1,Math.round(courses/S)),S,lod,doorSouth,wallC,st:{trim,accent},floorC,doorHalf,apt:true,
+        glass:{front:ns,back:ns,side:we},frontUp:[],backW:[],sideW:[]},put);
+      furnished=true;
+    }catch(e){console.error('[Intérieur d\'appartement] génération impossible :',e);}
+  }
+  if(!furnished&&window.BrickProps&&BrickProps.buildInterior){   // repli : ancien générateur (props.js), puis sol seul
+    cityPlatesInto(x0+1,z0+1,w-2,d-2,base,floorC,put);
     try{
       const spanOf=(L,lens)=>{const o=[];cityRow(L,0,{door:0,windows:true},lens,0).forEach(p=>{if(p[2]===CITY_GLASS)o.push([p[0],p[0]+p[1]]);});return o;};
       const ns=spanOf(w,lensX).map(s=>[Math.max(0,s[0]-1),Math.min(w-2,s[1]-1)]),we=spanOf(d-2,lensZ),m=w>>1;
@@ -1198,7 +1609,7 @@ function collectBuilding(x0,z0,w,d,base,courses,wallC,roof,kind,k,put,doorSouthA
         doorX0:m-1-doorHalf,doorX1:m-1+doorHalf,seed:Math.floor(hsh(x0,z0,seed+777)*4294967295)>>>0,floorC,winLow:winRows[0]*3,
         spans:{N:ns,S:ns,W:we,E:we},env:cityPropsEnv()},put);
     }catch(e){console.error('[Intérieur] génération impossible :',e);}
-  }
+  }else if(!furnished)cityPlatesInto(x0+1,z0+1,w-2,d-2,base,floorC,put);
   const yr=base+courses*H;
   if(kind===2){   // maison : plafond plein puis toit en gradins (4 marches de 3 tenons)
     let y=yr;for(let s=0;s<5;s++){const ins=3*s,ww=w-2*ins,dd=d-2*ins;if(ww<6||dd<6)break;cityPlatesInto(x0+ins,z0+ins,ww,dd,y,roof,put);y+=P;}
@@ -1209,11 +1620,762 @@ function collectBuilding(x0,z0,w,d,base,courses,wallC,roof,kind,k,put,doorSouthA
     if(courses>=30&&k>.4&&hasBrickGeo(2,2,H)){const mx=x0+w/2,mz=z0+d/2,top=yr+4*P;for(let q=0;q<10;q++)put(2,2,H,mx,top+q*H,mz,CITY_ROOFS[0]);}
   }
 }
+// ==========================================================================
+// MAISONS (kind 2) : murs texturés, bordures plus foncées, fenêtres cadrées, vraie porte, toit à pignons qui déborde.
+//
+//  · Murs : briques lisses + briques 1x2 à relief de maçonnerie (98283) selon le style de la maison (aucune / éparses / rez-de-chaussée /
+//    une rangée sur deux / partout). Soubassement, bandeau entre étages et corniche dans une teinte plus foncée que le mur ; angles en
+//    pilastres ou en chaînage alterné.
+//  · Fenêtres : modules de 6 (montants 1 + verre 4 + montants 1) avec appui et linteau, régulièrement espacés et centrés sur chaque mur,
+//    alignés d'un étage à l'autre ; au-dessus de la porte, une fenêtre centrée aux étages.
+//  · Porte : ouverture de 4 x 5 encadrée (montants + linteau), vantail ouvert plaqué contre la façade, seuil.
+//  · Toit : deux pans en pentes 2xN (une rangée = 1 brique de haut pour 2 tenons de large), débord de 1 tenon sur les 4 côtés, pignons en
+//    briques (avec œil-de-bœuf), faîtage en tuiles, cheminée sur la crête. Sans pentes chargées : repli en plaques étagées.
+// Chaque pièce passe par put(w,d,h,x,y,z,couleur,forme) ; « forme » = clé de geoCache d'une pièce orientée (voir world-parts.js).
+// ==========================================================================
+const CITY_ACCENTS=[palHex('Dark Green',0x184632),palHex('Dark Red',0x720E0F),palHex('Reddish Brown',0x582A12),palHex('Dark Bluish Gray',0x6D6E5C),palHex('Black',0x1B2A34),palHex('Sand Blue',0x6074A1)];   // volets / porte (pas de Dark Blue : c'est la « couleur » réservée des vitres)
+const CITY_CHIMNEYS=[palHex('Dark Red',0x720E0F),palHex('Dark Bluish Gray',0x6D6E5C),palHex('Dark Tan',0x958A73)];
+const ROOF_FILES={1:'3040b',2:'3039',3:'3038',4:'3037'};   // largeur latérale → pente 2 x N
+const shapeOk=key=>!!geoCache[key];
+const colorLuma=hex=>(.299*((hex>>16)&255)+.587*((hex>>8)&255)+.114*(hex&255))/255;
+function colorShade(hex,f){   // teinte multipliée (f<1 : plus foncée) ; jamais une couleur réservée (vitre / lampe)
+  const c=(Math.min(255,Math.round(((hex>>16)&255)*f))<<16)|(Math.min(255,Math.round(((hex>>8)&255)*f))<<8)|Math.min(255,Math.round((hex&255)*f));
+  return c===GLASS_ID||c===LAMP_ID?c^0x010101:c;
+}
+function colorMix(a,b,t){   // mélange a → b (t = part de b)
+  const ch=sh=>Math.round(((a>>sh)&255)*(1-t)+((b>>sh)&255)*t);
+  const c=(ch(16)<<16)|(ch(8)<<8)|ch(0);return c===GLASS_ID||c===LAMP_ID?c^0x010101:c;
+}
+function houseStyle(x0,z0,wallC,roofC){   // tout le style d'une maison est déterministe (position + graine)
+  const r=n=>hsh((x0|0)+n*131,(z0|0)-n*71,seed+5300+n*13),pickA=n=>CITY_ACCENTS[Math.floor(r(n)*CITY_ACCENTS.length)%CITY_ACCENTS.length];
+  const trim=colorLuma(wallC)>.5?colorShade(wallC,.66):colorMix(wallC,0xE8E4DA,.55);   // bordures : plus foncées que le mur (plus claires si le mur est déjà sombre)
+  let accent=pickA(1),doorC=pickA(2);if(accent===wallC)accent=CITY_ACCENTS[0];if(doorC===wallC)doorC=CITY_ACCENTS[1];
+  const pm=r(3),pl=r(4);
+  return{trim,accent,doorC,
+    mason:pm<.2?'none':pm<.45?'scatter':pm<.6?'ground':pm<.7?'bands':'full',
+    pilaster:pl<.2?null:pl<.6?'solid':'quoin',
+    shutters:r(5)<.6,
+    roofB:colorShade(roofC,.84),cap:colorShade(roofC,.68),
+    chimney:r(6)<.55,chimneyC:CITY_CHIMNEYS[Math.floor(r(7)*CITY_CHIMNEYS.length)%CITY_CHIMNEYS.length],chimneyAt:r(8)<.5?.3:.7,chimneyH:3+Math.floor(r(9)*2),
+    leaf:r(10)<.5?-1:1,gableWin:r(11)<.8,sideGap:r(12)<.5?8:10};
+}
+function cityRoofPlan(x0,z0,w,d){   // faîtage le long du grand côté ; J rangées de pentes de chaque côté (2 tenons de recul par rangée)
+  const alongX=w>d+2?true:d>w+2?false:hsh(x0|0,z0|0,seed+5290)<.5;
+  const span=alongX?d:w,len=alongX?w:d;
+  return{alongX,span,len,J:Math.floor((span+2)/4)};
+}
+// Début du verre (largeur 4) de chaque fenêtre d'un mur de longueur L. Modules de 6, espacés de `gap`, centrés ; avec porte : zones de part et
+// d'autre de la porte, symétriques (la porte occupe [m-3, m+3) et son vantail ouvert 4 tenons de plus).
+function houseWindows(L,door,gap){
+  const out=[],MW=6,edge=2;
+  const place=(a,b)=>{
+    const len=b-a,n=Math.floor((len-2*edge+gap)/(MW+gap));if(n<1)return;
+    const total=n*MW+(n-1)*gap,start=a+Math.floor((len-total)/2);
+    for(let i=0;i<n;i++)out.push(start+i*(MW+gap)+1);
+  };
+  if(door){   // zone gauche, puis son image miroir par rapport au centre de la porte : symétrie exacte
+    const m=L>>1;place(0,m-7);
+    for(const g of out.slice())out.push(2*m-g-4);
+    out.sort((a,b)=>a-b);
+  }else place(0,L);
+  return out;
+}
+// Une rangée de mur de longueur L → [[décalage, longueur, couleur, forme|null], …].
+// c : numéro de rangée (joints décalés) · rr : rôle vertical d'une rangée de fenêtre (1 appui · 2-3 verre · 4 linteau) · base : rangée tout en bordure
+function houseRow(L,c,rr,base,o,out,lim){
+  const cells=new Array(L).fill(base?o.trim:o.wallC),set=(a,b,v)=>{for(let i=Math.max(0,a);i<Math.min(L,b);i++)cells[i]=v;};   // valeurs : couleur · GLASS_ID · -1 (vide)
+  if(lim){set(0,lim[0],-1);set(lim[1],L,-1);}
+  if(o.corners&&!base&&o.st.pilaster){const t=o.st.pilaster==='quoin'&&c%2===0?2:1;set(0,t,o.trim);set(L-t,L,o.trim);}
+  for(const g of o.wins){
+    if(rr===1||rr===4)set(g-1,g+5,o.trim);                                  // appui / linteau
+    else if(rr===2||rr===3){set(g-1,g,o.jamb);set(g,g+4,GLASS_ID);set(g+4,g+5,o.jamb);}
+  }
+  if(o.door){
+    const m=L>>1;
+    if(c<o.doorH){set(m-3,m-2,o.trim);set(m+2,m+3,o.trim);set(m-2,m+2,-1);}   // montants + passage libre
+    else if(c===o.doorH)set(m-3,m+3,o.trim);                                    // linteau
+  }
+  const pm=o.pm(c);
+  for(let i=0;i<L;){
+    const v=cells[i];let j=i+1;while(j<L&&cells[j]===v)j++;
+    if(v===GLASS_ID)out.push([i,j-i,GLASS_ID,null]);
+    else if(v!==-1)houseFill(i,j,v,v===o.wallC?pm:(v===o.trim&&c===0?o.plinthPm:0),c,o,out);
+    i=j;
+  }
+  return out;
+}
+function houseFill(a,b,col,pm,c,o,out){   // [a,b) en briques ; pm = proportion de briques à relief (0 : briques longues ordinaires)
+  const lens=o.lens;
+  if(!(pm>0&&o.shape&&lens.includes(2))){cityFill(a,b,c&1,lens,out,col);return;}
+  let pos=a;
+  if((c&1)&&b-a>=3&&lens.includes(1)){out.push([pos,1,col,null]);pos++;}                    // joints décalés d'une rangée sur l'autre
+  const dense=pm>=.5;
+  while(pos<b){
+    const rem=b-pos;
+    if(rem<2){out.push([pos,1,col,null]);pos++;continue;}
+    if(hsh(pos*131+o.salt,c*17+o.salt,seed+5410)<pm){out.push([pos,2,col,o.shape]);pos+=2;continue;}   // brique à relief
+    if(dense){out.push([pos,2,col,null]);pos+=2;continue;}                                            // mur « tout maçonné » : le reste en 1x2 lisses
+    const n=lens.find(l=>l<=Math.min(rem,6)&&l>=2&&rem-l!==1)||(rem>=2?2:1);                          // éparse : briques lisses plus longues entre deux reliefs
+    out.push([pos,n,col,null]);pos+=n;
+  }
+}
+// ==========================================================================
+// INTÉRIEURS DES MAISONS (kind 2) : un vrai plan, généré par houseInterior() (remplace BrickProps.buildInterior pour les maisons).
+//
+//  · Plan (repère local : a = largeur, b = profondeur depuis la façade de la porte) : un couloir dans l'axe de la porte (largeur 8 à 12,
+//    éventuellement décalé), de chaque côté 1 à 3 pièces (4 à 6 par niveau) dont les cloisons tombent à des rangées tirées au sort.
+//    Le plan est retiré à chaque niveau (seuls le couloir et l'escalier sont communs). Portes de 4 tirées au sort entre couloir et pièces
+//    et entre pièces voisines, complétées pour que tout soit relié (jamais en face des marches). Rôles : salon (grande pièce ouverte sur le
+//    couloir) et cuisine au rez-de-chaussée, salle de bains = la plus petite pièce, le reste en chambres / bureaux / salle de jeux.
+//    Les cloisons évitent les vitres des murs extérieurs. Un étage fait HOUSE_STOREY (8) rangées : plafond à 9,2 tenons, portes de 6 rangées.
+//  · Étages : autant que le bâtiment en a (les fenêtres des étages = autant de niveaux). Même plan à chaque niveau, reliés par un escalier
+//    droit dans le couloir (une marche = HOUSE_STAIR_RISE plaques) ; la dalle de l'étage est percée au-dessus de l'escalier, avec garde-corps.
+//    Si les briques / plaques 1x4 manquent, pas d'escalier ni de dalle : jamais d'étage inaccessible.
+//  · IMMEUBLES (apt, intérieur >= 34 x 34) : plan d'après les immeubles collectifs réels (cage commune, 2 logements par palier, escalier à 2 volées par étage,
+//    logements en T2/T3 : entrée -> dégagement -> chambres + salle de bains d'un côté, séjour/cuisine ouverts de l'autre, ~55-70 m²). Plan identique à chaque niveau :
+//      - cage centrale de 10 cases (alignée sur la porte d'entrée) : palier de Pd (7-10) rangées contre la façade, puis volée A (gauche, monte), palier de repos, volée B (droite,
+//        revient) autour d'un noyau plein de 2 ; le rez-de-chaussée est le hall (même palier) ; trémie de toute la cage dans les dalles ; garde-corps au dernier palier ;
+//      - chaque logement s'ouvre par une porte palière (dans le mur de la cage) sur son dégagement de 3-4 cases ; il longe la cage, avec chambres / salle de bains sur le côté
+//        extérieur (cloisons loin des vitres) et, derrière la cage, séjour + cuisine ouverts qui occupent toute la largeur de la zone (logement en équerre) ; mur mitoyen au fond ;
+//      - trois dispositions de logement tirées au sort (le côté gauche et le côté droit d'un même palier peuvent différer) : salon d'entrée sans couloir (55 %), grand salon
+//        le long de la cage, ou dégagement étroit (voir buildSide) ;
+//      - on atteint donc tous les étages depuis le palier sans jamais traverser un logement (vérifié par simulation : marches <= 1 plaque, tête dégagée, portes palières closes) ;
+//      - volées en briques en porte-à-faux contre les murs de la cage (la volée de l'étage suivant passe 21 plaques plus haut) ; pas d'ascenseur.
+//    En dessous de 34 de large, retour au plan des maisons (couloir + escalier droit).
+//  · Sols lisses : tuiles (3070b, 3069b, 3068b, 87079…) : parquet en lames dans les chambres / salons, damier dans cuisine et salle de bains,
+//    dalles dans le couloir. Sans tuiles chargées, repli sur des plaques.
+//  · Pièces : salon, cuisine, bureau, chambres, salle de bains, meublées en briques ordinaires (lit, armoire, canapé, bibliothèque, plan de
+//    travail…), placées contre les murs en évitant portes, vitres (meubles hauts) et escalier. Une lampe par pièce.
+//  · Tout est mis en mémoire puis posé d'un coup : si la génération échoue, collectHouse() retombe sur un simple sol.
+// ==========================================================================
+const HOUSE_STAIR_RISE=1;   // hauteur d'une marche en plaques : 1 → 17 marches de 1 tenon (le plus sûr) ; 2 ou 3 → escalier plus court si le joueur franchit de plus hautes marches
+const HOUSE_WOODS=[palHex('Reddish Brown',0x582A12),palHex('Dark Tan',0x958A73),palHex('Tan',0xE4CD9E),palHex('Medium Nougat',0xAE7A59)];
+const HOUSE_FABRICS=[palHex('Sand Blue',0x6074A1),palHex('Dark Red',0x720E0F),palHex('Dark Green',0x184632),palHex('Dark Bluish Gray',0x6D6E5C),palHex('Sand Green',0xA0BCAC)];
+const HOUSE_WHITE=palHex('White',0xF2F3F2),HOUSE_GRAY=palHex('Light Bluish Gray',0xA0A5A9),HOUSE_BLACK=palHex('Black',0x1B2A34),HOUSE_WATER=palHex('Medium Azure',0x36AEBF),HOUSE_LEAF=palHex('Green',0x237841);
+const HOUSE_BOOKS=[palHex('Red',0xC91A09),palHex('Dark Blue',0x0A3464),palHex('Dark Green',0x184632),palHex('Yellow',0xF2CD37),palHex('Reddish Brown',0x582A12),palHex('Dark Orange',0xA95500)];
+// Remplit les cases à 1 de mask (W x Dp) avec les formes de `sizes` (grandes d'abord) ; emit(a, b, largeur, profondeur)
+function packMask(mask,W,Dp,sizes,emit){
+  for(let b=0;b<Dp;b++)for(let a=0;a<W;a++){
+    if(!mask[b*W+a])continue;
+    let done=false;
+    for(let s=0;s<sizes.length&&!done;s++){
+      const sw=sizes[s][0],sd=sizes[s][1];
+      if(a+sw>W||b+sd>Dp)continue;
+      let ok=true;
+      for(let j=0;j<sd&&ok;j++)for(let i=0;i<sw;i++)if(!mask[(b+j)*W+a+i]){ok=false;break;}
+      if(!ok)continue;
+      for(let j=0;j<sd;j++)for(let i=0;i<sw;i++)mask[(b+j)*W+a+i]=0;
+      emit(a,b,sw,sd);done=true;
+    }
+    if(!done)mask[b*W+a]=0;   // aucune forme ne rentre : case laissée vide
+  }
+}
+function houseSizes(h,tile,only){   // formes disponibles pour une couche d'épaisseur h (tuiles lisses si `tile`), grandes d'abord
+  const out=[];
+  for(let w=1;w<=10;w++)for(let d=1;d<=10;d++){
+    if(tile?!shapeOk('TILE:'+w+'x'+d):!hasBrickGeo(w,d,h))continue;
+    if(only&&!only(w,d))continue;
+    out.push([w,d]);
+  }
+  return out.sort((p,q)=>q[0]*q[1]-p[0]*p[1]||q[0]-p[0]);
+}
+// Meubles : canonique = mur en v=0, largeur U (le long du mur), profondeur V ; draw(f, c) pose des boîtes f(u,v,du,dv,y,h,couleur,couches).
+const HOUSE_ITEMS={
+  bed:{U:4,V:6,tall:true,draw(f,c){
+    f(0,0,4,6,0,H,c.wood);f(0,0,4,1,H,H,c.wood,2);                  // cadre + tête de lit
+    f(0,1,4,5,H,P,c.fabric);f(0,1,4,1,H+P,P,HOUSE_WHITE);           // matelas + oreillers
+  }},
+  wardrobe:{U:4,V:2,tall:true,draw(f,c){f(0,0,4,2,0,H,c.wood,5);}},
+  sofa:{U:6,V:2,tall:false,draw(f,c){f(0,0,6,2,0,H,c.fabric);f(0,0,6,1,H,H,c.fabric);f(0,1,1,1,H,H,c.fabric);f(5,1,1,1,H,H,c.fabric);}},
+  tv:{U:4,V:1,tall:true,draw(f,c){f(0,0,4,1,0,H,c.wood);f(0,0,4,1,H,H,HOUSE_BLACK,2);}},
+  bookcase:{U:6,V:1,tall:true,draw(f,c,rng){
+    for(let r=0;r<5;r++){let u=0,k=0;while(u<6){const n=Math.min(6-u,1+Math.floor(rng(r*9+k)*3));f(u,0,n,1,r*H,H,HOUSE_BOOKS[Math.floor(rng(r*5+k+40)*HOUSE_BOOKS.length)]);u+=n;k++;}}
+  }},
+  plant:{U:1,V:1,tall:true,draw(f,c){f(0,0,1,1,0,H,c.wood);f(0,0,1,1,H,H,HOUSE_LEAF,2);}},
+  desk:{U:4,V:4,tall:false,draw(f,c){
+    f(0,0,1,1,0,H,c.wood,2);f(3,0,1,1,0,H,c.wood,2);f(0,1,1,1,0,H,c.wood,2);f(3,1,1,1,0,H,c.wood,2);f(0,0,4,2,2*H,P,c.wood);
+    f(1,2,2,1,0,H,c.fabric);f(1,3,2,1,0,H,c.fabric,2);               // chaise
+  }},
+  rug:{U:6,V:4,free:true,tall:false,draw(f,c){
+    f(0,0,6,4,0,P,c.fabric,1,true);f(2,1,2,2,P,H,c.wood);f(2,1,2,2,P+H,P,HOUSE_WHITE,1,true);   // tapis + table basse
+  }},
+  dining:{U:6,V:4,free:true,tall:false,draw(f,c){
+    for(const [u,v] of [[1,1],[4,1],[1,2],[4,2]])f(u,v,1,1,0,H,c.wood,2);
+    f(1,1,4,2,2*H,P,c.wood);
+    for(const [u,v] of [[1,0],[4,0],[1,3],[4,3]])f(u,v,1,1,0,H,c.fabric);   // chaises
+  }},
+  counter:{U:8,V:2,tall:false,draw(f,c){f(0,0,8,2,0,H,c.cabinet,2);f(0,0,8,2,2*H,P,HOUSE_WHITE,1,true);f(5,0,2,2,2*H+P,P,HOUSE_BLACK,1,true);}},
+  fridge:{U:2,V:2,tall:true,draw(f,c){f(0,0,2,2,0,H,HOUSE_WHITE,2);f(0,0,2,2,2*H,H,HOUSE_GRAY);f(0,0,2,2,3*H,H,HOUSE_WHITE,2);}},
+  tub:{U:6,V:3,tall:false,draw(f,c){f(0,0,6,3,0,H,HOUSE_WHITE);f(1,1,4,1,H,P,HOUSE_WATER);}},
+  toilet:{U:2,V:2,tall:false,draw(f,c){f(0,0,2,2,0,H,HOUSE_WHITE);f(0,0,2,1,H,H,HOUSE_WHITE,2);}},
+  sink:{U:2,V:2,tall:false,draw(f,c){f(0,0,2,2,0,H,HOUSE_WHITE,2);f(0,0,2,2,2*H,P,HOUSE_GRAY,1,true);}}
+};
+const HOUSE_ROOMS={   // meubles par pièce, par ordre d'importance
+  living:['sofa','rug','tv','bookcase','plant','plant'],
+  kitchen:['counter','fridge','dining','counter','plant'],
+  bedroom:['bed','wardrobe','desk','plant','bookcase'],
+  study:['desk','bookcase','bookcase','sofa','plant'],
+  bath:['tub','toilet','sink','plant']
+};
+// Meubles : définis dans le catalogue des assets du monde (world-assets.js, tag « meuble ») pour pouvoir les modifier à chaud.
+// HOUSE_ITEMS / HOUSE_ROOMS ci-dessus ne servent plus que de REPLI si le catalogue n'en contient aucun.
+function houseFurniture(){
+  try{
+    const A=window.BrickWorldAssets,list=A&&typeof A.interiorItems==='function'?A.interiorItems():[];
+    if(list.length){
+      const items={},slots={},rooms={};
+      for(const it of list){items[it.id]=it;for(const r of Object.keys(it.rooms))for(const s of it.rooms[r])(slots[r]=slots[r]||[]).push([s,it.id]);}
+      for(const r of Object.keys(slots))rooms[r]=slots[r].sort((p,q)=>p[0]-q[0]).map(e=>e[1]);
+      return{items,rooms};
+    }
+  }catch(e){console.warn('[Intérieur] meubles du catalogue illisibles, repli sur les meubles intégrés :',e);}
+  return{items:HOUSE_ITEMS,rooms:HOUSE_ROOMS};
+}
+function houseInterior(o,realPut,out={}){
+  const {x0,z0,w,d,base,floors,S,lod,doorSouth,wallC,st,floorC,frontUp,backW,sideW}=o,dhw=o.doorHalf||2,apt=!!o.apt;   // dhw : demi-largeur de la porte d'entrée ; apt : un logement complet à chaque étage
+  const IW=w-2,ID=d-2,ox=x0+1,oz=z0+1,cx=IW>>1,N=IW*ID;
+  const buf=[],put=(...a)=>buf.push(a);
+  const R=n=>hsh((x0|0)+n*37,(z0|0)-n*53,seed+9100+n);
+  const at=(a,b)=>b*IW+a,zOf=(b0,bd)=>doorSouth?oz+ID-b0-bd:oz+b0;   // b=0 : rangée contre la façade de la porte
+  const putL=(a0,b0,aw,bd,y,h,col,shape)=>put(aw,bd,h,ox+a0+aw/2,y,zOf(b0,bd)+bd/2,col,shape||null);
+  const leanL=(a0,b0,aw,bd,y,h,col,shape,mode,noCast)=>putL(a0,b0,aw,bd,y,h,col,interiorShape(aw,bd,h,shape,mode,noCast));
+  const yF=f=>base+f*S*H;
+  // ---- vitres des murs extérieurs, en cases locales ----
+  const gl=ws=>ws.map(g=>[g-1,g+3]);
+  const frontG=o.glass?o.glass.front:gl(frontUp),backG=o.glass?o.glass.back:gl(backW);   // o.glass : plages de verre [début,fin[ déjà calculées (immeubles)
+  const sideG=o.glass?o.glass.side.map(r=>doorSouth?[ID-r[1],ID-r[0]]:[r[0],r[1]]):sideW.map(g=>doorSouth?[ID-g-4,ID-g]:[g,g+4]);
+  const near=(rs,c,mg)=>rs.some(r=>c>=r[0]-mg&&c<r[1]+mg);
+  const overlap=(rs,a,b)=>rs.some(r=>a<r[1]+1&&b>r[0]-1);
+  // ---- plan : couloir central (largeur et position variables, toujours aligné sur la porte), puis 1 à 3 pièces de chaque côté ----
+  // Le couloir et l'escalier sont communs à tous les niveaux ; les cloisons, les portes et le rôle des pièces sont retirés à chaque niveau.
+  const hitFB=c=>[frontG,backG].some(rs=>near(rs,c,1));   // une cloison du couloir ne doit pas tomber sur une vitre de façade
+  let h=4,shift=0;
+  {
+    const cands=[];
+    for(const hh of [4,5,6])for(const sf of [0,-1,1,-2,2,-3,3]){
+      if(Math.abs(sf)>hh-dhw)continue;                      // la porte d'entrée (2*dhw de large, centrée) doit déboucher dans le couloir
+      const l=cx-hh-1+sf,r=cx+hh+sf;
+      if(l<10||IW-r-1<10||hitFB(l)||hitFB(r))continue;      // chaque côté garde au moins 10 tenons de large
+      cands.push([hh,sf,sf===0?2:1]);                       // couloir centré un peu plus fréquent
+    }
+    if(cands.length){
+      const tot=cands.reduce((t,c)=>t+c[2],0);let u=R(4)*tot;
+      for(const c of cands){u-=c[2];if(u<0||c===cands[cands.length-1]){h=c[0];shift=c[1];break;}}
+    }
+  }
+  const hl=cx-h-1+shift,hr=cx+h+shift;
+  const rise=HOUSE_STAIR_RISE,nSteps=Math.round(S*H/(rise*P)),run=nSteps-1,sb=5;
+  const aptOn=apt&&IW>=34&&ID>=34&&nSteps%2===0&&nSteps>=6;   // immeuble assez grand : plan « cage commune + 2 logements par palier » (sinon repli sur le plan des maisons)
+  const stairsOk=floors>1&&hasBrickGeo(4,1,H)&&hasBrickGeo(4,1,P)&&Math.abs(nSteps*rise*P-S*H)<1e-6;
+  const canStairs=stairsOk&&(aptOn||(ID>=sb+run+6&&h>=4));
+  const nFlights=canStairs?floors-1:0,nLevels=canStairs?floors:1;
+  let i0=0;while(i0<run&&S*H-P-(i0+1)*rise*P>=5.8)i0++;   // première marche sans dalle au-dessus (tête dégagée avant)
+  const sideOf=f=>(R(1)<.5?0:1)^(f&1);                      // côté du couloir où monte la volée f (alternée)
+  const colsOf=f=>sideOf(f)?hr-4:hl+1;                      // première colonne (4 de large) de la volée
+  const stairSides=new Set();for(let f=0;f<nFlights;f++)stairSides.add(sideOf(f));
+  const single=floors===1||!canStairs;                      // un seul niveau meublé : il faut y loger salon, cuisine, chambre et salle de bains
+  const buildPlan=f=>{
+    const q=n=>R(1000+f*301+n);
+    const wg=new Uint8Array(N),dg=new Uint8Array(N),occ0=new Uint8Array(N),regB=new Uint8Array(N);
+    for(let b=0;b<ID;b++){wg[at(hl,b)]=2;wg[at(hr,b)]=2;}
+    const full=f===0||apt,minRooms=(f===0&&single)||apt?4:3,minD=9;   // full : salon + cuisine sur ce niveau
+    // rangées des cloisons transversales d'une zone de n pièces (profondeur mini 9) ; jamais contre une vitre latérale
+    const cutsOf=(n,k)=>{
+      const out=[];let lo=minD;
+      for(let i=0;i<n-1;i++){
+        const hiI=ID-1-minD-(n-2-i)*(minD+1),cand=[];
+        for(let c=lo;c<=hiI;c++)if(!near(sideG,c,1))cand.push(c);
+        if(!cand.length)return null;
+        const c=cand[Math.floor(q(k+i)*cand.length)%cand.length];out.push(c);lo=c+minD+1;
+      }
+      return out;
+    };
+    const nOf=u=>(u<.2?1:u<.62?2:(u<.9||ID<46)?3:4)+(ID>=70?1:0);   // grands bâtiments : plus de pièces par côté
+    let cl=null,cr=null;
+    for(let t=0;t<16&&!(cl&&cr);t++){
+      const nl=nOf(q(t*7)),nr=nOf(q(t*7+1));
+      if(nl+nr<minRooms)continue;
+      cl=cutsOf(nl,t*7+2);cr=cutsOf(nr,t*7+4);
+    }
+    if(!(cl&&cr)){cl=[ID>>1];cr=[ID>>1];}                   // repli : deux pièces par côté
+    const rooms=[];
+    [[0,cl],[1,cr]].forEach(([side,cuts])=>{
+      const a0=side?hr+1:0,a1=side?IW:hl;let b0=0;
+      cuts.concat([ID]).forEach((c,i)=>{
+        rooms.push({a0,a1,b0,b1:c,side,zi:i,corr:-1,kind:'bedroom'});
+        if(c<ID)for(let a=a0;a<a1;a++)wg[at(a,c)]=1;
+        b0=c+1;
+      });
+    });
+    // portes : candidates (couloir ↔ pièce, pièce ↔ pièce voisine), tirées au sort, puis complétées pour que tout soit relié
+    const par=Array.from({length:rooms.length+1},(_,i)=>i),fnd=x=>{while(par[x]!==x)x=par[x]=par[par[x]];return x;};
+    const edges=[];
+    rooms.forEach((rm,i)=>{
+      const o=[];
+      for(let sp=rm.b0+1;sp+4<=rm.b1-1;sp++){if(stairSides.has(rm.side)&&sp<sb+run&&sp+4>sb)continue;o.push(sp);}   // jamais en face des marches
+      if(o.length)edges.push({u:0,v:i+1,corr:true,i,pos:o[Math.floor(q(60+i)*o.length)%o.length],p:.8});
+      const nx=rooms[i+1];
+      if(nx&&nx.side===rm.side&&nx.zi===rm.zi+1){
+        const lo=rm.a0+1,hi=rm.a1-5;
+        if(hi>=lo)edges.push({u:i+1,v:i+2,corr:false,i,pos:lo+Math.floor(q(80+i)*(hi-lo+1)),p:.55});
+      }
+    });
+    const chosen=[];
+    edges.forEach((e,k)=>{if(q(100+k)<e.p){chosen.push(e);par[fnd(e.u)]=fnd(e.v);}});
+    edges.forEach(e=>{if(!chosen.includes(e)&&fnd(e.u)!==fnd(e.v)){chosen.push(e);par[fnd(e.u)]=fnd(e.v);}});
+    chosen.forEach(e=>{
+      const rm=rooms[e.i];
+      if(e.corr){
+        rm.corr=e.pos;const ac=rm.side?hr:hl;
+        for(let b=e.pos;b<e.pos+4;b++){dg[at(ac,b)]=1;for(let k=1;k<=2;k++)occ0[at(rm.side?hr+k:hl-k,b)]=2;}
+      }else{
+        const c=rm.b1;
+        for(let a=e.pos;a<e.pos+4;a++){dg[at(a,c)]=1;for(let k=1;k<=2;k++){occ0[at(a,c-k)]=2;occ0[at(a,c+k)]=2;}}
+      }
+    });
+    // régions de sol : 1 = couloir (et seuils des portes), 2+i = pièce i
+    for(let b=0;b<ID;b++)for(let a=0;a<IW;a++){
+      const i=at(a,b);
+      if(wg[i]){regB[i]=dg[i]?1:0;occ0[i]=1;}
+      else if(a>hl&&a<hr)regB[i]=1;
+      else{const ri=rooms.findIndex(rm=>a>=rm.a0&&a<rm.a1&&b>=rm.b0&&b<rm.b1);regB[i]=ri<0?0:2+ri;}
+    }
+    // rôle des pièces : le salon est une grande pièce ouverte sur le couloir, la salle de bains la plus petite
+    const free=new Set(rooms.map((_,i)=>i)),area=rm=>(rm.a1-rm.a0)*(rm.b1-rm.b0);
+    const pickBy=(score,k)=>{let bi=-1,bv=-Infinity;free.forEach(i=>{const v=score(rooms[i])*(1+.3*q(k+i*2));if(v>bv){bv=v;bi=i;}});return bi;};
+    const setK=(i,kind)=>{if(i>=0){rooms[i].kind=kind;free.delete(i);}};
+    if(full){setK(pickBy(rm=>area(rm)*(rm.corr>=0?1.2:1),200),'living');setK(pickBy(rm=>area(rm),230),'kitchen');}
+    setK(pickBy(rm=>1/area(rm),260),'bath');
+    if(f>0&&!apt&&free.size>=4)setK(pickBy(rm=>area(rm),320),'living');   // grand étage : une salle de jeux / salon d'étage
+    [...free].forEach((i,k)=>{
+      const u=q(290+k);
+      rooms[i].kind=f>0&&!apt?(k>1&&u<.35?'study':'bedroom'):single||apt?(k>0&&u<.35?'study':'bedroom'):(u<.6?'study':'bedroom');
+    });
+    return{wg,dg,occ0,regB,rooms};
+  };
+  // ---- IMMEUBLES : plan identique à chaque niveau = cage d'escalier commune au centre (palier + 2 volées) + un logement de chaque côté ----
+  const aptCore={};   // géométrie de la cage : lue par l'ouverture des dalles, les escaliers et les lampes
+  const buildAptPlan=()=>{
+    const q=n=>R(2000+n),hasCage=canStairs,rpf=nSteps/2,rows=rpf-1;   // rpf : marches par volée ; rows : rangées de marches d'une volée
+    const nearS=r=>near(sideG,r,1),nearF=c=>near(frontG,c,1),nearB=c=>near(backG,c,1);
+    const wg=new Uint8Array(N),dg=new Uint8Array(N),occ0=new Uint8Array(N),regB=new Uint8Array(N),rooms=[];
+    // profondeur du palier (Pd) et du palier de repos (LAND) : le mur du fond de la cage (rangée WR) ne doit pas tomber sur une vitre latérale ; il reste >= 10 rangées pour le séjour
+    const combos=[];for(const p of [7,8,9,10])for(const l of [4,5,6])combos.push([p,l]);   // sans escalier (1 étage) la cage reste un hall : mêmes proportions de logement
+    const cost=c=>Math.abs(c[0]-8)+c[1]-4;combos.sort((a,b)=>cost(a)-cost(b));
+    const roomy=c=>ID-(c[0]+rows+c[1]+1)>=10;
+    const [Pd,LAND]=combos.find(c=>roomy(c)&&!nearS(c[0]+rows+c[1]))||combos.find(roomy)||combos[0];
+    const WR=Pd+rows+LAND,Cd=WR+1;   // WR : mur du fond de la cage ; Cd : première rangée derrière la cage
+    // cage : 10 cases de large (volée de 4 + noyau plein de 2 + volée de 4), murs de 1 de chaque côté ; la porte d'entrée (2*dhw) doit déboucher sur le palier
+    let best=null;
+    for(const sh of [0,1,-1,2,-2,3,-3]){
+      if(sh>5-dhw||sh<dhw-5)continue;
+      const c0=cx+sh-5,cl=c0-1,cr=c0+10,Lw=cl,Rw=IW-1-cr;
+      if(Math.min(Lw,Rw)<11)continue;
+      for(const cw of [4,3]){   // cw : largeur du dégagement du logement (4 = 1,40 m)
+        if(cw===4&&Math.min(Lw,Rw)<13)continue;
+        const wl=cl-cw-1,wr=cr+cw+1;if(wl<7||IW-1-wr<7)continue;   // chambres d'au moins 7 de large
+        let bad=0;for(const c of [cl,cr,wl,wr])if(nearF(c))bad++;   // un mur de refend ne doit pas aboutir sur une vitre de façade
+        if(!best||bad<best.bad)best={c0,cl,cr,cw,bad};
+      }
+    }
+    if(!best)throw new Error('immeuble trop étroit pour une cage centrale');
+    const {c0,cl,cr,cw}=best;
+    let pw;{const cands=[];for(let c=cl+2;c<=cr-2;c++)if(!nearB(c))cands.push(c);const mid=(cl+cr)>>1;cands.sort((p,r)=>Math.abs(p-mid)-Math.abs(r-mid));pw=cands.length?cands[0]:mid;}   // mur mitoyen derrière la cage
+    const vw=(a,b0,b1)=>{for(let b=b0;b<=b1;b++)wg[at(a,b)]=2;};                        // mur le long de b (a fixe)
+    const hw=(b,a0,a1)=>{for(let a=a0;a<=a1;a++)if(!wg[at(a,b)])wg[at(a,b)]=1;};        // mur le long de a (b fixe)
+    const addDoor=(vert,fix,start,len)=>{                                                 // porte de len cases ; 2 cases réservées de chaque côté (pas de meuble)
+      for(let t=start;t<start+len;t++){
+        if(vert){dg[at(fix,t)]=1;for(let k=1;k<=2;k++){occ0[at(fix-k,t)]=2;occ0[at(fix+k,t)]=2;}}
+        else{dg[at(t,fix)]=1;for(let k=1;k<=2;k++){occ0[at(t,fix-k)]=2;occ0[at(t,fix+k)]=2;}}
+      }
+    };
+    const room=(a0,a1,b0,b1,kind)=>{rooms.push({a0,a1,b0,b1,side:0,zi:0,corr:-1,kind});return rooms.length-1;};
+    const doorPos=(b0,b1,k)=>{const lo=b0+1,hi=b1-5;return hi>=lo?lo+Math.floor(q(k)*(hi-lo+1)):b0+1;};   // porte de 4 : jamais dans un angle
+    // un logement : s=0 à gauche, s=1 à droite (repère u = distance au mur extérieur du côté) ; uc : mur de la cage ; upw : largeur de la zone séjour
+    // Trois dispositions, tirées au sort par logement :
+    //  'open' (55 %) : la porte palière ouvre directement sur le SALON ; une chambre et la salle de bains (aile ouest) s'y ouvrent, le salon s'élargit derrière elles
+    //                  et se prolonge sans mur dans la cuisine / coin repas : aucun couloir ;
+    //  'hub'  (20 %, bandes >= 16) : grand salon le long de la cage, chambres et salle de bains alignées sur son côté ;
+    //  'corr' : entrée + dégagement étroit le long de la cage, pièces de nuit alignées dessus.
+    const modes=[];
+    const buildSide=(s,uc,upw,k0)=>{
+      const A=u=>s?IW-1-u:u,rect=(u0,u1,b0,b1,kind)=>room(s?IW-u1:u0,s?IW-u0:u1,b0,b1,kind);
+      const resU=(u0,u1,b0,b1)=>{for(let u=u0;u<u1;u++)for(let b=b0;b<b1;b++){const i=at(A(u),b);if(!occ0[i])occ0[i]=2;}};
+      const rr=q(k0+90);
+      let mode='corr',cwS=cw,rw=0,e1=0,e2=0;
+      if(rr<.55){   // salon d'entrée : largeur de l'aile ouest rw (>= 6), il reste >= 4 d'entrée ; cloisons loin des vitres
+        const w1s=[7,8,6,9].filter(t=>t<=uc-5),w1=w1s.find(t=>!nearF(A(t)))??w1s[0];   // de préférence loin des vitres de façade
+        const x1=[10,9,11,12].find(t=>!nearS(t))??10;
+        const x2=[7,8,9].map(t=>x1+t).find(t=>!nearS(t))??x1+7;
+        if(w1!==undefined&&x2<=Cd-5){mode='open';rw=w1;e1=x1;e2=x2;}
+      }
+      if(mode==='corr'&&rr<.75&&uc>=16){const t=[8,7,9].find(t=>uc-t-1>=7&&!nearF(A(uc-t-1)));if(t!==undefined){cwS=t;mode='hub';}}
+      modes.push(mode);
+      let uw=cwS===undefined?0:uc-cwS-1;   // mur de refend entre le dégagement (ou le salon) et les chambres
+      if(mode==='open'){
+        uw=rw;
+        vw(A(rw),0,e2);for(let u=0;u<rw;u++){hw(e1,A(u),A(u));hw(e2,A(u),A(u));}
+        rect(0,rw,0,e1,'bedroom');rect(0,rw,e1+1,e2,'bath');
+        addDoor(true,A(rw),doorPos(0,e1,k0+50),4);addDoor(true,A(rw),doorPos(e1+1,e2,k0+51),4);   // les deux pièces s'ouvrent sur le salon
+        rect(rw+1,uc,0,Cd,'living');if(e2+1<Cd)rect(0,rw+1,e2+1,Cd,'living');                      // salon en équerre, ouvert sur la cuisine derrière
+        resU(uc-4,uc,0,Cd+3);                                                                       // allée libre entre la porte palière et le fond
+        if(e2+1<Cd)resU(rw-1,rw+3,e2+1,e2+5);                                                       // raccord entre les deux parties du salon toujours libre
+      }else{
+        vw(A(uw),0,WR-1);for(let u=0;u<=uw;u++)hw(WR,A(u),A(u));    // refend + mur du fond des pièces de nuit
+        const cfgs=q(k0)<.55?[[['bed','bath','bed'],[8,6,6],[15,8,15]],[['bed','bath'],[9,6],[17,8]],[['bath','bed'],[6,9],[8,17]]]
+                            :[[['bed','bath'],[9,6],[17,8]],[['bath','bed'],[6,9],[8,17]],[['bed','bath','bed'],[8,6,6],[15,8,15]]];
+        const solve=(mins,maxs,k,strict)=>{
+          const n=mins.length,out=[];
+          const rec=(i,start)=>{
+            if(i===n-1){const sz=WR-start;return sz>=mins[i]&&sz<=maxs[i];}
+            let rest=0;for(let j=i+1;j<n;j++)rest+=mins[j]+1;
+            const lo=start+mins[i],hi=Math.min(WR-rest,start+maxs[i]),cand=[];
+            for(let c=lo;c<=hi;c++)if(!strict||!nearS(c))cand.push(c);
+            if(!cand.length)return false;
+            const r0=Math.floor(q(k+i*3)*cand.length);
+            for(let t=0;t<cand.length;t++){const c=cand[(r0+t)%cand.length];out[i]=c;if(rec(i+1,c+1))return true;}
+            return false;
+          };
+          return rec(0,0)?out:null;
+        };
+        let sel=null;
+        for(const strict of [true,false]){for(const [roles,mins,maxs] of cfgs){const cuts=solve(mins,maxs,k0+10,strict);if(cuts){sel={roles,cuts};break;}}if(sel)break;}
+        if(!sel)sel={roles:['bed','bath'],cuts:[WR-7]};
+        let start=0;
+        sel.roles.forEach((role,i)=>{
+          const end=i<sel.cuts.length?sel.cuts[i]:WR;
+          rect(0,uw,start,end,role==='bath'?'bath':(i>0&&q(k0+30+i)<.3?'study':'bedroom'));
+          if(i<sel.cuts.length)for(let u=0;u<uw;u++)hw(end,A(u),A(u));
+          addDoor(true,A(uw),doorPos(start,end,k0+50+i),4);       // chaque pièce s'ouvre sur le dégagement (ou le salon)
+          start=end+1;
+        });
+        rect(uc-cwS,uc,0,Cd,mode==='hub'?'living':'hall');
+        if(mode==='hub')resU(uc-4,uc,0,Cd);
+      }
+      // séjour + cuisine ouverts, derrière la cage (en équerre autour d'elle) ; une chambre de plus au fond si le bâtiment est profond
+      const Dz=ID-Cd;let kd=Dz,bed2=false;
+      if(Dz>=21){const ts=[11,12,13,10].filter(t=>Dz-t-1>=9),t=ts.find(t=>!nearS(Cd+t))??ts[0];if(t!==undefined){kd=t;bed2=true;}}
+      let kw=Math.min(uw,12,Math.max(7,Math.round(110/kd)));kw=Math.max(5,Math.min(kw,upw-6));
+      rect(0,kw,Cd,Cd+kd,'kitchen');rect(kw,upw,Cd,ID,mode==='corr'?'living':'study');   // avec un salon d'entrée, le fond devient coin repas / bureau
+      resU(uc-(mode==='corr'?cwS:4),uc,Cd,Cd+3);                   // l'entrée débouche dans le séjour du fond : rien devant
+      if(kd>=8)resU(kw-3,kw+3,Cd+2,Cd+6);                          // passage cuisine <-> séjour toujours libre
+      if(bed2){
+        const wrow=Cd+kd;for(let u=0;u<=kw;u++)hw(wrow,A(u),A(u));
+        vw(A(kw),wrow+1,ID-1);rect(0,kw,wrow+1,ID,'bedroom');
+        addDoor(true,A(kw),doorPos(wrow+1,ID,k0+70),4);            // la chambre du fond s'ouvre sur le séjour
+      }
+    };
+    buildSide(0,cl,pw,100);buildSide(1,IW-1-cr,IW-1-pw,200);
+    // cage : murs, mur du fond, mur mitoyen, portes palières (une par logement, décalées l'une de l'autre)
+    vw(cl,0,WR);vw(cr,0,WR);hw(WR,cl,cr);vw(pw,Cd,ID-1);
+    addDoor(true,cl,1+Math.floor(q(1)*Math.max(1,Pd-5)),4);addDoor(true,cr,1+Math.floor(q(2)*Math.max(1,Pd-5)),4);
+    for(let i=0;i<N;i++)if(wg[i])occ0[i]=1;
+    for(let b=0;b<ID;b++)for(let a=0;a<IW;a++){
+      const i=at(a,b);
+      if(wg[i]){regB[i]=dg[i]?1:0;continue;}
+      if(a>=c0&&a<c0+10&&b<WR){regB[i]=1;continue;}               // palier + cage : sol commun
+      const ri=rooms.findIndex(rm=>a>=rm.a0&&a<rm.a1&&b>=rm.b0&&b<rm.b1);
+      regB[i]=ri<0?0:2+ri;
+    }
+    const open=[];if(hasCage)for(let b=Pd;b<WR;b++)for(let a=c0;a<c0+10;a++)open.push(at(a,b));   // trémie des dalles d'étage : toute la cage derrière le palier
+    Object.assign(aptCore,{c0,cl,cr,cw,Pd,LAND,rows,rpf,WR,Cd,pw,open,modes});
+    return{wg,dg,occ0,regB,rooms};
+  };
+  const plans=[];
+  if(aptOn){const pl=buildAptPlan();for(let f=0;f<nLevels;f++)plans.push(pl);}else for(let f=0;f<nLevels;f++)plans.push(buildPlan(f));
+  out.plans=plans;out.apt=aptOn?aptCore:null;   // lus seulement pour le débogage
+  const wood=HOUSE_WOODS[Math.floor(R(3)*HOUSE_WOODS.length)],woodFloor=wood===floorC?HOUSE_WOODS[(HOUSE_WOODS.indexOf(wood)+1)%HOUSE_WOODS.length]:wood;
+  const partC=colorMix(wallC,HOUSE_WHITE,.7),stairC=colorShade(floorC,.8),treadC=colorMix(floorC,HOUSE_WHITE,.25);
+  // ---- sols (et dalles d'étage) ----
+  const layRegion=(mask,info,y,ground)=>{
+    const fl=(a,b,sw,sd,yy,col,shape)=>ground?leanL(a,b,sw,sd,yy,P,col,shape,'surface',true):putL(a,b,sw,sd,yy,P,col,shape);   // rez-de-chaussée : sol léger, sans ombre ; dalles d'étage : pièces complètes (leur dessous est le plafond du niveau inférieur)
+    let sizes,tile=info.mode!=='plate';
+    if(info.mode==='plank')sizes=houseSizes(P,true,info.along==='a'?(sw,sd)=>sd===1:(sw,sd)=>sw===1);
+    else if(info.mode==='checker')sizes=houseSizes(P,true,(sw,sd)=>sw<=2&&sd<=2);
+    else if(info.mode==='block')sizes=houseSizes(P,true);
+    else sizes=houseSizes(P,false);
+    if(tile&&!sizes.some(s=>s[0]===1&&s[1]===1)){sizes=houseSizes(P,false);tile=false;}   // pas de tuiles : plaques à tenons
+    const n=mask.length;
+    if(info.mode==='checker'){
+      for(let cl=0;cl<2;cl++){
+        const m=new Uint8Array(n);let any=false;
+        for(let i=0;i<n;i++)if(mask[i]){const a=i%IW,b=(i-a)/IW;if((((a>>1)+(b>>1))&1)===cl){m[i]=1;any=true;}}
+        if(any)packMask(m,IW,ID,sizes,(a,b,sw,sd)=>fl(a,b,sw,sd,y,cl?info.col2:info.col,tile?'TILE:'+sw+'x'+sd:null));
+      }
+      return;
+    }
+    packMask(mask,IW,ID,sizes,(a,b,sw,sd)=>{
+      const col=info.mode==='plank'?colorShade(info.col,[1,.93,.86][(a*7+b*13)%3]):info.col;
+      fl(a,b,sw,sd,y,col,tile?'TILE:'+sw+'x'+sd:null);
+    });
+  };
+  const openingOf=f=>{   // cases de la dalle du niveau f (f ≥ 1) à laisser vides au-dessus de la volée f-1
+    if(aptOn)return aptCore.open;   // immeuble : toute la cage (2 volées + palier de repos) derrière le palier
+    const c0=colsOf(f-1),set=[];
+    for(let b=sb+i0;b<sb+run;b++)for(let a=c0;a<c0+4;a++)set.push(at(a,b));
+    return set;
+  };
+  for(let f=0;f<nLevels;f++){
+    const y=yF(f),pl=plans[f];
+    const reg=lod>0?new Uint8Array(N).fill(1):Uint8Array.from(pl.regB);
+    if(f>0)for(const i of openingOf(f))reg[i]=0;
+    const ids=new Set(reg);ids.delete(0);
+    for(const id of ids){
+      const mask=new Uint8Array(N);for(let i=0;i<N;i++)if(reg[i]===id)mask[i]=1;
+      let info;
+      if(lod>0||id===1)info={mode:lod>0?'plate':'block',col:floorC};
+      else{
+        const kind=pl.rooms[id-2].kind;
+        info=kind==='kitchen'||kind==='bath'?{mode:'checker',col:HOUSE_WHITE,col2:HOUSE_GRAY}:{mode:'plank',col:woodFloor,along:R(10+id)<.5?'a':'b'};
+      }
+      layRegion(mask,info,y,f===0);
+    }
+  }
+  if(lod===0){
+    // ---- cloisons : briques de la hauteur d'un étage, linteau au-dessus des portes (5 rangées libres) ----
+    // Rangées intermédiaires : parois seules (recouvertes dessus et dessous). Dernière rangée : dessus + tenons conservés (visible depuis la trouée de l'escalier) ; linteaux : brique complète (leur dessous se voit depuis la porte).
+    const wallL=(a0,b0,aw,bd,y,col,c)=>c<S-1?leanL(a0,b0,aw,bd,y,H,col,null,'fill'):col===st.trim?putL(a0,b0,aw,bd,y,H,col):leanL(a0,b0,aw,bd,y,H,col,null,'surface');
+    const lensX=cityLens(false),lensZ=cityLens(true),DH=Math.min(6,S-2);   // portes de 6 rangées (comme la porte d'entrée), linteau en bordure puis une rangée de cloison
+    for(let c=0;c<S;c++){
+      const y=yF(0)+c*H;
+      for(let f=0;f<nLevels;f++){
+        const yy=yF(f)+c*H,{wg,dg}=plans[f];
+        for(let b=0;b<ID;b++){   // murs le long de a
+          const col=new Array(IW).fill(-1);
+          for(let a=0;a<IW;a++)if(wg[at(a,b)]===1)col[a]=dg[at(a,b)]?(c<DH?-1:c===DH?st.trim:partC):partC;
+          for(let a=0;a<IW;){const v=col[a];let e=a+1;while(e<IW&&col[e]===v)e++;
+            if(v!==-1){const o2=[];cityFill(a,e,c&1,lensX,o2,v);o2.forEach(p=>wallL(p[0],b,p[1],1,yy,p[2],c));}
+            a=e;}
+        }
+        for(let a=0;a<IW;a++){   // murs le long de b
+          const col=new Array(ID).fill(-1);
+          for(let b=0;b<ID;b++)if(wg[at(a,b)]===2)col[b]=dg[at(a,b)]?(c<DH?-1:c===DH?st.trim:partC):partC;
+          for(let b=0;b<ID;){const v=col[b];let e=b+1;while(e<ID&&col[e]===v)e++;
+            if(v!==-1){const o2=[];cityFill(b,e,c&1,lensZ,o2,v);o2.forEach(p=>wallL(a,p[0],1,p[1],yy,p[2],c));}
+            b=e;}
+        }
+      }
+    }
+    // ---- escaliers + garde-corps ----
+    const box=(a0,b0,aw,bd,y,hh,col,rows=1,tile=false)=>{
+      let sizes=tile?houseSizes(hh,true):[];if(!sizes.length){tile=false;sizes=houseSizes(hh,false);}if(!sizes.length)return;
+      for(let r=0;r<rows;r++){
+        const mask=new Uint8Array(aw*bd).fill(1);
+        packMask(mask,aw,bd,sizes,(i,j,sw,sd)=>leanL(a0+i,b0+j,sw,sd,y+r*hh,hh,col,tile?'TILE:'+sw+'x'+sd:null,'surface'));
+      }
+    };
+    if(aptOn&&nFlights>0){
+      // Escalier d'immeuble : 2 volées par étage, côte à côte autour d'un noyau plein, reliées par un palier de repos au fond de la cage.
+      // Volée A (côté gauche) : de la dalle du niveau jusqu'au palier de repos ; volée B (côté droit) : retour jusqu'à la dalle du niveau suivant.
+      // Les marches sont des briques en porte-à-faux contre le mur de la cage (un étage au-dessus, la volée de l'étage suivant passe 21 plaques plus haut : tête dégagée partout).
+      const {c0,Pd,rows,LAND,rpf}=aptCore,T=Math.round(S*H/P),colA=c0,colB=c0+6,Lt=rpf*rise;
+      const tread=(c,b,tp,yb)=>{
+        if(tp<=3){const nb=Math.floor(tp/3),np=tp%3;let y=yb;for(let j=0;j<nb;j++){leanL(c,b,4,1,y,H,treadC,null,'surface');y+=H;}for(let j=0;j<np;j++){leanL(c,b,4,1,y,P,j===np-1?treadC:stairC,null,'surface');y+=P;}}
+        else leanL(c,b,4,1,yb+(tp-3)*P,H,treadC,null,'surface');
+      };
+      for(let f=0;f<nFlights;f++){
+        const yb=yF(f)+P;
+        for(let i=0;i<rows;i++){tread(colA,Pd+i,(i+1)*rise,yb);tread(colB,Pd+i,T-(i+1)*rise,yb);}
+        box(c0,Pd+rows,10,LAND,yb+(Lt-3)*P,H,stairC);   // palier de repos (une brique d'épaisseur)
+      }
+      const N2=floors*S;   // noyau plein entre les deux volées, du sol au plafond du dernier étage
+      box(c0+4,Pd,2,rows,yF(0)+P,H,partC,N2-1);box(c0+4,Pd,2,rows,yF(0)+P+(N2-1)*H,P,partC,2);
+      // dernier palier : garde-corps devant le vide de la volée montante (la volée B descend, elle reste libre)
+      const yu=yF(nFlights)+P;for(let r=0;r<2;r++)putL(colA,Pd-1,4,1,yu+r*H,H,st.accent);
+    }else if(!aptOn)
+    for(let f=0;f<nFlights;f++){
+      const c0=colsOf(f),yb=yF(f)+P;
+      for(let i=0;i<run;i++){
+        const tp=(i+1)*rise,nb=Math.floor(tp/3),np=tp%3,b=sb+i;let y=yb;
+        for(let j=0;j<nb;j++){leanL(c0,b,4,1,y,H,(np===0&&j===nb-1)?treadC:stairC,null,'surface');y+=H;}
+        for(let j=0;j<np;j++){leanL(c0,b,4,1,y,P,j===np-1?treadC:stairC,null,'surface');y+=P;}
+      }
+      // garde-corps sur la dalle de l'étage : côté ouvert de la trouée et extrémité basse (jamais sur les marches de la volée suivante)
+      const yu=yF(f+1)+P,ao=sideOf(f)?hr-5:hl+5,e0=sb+i0-1,ea=sideOf(f)?hr-5:hl+1,rail=new Uint8Array(N);
+      for(let b=sb+i0;b<sb+run;b++)rail[at(ao,b)]=1;
+      if(e0>=0)for(let a=ea;a<ea+5;a++)rail[at(a,e0)]=1;
+      if(f+1<nFlights){const c1=colsOf(f+1);for(let b=sb;b<sb+run;b++)for(let a=c1;a<c1+4;a++)rail[at(a,b)]=0;}
+      const rs=houseSizes(H,false,(sw,sd)=>sw===1||sd===1);
+      packMask(rail,IW,ID,rs,(a,b,sw,sd)=>putL(a,b,sw,sd,yu,H,st.accent));
+    }
+    // ---- mobilier + lampes ----
+    const FUR=houseFurniture(),lampOk=hasBrickGeo(2,2,P);
+    const lamp=(a,b,f)=>{if(lampOk)putL(a,b,2,2,yF(f)+S*H-P,P,LAMP_ID);};
+    for(let f=0;f<nLevels;f++){
+      const pl=plans[f],occ=Uint8Array.from(pl.occ0),yb=yF(f)+P,lc=((hl+hr)>>1)-1;
+      if(aptOn)lamp(aptCore.c0+4,2,f);else{lamp(lc,2,f);lamp(lc,ID-5,f);}
+      pl.rooms.forEach((rm,ri)=>{
+        const kind=rm.kind,base0=FUR.rooms[kind]||[],rr=n=>R(200+f*97+ri*31+n);
+        // variété : les 2 meubles principaux sont toujours là, les autres tirés au sort puis mélangés ; une grande pièce reçoit un meuble de plus
+        const list=base0.filter((n,i)=>i<2||rr(70+i)<.75);
+        for(let i=list.length-1;i>2;i--){const j=2+Math.floor(rr(90+i)*(i-1));const t=list[i];list[i]=list[j];list[j]=t;}
+        if((rm.a1-rm.a0)*(rm.b1-rm.b0)>=200&&base0.length>2)list.push(base0[2+Math.floor(rr(120)*(base0.length-2))]);
+        const c={wood:HOUSE_WOODS[Math.floor(rr(1)*HOUSE_WOODS.length)],fabric:HOUSE_FABRICS[Math.floor(rr(2)*HOUSE_FABRICS.length)],cabinet:st.accent,books:HOUSE_BOOKS};
+        if(rm.b1-rm.b0>=19){lamp(((rm.a0+rm.a1)>>1)-1,rm.b0+((rm.b1-rm.b0)>>2)-1,f);lamp(((rm.a0+rm.a1)>>1)-1,rm.b1-((rm.b1-rm.b0)>>2)-1,f);}
+        else lamp(((rm.a0+rm.a1)>>1)-1,((rm.b0+rm.b1)>>1)-1,f);
+        list.forEach((name,ii)=>{
+          const it=FUR.items[name],cand=[];if(!it)return;
+          const sides=it.free?['B0','A0']:['B0','B1','A0','A1'];
+          for(const sd of sides){
+            const sw=sd[0]==='A',aw=sw?it.V:it.U,bd=sw?it.U:it.V,m=it.free?1:0;
+            for(let b=rm.b0;b+bd<=rm.b1;b++)for(let a=rm.a0;a+aw<=rm.a1;a++){
+              if(it.free){if(a<rm.a0+2||b<rm.b0+2||a+aw>rm.a1-2||b+bd>rm.b1-2)continue;}
+              else if(sd==='B0'&&b!==rm.b0||sd==='B1'&&b+bd!==rm.b1||sd==='A0'&&a!==rm.a0||sd==='A1'&&a+aw!==rm.a1)continue;
+              let ok=true;
+              for(let j=-m;j<bd+m&&ok;j++)for(let i=-m;i<aw+m;i++){const aa=a+i,bb=b+j;if(aa<0||bb<0||aa>=IW||bb>=ID||occ[at(aa,bb)]){ok=false;break;}}
+              if(!ok)continue;
+              if(it.tall){   // meubles hauts : jamais devant une vitre
+                if((a===0||a+aw===IW)&&overlap(sideG,b,b+bd))continue;
+                if(b===0&&overlap(frontG,a,a+aw))continue;
+                if(b+bd===ID&&overlap(backG,a,a+aw))continue;
+              }
+              cand.push([sd,a,b,aw,bd]);
+            }
+          }
+          if(!cand.length)return;
+          const [sd,a,b,aw,bd]=cand[Math.floor(rr(50+ii)*cand.length)%cand.length];
+          for(let j=0;j<bd;j++)for(let i=0;i<aw;i++)occ[at(a+i,b+j)]=3;
+          if(typeof it.entries==='function'){   // meuble importé depuis le builder : pièces LDraw orientées (face avant +z du build tournée vers la pièce)
+            const fx=sd==='A0'?1:sd==='A1'?-1:0,fz=sd==='B0'?(doorSouth?-1:1):sd==='B1'?(doorSouth?1:-1):0;
+            const list=it.entries(ox+a+aw/2,zOf(b,bd)+bd/2,yb,Math.round(Math.atan2(fx,fz)/(Math.PI/2)));
+            if(list){list.forEach(e=>put(e[0],e[1],e[2],e[3],e[4],e[5],e[6],e[8]));return;}
+          }
+          const f2=(u,v,du,dv,y,hh,col,rows=1,tile=false)=>{
+            let A,B,AW,BD;
+            if(sd==='B0'){A=a+u;B=b+v;AW=du;BD=dv;}
+            else if(sd==='B1'){A=a+u;B=b+it.V-v-dv;AW=du;BD=dv;}
+            else if(sd==='A0'){A=a+v;B=b+u;AW=dv;BD=du;}
+            else{A=a+it.V-v-dv;B=b+u;AW=dv;BD=du;}
+            box(A,B,AW,BD,yb+y,hh,col,rows,tile);
+          };
+          it.draw(f2,c,k2=>hsh(ii*53+k2,(ri*7+f)*17+k2,seed+9300+(x0|0)));
+        });
+      });
+    }
+  }
+  buf.forEach(a=>realPut(...a));
+  out.pieces=buf.length;
+  return out;
+}
+function collectHouse(x0,z0,w,d,base,courses,wallC,roof,k,put,doorSouthArg,lod){
+  const S=HOUSE_STOREY,lensX=cityLens(false),lensZ=cityLens(true),doorSouth=doorSouthArg===undefined?k<.5:doorSouthArg;
+  // Porte : encadrement LDraw 60596 (1 x 4 x 6, voir world-parts.js) dans l'ouverture ; sans lui, ancienne porte de 5 rangées avec vantail ouvert.
+  const frameKey='FRAME:60596:'+(doorSouth?'S':'N'),useFrame=courses>=6&&shapeOk(frameKey),doorH=useFrame?6:Math.min(5,courses-1);
+  const doorHalf=2,st=houseStyle(x0,z0,wallC,roof),plan=cityRoofPlan(x0,z0,w,d),floors=Math.max(1,Math.round(courses/S)),m=w>>1;
+  // sol intérieur + seuil devant la porte (franchir la marche sans sauter)
+  const floorC=CITY_FLOORS[Math.floor(k*CITY_FLOORS.length)%CITY_FLOORS.length];
+  if(lod>=2)cityPlatesInto(x0+1,z0+1,w-2,d-2,base,floorC,put);   // coque vide seulement : sinon le sol (tuiles lisses) est posé par houseInterior()
+  // (plus de plaque de seuil au pas de la porte : l'encadrement de porte suffit)
+  // ---- fenêtres : mêmes positions à chaque étage, une fenêtre centrée au-dessus de la porte ----
+  const frontW=houseWindows(w,true,6),backW=houseWindows(w,false,8),sideW=houseWindows(d-2,false,st.sideGap);
+  const frontUp=frontW.concat([m-2]);
+  const wallDef={
+    N:{L:w,dir:'-z',door:!doorSouth,wins:!doorSouth?frontW:backW,up:!doorSouth?frontUp:backW,corners:true,lens:lensX},
+    S:{L:w,dir:'+z',door:doorSouth,wins:doorSouth?frontW:backW,up:doorSouth?frontUp:backW,corners:true,lens:lensX},
+    W:{L:d-2,dir:'-x',door:false,wins:sideW,up:sideW,corners:false,lens:lensZ},
+    E:{L:d-2,dir:'+x',door:false,wins:sideW,up:sideW,corners:false,lens:lensZ}
+  };
+  const pmOf=c=>lod>0||st.mason==='none'?0:st.mason==='scatter'?.3:st.mason==='ground'?(c<S?.9:0):st.mason==='bands'?(c%2?.9:0):.88;
+  const mk=(id,wins,extra)=>{
+    const wd=wallDef[id];
+    return Object.assign({wallC,trim:st.trim,jamb:st.shutters?st.accent:st.trim,st,wins,door:wd.door,doorH,corners:wd.corners,lens:wd.lens,
+      shape:shapeOk('MASON:'+wd.dir)?'MASON:'+wd.dir:null,pm:pmOf,plinthPm:(lod>0||st.mason==='none'||st.mason==='bands')?0:.85,
+      salt:(x0*7+z0*13+id.charCodeAt(0)*101)|0},extra);
+  };
+  const emit=(id,y,list)=>list.forEach(p=>{
+    if(id==='N'||id==='S')put(p[1],1,H,x0+p[0]+p[1]/2,y,id==='N'?z0+.5:z0+d-.5,p[2],p[3]||null);
+    else put(1,p[1],H,id==='W'?x0+.5:x0+w-.5,y,z0+1+p[0]+p[1]/2,p[2],p[3]||null);
+  });
+  for(let c=0;c<courses;c++){
+    const storey=Math.floor(c/S),r=c%S,last=c===courses-1,baseRow=c===0||last||(r===0&&c>0);
+    // fenêtres : appui (rangée 1), verre (2 à S-3), linteau (S-2) à la hauteur du linteau de la porte ; une rangée de mur au-dessus
+    const lint=S-2,rr=baseRow?0:r===1?1:(r>=2&&r<lint)?2:r===lint?4:0;
+    for(const id of ['N','S','W','E']){
+      const wd=wallDef[id],o=mk(id,storey>0?wd.up:wd.wins);
+      emit(id,base+c*H,houseRow(wd.L,c,rr,baseRow,o,[]));
+    }
+  }
+  // ---- porte : encadrement 60596 posé dans le mur (sans plaque de seuil) ----
+  if(useFrame){
+    const fz=doorSouth?z0+d-.5:z0+.5;
+    put(4,1,6*H,x0+m,base,fz,st.doorC,frameKey);   // seule pièce au pas de la porte : plus de plaques de seuil devant / sous l'ouverture
+  }
+  // ---- repli sans encadrement : vantail ouvert plaqué contre la façade, côté alterné ----
+  else if(doorH>=4&&hasBrickGeo(4,1,H)){
+    const lx=x0+m+(st.leaf>0?5:-5),lz=doorSouth?z0+d+.5:z0-.5;
+    for(let c=0;c<doorH;c++)put(4,1,H,lx,base+c*H,lz,st.doorC,null);
+  }
+  // ---- intérieur : plan en pièces, sols lisses, escaliers, dalles d'étage, mobilier (houseInterior, ci-dessus) ----
+  if(lod<2){
+    try{houseInterior({x0,z0,w,d,base,floors,S,lod,doorSouth,wallC,st,floorC,frontUp,backW,sideW},put);}
+    catch(e){console.error('[Intérieur] génération impossible :',e);cityPlatesInto(x0+1,z0+1,w-2,d-2,base,floorC,put);}
+  }
+  // ---- plafond (couleur des bordures : forme une ligne de corniche) puis toit ----
+  const yr=base+courses*H;
+  cityPlatesInto(x0,z0,w,d,yr,st.trim,put);
+  houseRoof(x0,z0,w,d,yr+P,courses,plan,roof,st,wallC,wallDef,mk,emit,put,lod);
+}
+function houseRoof(x0,z0,w,d,y0,courses,plan,roofC,st,wallC,wallDef,mk,emit,put,lod){
+  const o=1,{alongX,span,len,J}=plan,Dt=span+2*o,Lr=len+2*o;
+  const lat0=(alongX?x0:z0)-o,acr0=(alongX?z0:x0)-o;
+  const widths=[4,3,2,1].filter(n=>['+x','-x','+z','-z'].every(dir=>shapeOk('ROOF:'+ROOF_FILES[n]+':'+dir)));
+  if(!widths.length||J<1){   // repli : pas de pentes chargées → plaques étagées (4 marches de 3 tenons)
+    let y=y0;for(let s=0;s<5;s++){const ins=3*s,ww=w-2*ins,dd=d-2*ins;if(ww<6||dd<6)break;cityPlatesInto(x0+ins,z0+ins,ww,dd,y,roofC,put);y+=P;}
+    return;
+  }
+  const place=(lat,wl,u0,dir,y,col)=>{   // pente de largeur wl, posée à `lat` le long du faîtage et à `u0` en travers
+    const key='ROOF:'+ROOF_FILES[wl]+':'+dir,latC=lat0+lat+wl/2,acrC=acr0+u0+1;
+    if(alongX)put(wl,2,H,latC,y,acrC,col,key);else put(2,wl,H,acrC,y,latC,col,key);
+  };
+  for(let j=0;j<J;j++){
+    const y=y0+j*H,sA=2*j,sB=Dt-2*j-2;
+    for(const [u0,dir] of [[sA,alongX?'-z':'-x'],[sB,alongX?'+z':'+x']]){
+      let pos=0;
+      if(j&1&&widths.includes(2)&&Lr>=6){   // joints décalés : une rangée sur deux commence par une pente de 2
+        place(pos,2,u0,dir,y,hsh(pos*3+j,u0,seed+5500)<.22?st.roofB:roofC);pos+=2;
+      }
+      while(pos<Lr){
+        const rem=Lr-pos,wl=widths.find(n=>n<=rem)||1;
+        if(!widths.includes(wl))break;
+        place(pos,wl,u0,dir,y,hsh(pos*3+j,u0+wl,seed+5500)<.22?st.roofB:roofC);pos+=wl;
+      }
+    }
+  }
+  // faîtage : tuiles lisses sur la crête (ou plaques si les tuiles manquent)
+  const yTop=y0+J*H,capA=2*J-1,capB=Dt-2*J+1;
+  for(let u=capA;u<capB;u++){
+    let pos=0;
+    while(pos<Lr){
+      const rem=Lr-pos,n=[8,6,4,2,1].find(l=>l<=rem&&(hasBrickGeo(l,1,P)||shapeOk('TILE:'+l+'x1')));if(!n)break;
+      const tile=alongX?'TILE:'+n+'x1':'TILE:1x'+n,shape=shapeOk(tile)?tile:null,latC=lat0+pos+n/2,acrC=acr0+u+.5;
+      if(alongX)put(n,1,P,latC,yTop,acrC,st.cap,shape);else put(1,n,P,acrC,yTop,latC,st.cap,shape);
+      pos+=n;
+    }
+  }
+  // cheminée posée sur la crête
+  if(st.chimney&&Lr>=16&&hasBrickGeo(2,2,H)){
+    const latC=lat0+2*Math.round(Lr*st.chimneyAt/2),acrC=acr0+Dt/2,yb=yTop+P;
+    for(let q=0;q<st.chimneyH;q++){if(alongX)put(2,2,H,latC,yb+q*H,acrC,st.chimneyC,null);else put(2,2,H,acrC,yb+q*H,latC,st.chimneyC,null);}
+    if(hasBrickGeo(2,2,P)){const yc=yb+st.chimneyH*H;if(alongX)put(2,2,P,latC,yc,acrC,st.cap,null);else put(2,2,P,acrC,yc,latC,st.cap,null);}
+  }
+  // pignons : triangle de briques entre les deux plans de pente, avec un œil-de-bœuf
+  const gables=alongX?['W','E']:['N','S'];
+  for(let j=0;j<J;j++){
+    const lim=alongX?[2*j,d-2*j-2]:[2*j+1,w-2*j-1];
+    if(lim[1]-lim[0]<2)break;
+    const win=st.gableWin&&j>=1&&j<=4&&(alongX?d-2:w)>=26;
+    for(const id of gables){
+      const wd=wallDef[id],gw=win?[wd.L/2-2]:[];
+      const oo=mk(id,gw,{corners:false,door:false,pm:c=>lod>0||st.mason==='none'||st.mason==='bands'||st.mason==='ground'?0:.3});
+      emit(id,y0+j*H,houseRow(wd.L,courses+j,win?j:0,false,oo,[],lim));
+    }
+  }
+}
 function buildCityBrickBuilding(lot,tier=0){
   collectBuilding(lot.x0-HALF,lot.z0-HALF,lot.w,lot.d,CITY_LEVEL*P,lot.courses,lot.wall,lot.roof,lot.kind,lot.k,
-    (w,d,h,x,y,z,col)=>cityAddBrick(w,d,h,x,y,z,col,tier),lot.doorSouth,tier===0?0:1);   // à distance : dalles seulement (on voit l'intérieur à travers les vitres)
+    (w,d,h,x,y,z,col,shape)=>cityAddBrick(w,d,h,x,y,z,col,tier,shape),lot.doorSouth,tier===0?0:1);   // à distance : dalles seulement (on voit l'intérieur à travers les vitres)
   // Façades répétées (assemblage « façade » du catalogue) plaquées contre les murs extérieurs, autour du joueur seulement.
-  if(tier===0&&window.BrickWorldAssets&&typeof BrickWorldAssets.emitFacades==='function'){
+  if(tier===0&&lot.kind!==2&&window.BrickWorldAssets&&typeof BrickWorldAssets.emitFacades==='function'){   // pas sur les maisons : les piliers + arches y donnaient l'impression d'arcades
     try{BrickWorldAssets.emitFacades(lot,{HALF,base:CITY_LEVEL*P,H,P},tier);}catch(e){console.error('[Façades] erreur :',e);}
   }
 }
@@ -1229,12 +2391,12 @@ function cityPropsEnv(){
 }
 function buildCityBricks(cx,cz,tier=0){   // tous les LOD : seules les pièces et leur résolution changent
   const list=chunkCities(cx,cz);if(!list.length)return;
-  const env=cityPropsEnv(),put=(w,d,h,x,y,z,col)=>cityAddBrick(w,d,h,x,y,z,col,tier);
+  const env=cityPropsEnv(),putDecor=(w,d,h,x,y,z,col,shape)=>cityAddBrick(w,d,h,x,y,z,col,tier,shape,true),putBuilding=(w,d,h,x,y,z,col,shape)=>cityAddBrick(w,d,h,x,y,z,col,tier,shape,false);
   if(window.BrickProps&&BrickProps.cityDecor){
-    for(const c of list){try{BrickProps.cityDecor(env,c,cx,cz,tier,put);}catch(e){console.error('[Décor de ville] erreur :',e);}}
+    for(const c of list){try{BrickProps.cityDecor(env,c,cx,cz,tier,putDecor);}catch(e){console.error('[Décor de ville] erreur :',e);}}
   }
   if(window.BrickWorldAssets&&typeof BrickWorldAssets.cityDecor==='function'){   // après props.js : simple repli si props.js n'a posé aucun asset du catalogue
-    try{BrickWorldAssets.cityDecor(env,cx,cz,tier,put);}catch(e){console.error('[Assets de ville] erreur :',e);}
+    try{BrickWorldAssets.cityDecor(env,cx,cz,tier,putDecor);}catch(e){console.error('[Assets de ville] erreur :',e);}
   }
   const sx=cx*CS,sz=cz*CS;
   for(const c of list){
@@ -1258,7 +2420,7 @@ function decorateChunk(cx,cz,chunk){   // arbres, décor de départ et cactus : 
   for(let z=4;z<CS-4;z++)for(let x=4;x<CS-4;x++){
     const ix=sx+x,iz=sz+z,roll=hsh(ix,iz,seed+101);
     if(roll>=.04)continue;
-    const L=lv[z*CS+x];if(L<1)continue;
+    const L=lv[z*CS+x];if(L<1||isSlopeCell(ix,iz))continue;   // pas de décor sur une pente
     const type=terrainType(ix,iz,L),top=L*P,wx=ix-HALF+.5,wz=iz-HALF+.5,mo=climateAt(wx,wz).moisture;let list=null;
     if(cityInfo(wx,wz))continue;
     if(type===0&&L>=2&&L<=9&&roll<(mo>.5?.004:mo>.38?.002:.0005)){
@@ -1269,13 +2431,14 @@ function decorateChunk(cx,cz,chunk){   // arbres, décor de départ et cactus : 
       const n=2+Math.floor(hsh(ix,iz,seed+104)*3);list=[];
       for(let k=0;k<n;k++)list.push([1,1,H,wx,top+k*H,wz,G.cactus]);
     }
-    if(list)tryBuild(list);
+    if(list)tryBuild(list,true);
   }
 }
 function clearExtensionChunk(chunk){
   chunk.dead=true;chunk.clearing=true;
-  if(chunk.batches){chunk.batches.forEach(m=>{scene.remove(m);if(m.dispose)m.dispose();});chunk.batches.length=0;}   // géométries partagées (geoCache) : jamais libérées ici
+  if(chunk.batches){chunk.batches.forEach(m=>{aoDisposeLow(m);scene.remove(m);const g=m.geometry;if(g&&g.userData&&g.userData.shell){g.attributes={};g.index=null;g.dispose();}if(m.dispose)m.dispose();});chunk.batches.length=0;}   // coquilles : tampons partagés (geoCache), seul le VAO est libéré   // géométries partagées (geoCache) : jamais libérées ici
   chunk.bricks.slice().forEach(removeBrick);
+  if(chunk.meshes.slopeCells){chunk.meshes.slopeCells.forEach(([k,a])=>{if(slopeSurface.get(k)===a)slopeSurface.delete(k);});chunk.meshes.slopeCells=null;}
   chunk.meshes.forEach(disposeMesh);chunk.meshes.length=0;
   if(chunk.heldDecor){disposeMesh(chunk.heldDecor);chunk.heldDecor=null;}
 }
@@ -1297,7 +2460,7 @@ function makeFarDecor(cx,cz,chunk,tier){
   for(let z=4;z<CS-4;z++)for(let x=4;x<CS-4;x++){
     const ix=sx+x,iz=sz+z,roll=hsh(ix,iz,seed+101);
     if(roll>=.04)continue;
-    const L=lv[z*CS+x];if(L<1)continue;
+    const L=lv[z*CS+x];if(L<1||isSlopeCell(ix,iz))continue;   // pas de décor sur une pente
     const type=terrainType(ix,iz,L),top=L*P,wx=ix-HALF+.5,wz=iz-HALF+.5,mo=climateAt(wx,wz).moisture;
     if(cityInfo(wx,wz))continue;
     if(type===0&&L>=2&&L<=9&&roll<(mo>.5?.004:mo>.38?.002:.0005)){
@@ -1345,11 +2508,11 @@ function lodTier(d,cur){
 function syncExtensionChunks(force){
   if(!worldReady)return;
   if(!updateCenter(extCenter,force,.5))return;
-  const fx=extCenter.fx,fz=extCenter.fz,span=Math.ceil(RENDER_RADIUS+LOD_HYST)+1,desired=new Map();
+  const fx=extCenter.fx,fz=extCenter.fz,span=Math.ceil(STREAM_RADIUS+LOD_HYST)+1,desired=new Map();
   for(let dz=-span;dz<=span;dz++)for(let dx=-span;dx<=span;dx++){
     const cx=extCenter.x+dx,cz=extCenter.z+dz;
     const key=cx+','+cz,cur=extensionChunks.get(key),d=Math.hypot(cx+.5-fx,cz+.5-fz);
-    if(d>RENDER_RADIUS+(cur?LOD_HYST:0))continue;
+    if(d>STREAM_RADIUS+(cur?LOD_HYST:0))continue;
     const tier=lodTier(d,cur?cur.tier:-1);
     desired.set(key,{cx,cz,tier,lod:LOD_TIERS[tier].name,distance:d});
   }
@@ -1367,8 +2530,7 @@ function processChunkQueue(ms){
   for(let i=0;i<16&&disposeQueue.length;i++)clearExtensionChunk(disposeQueue.shift());
   do{
     if(waterQueue.length){
-      const j=waterQueue.shift();
-      if(!waterChunks.has(j.key))waterChunks.set(j.key,makeWaterChunk(j.cx,j.cz)||{meshes:[]});
+      waterMaskStep(waterQueue.shift());   // une étape = un chunk de la carte de distance au rivage (voir « Eau »)
     }else if(chunkQueue.length){
 const job=chunkQueue.shift(),old=extensionChunks.get(job.key);
        if(old&&old.tier===job.tier)continue;
@@ -1381,7 +2543,7 @@ const job=chunkQueue.shift(),old=extensionChunks.get(job.key);
          clearExtensionChunk(old);
        }
        if(job.tier===0)decorQueue.push({key:job.key,chunk});
-       loadedThisFrame++;if(loadedThisFrame>=4)break;
+       loadedThisFrame++;if(loadedThisFrame>=((window.__worldLoading||chunkQueue.length>40)?4:2))break;   // PERF : hors chargement, 2 chunks max par image (avant 4) : envois GPU étalés
     }else if(decorQueue.length){
       const j=decorQueue.shift();
       if(j.chunk.dead||extensionChunks.get(j.key)!==j.chunk)continue;
@@ -1394,7 +2556,7 @@ const job=chunkQueue.shift(),old=extensionChunks.get(job.key);
 // Outils de pose : une pièce n'est posée que si elle n'entre ni dans le relief ni dans une autre pièce
 function terrMax(x0,z0,w,d){let m=0;
   for(let ix=Math.floor(x0+HALF+.001);ix<Math.ceil(x0+w+HALF-.001);ix++)for(let iz=Math.floor(z0+HALF+.001);iz<Math.ceil(z0+d+HALF-.001);iz++){
-    const L=cellL(ix,iz);if(L<1)return Infinity;m=Math.max(m,L*P);}
+    const L=cellL(ix,iz);if(L<1)return Infinity;m=Math.max(m,cellTopMax(ix,iz));}
   return m;}
 const fits=(w,d,h,cx,y,cz)=>y>=terrMax(cx-w/2,cz-d/2,w,d)-.001&&!bricksNear(cx-w/2,cz-d/2,cx+w/2,cz+d/2).some(b=>overlap({x:cx,y,z:cz,w,d,h},b));
 function removeBrick(b){
@@ -1428,17 +2590,17 @@ function syncPlacedBricks(desired){
     });
   });
 }
-function tryBuild(list){const added=[];
-  for(const a of list){if(!(a[6]===GLASS_ID||hasBrickGeo(a[0],a[1],a[2]))||!fits(a[0],a[1],a[2],a[3],a[4],a[5])){added.forEach(removeBrick);return false;}added.push(addBrick(...a));}
+function tryBuild(list,noCameraCollision){const added=[];
+  for(const a of list){if(!(a[6]===GLASS_ID||(typeof a[8]==='string'?!!geoCache[a[8]]:hasBrickGeo(a[0],a[1],a[2])))||!fits(a[0],a[1],a[2],a[3],a[4],a[5])){added.forEach(removeBrick);return false;}added.push(addBrick(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],false,noCameraCollision));}
   return true;}
 const markOcc=(ix,iz,r)=>{for(let z=iz-r;z<=iz+r;z++)for(let x=ix-r;x<=ix+r;x++)if(x>=0&&z>=0&&x<GN&&z<GN)occ[z*GN+x]=1;};
 
-function buildHouse(x0,z0,y0,wc,rc,W=40,D=40,floors=1){   // maison de W x D tenons (intérieur (W-2) x (D-2) : 36-44), porte de 6 × 5 briques, fenêtres, toit en gradins
+function buildHouse(x0,z0,y0,wc,rc,W=40,D=40,floors=1){   // maison de W x D tenons (intérieur (W-2) x (D-2) : 36-44) : voir collectHouse()
   const L=[];
-  collectBuilding(x0,z0,W,D,y0,floors*CITY_STOREY,wc,rc,2,.7,(w,d,h,x,y,z,col)=>L.push([w,d,h,x,y,z,col]));
+  collectBuilding(x0,z0,W,D,y0,floors*HOUSE_STOREY,wc,rc,2,.7,(w,d,h,x,y,z,col,shape)=>L.push([w,d,h,x,y,z,col,null,shape||false]));
   if(tryBuild(L))return true;
   L.length=0;   // repli : coque vide si un meuble gêne un relief ou une autre pièce
-  collectBuilding(x0,z0,W,D,y0,floors*CITY_STOREY,wc,rc,2,.7,(w,d,h,x,y,z,col)=>L.push([w,d,h,x,y,z,col]),undefined,2);
+  collectBuilding(x0,z0,W,D,y0,floors*HOUSE_STOREY,wc,rc,2,.7,(w,d,h,x,y,z,col,shape)=>L.push([w,d,h,x,y,z,col,null,shape||false]),undefined,2);
   return tryBuild(L);
 }
 function relax(lock){   // raccord du terrain autour des zones aplanies : pente max d'une plaque (déblai / remblai)
@@ -1479,11 +2641,11 @@ function pickSpawn(){
   markOcc(pick[0],pick[1],3);
 }
 function generateWorld(newSeed){
-  worldReady=false;waterFar.visible=false;
+  worldReady=false;waterFar.visible=false;waterMaskReset();
   extensionChunks.forEach(clearExtensionChunk);extensionChunks.clear();disposeQueue.forEach(clearExtensionChunk);
   chunkQueue=[];decorQueue=[];disposeQueue=[];waterQueue=[];extCenter.x=NaN;waterCenter.x=NaN;resetLevelCache(false);
   startDecor.clear();seed=newSeed;rs=seed;climateCache.clear();bricks.slice().forEach(removeBrick);placedBricks.clear();placedVersion++;occ.fill(0);genTerrain();
-  const lock=new Uint8Array(GN*GN),wallC=Palette.lists.walls,roofC=Palette.lists.roofs,hs=[];
+  const lock=new Uint8Array(GN*GN),wallC=CITY_HOUSE_WALLS,roofC=Palette.lists.roofs,hs=[];
   const nh=1+Math.floor(rnd()*2),ev2=v=>2*Math.floor(v/2);
   for(let h=0;h<nh;h++){
     // intérieur réaliste (36-44 tenons) ; si le relief ne laisse pas assez de place, on essaie des maisons un peu plus petites
@@ -1496,19 +2658,19 @@ function generateWorld(newSeed){
   resetLevelCache(true);   // relief mondial déterministe : les chunks utilisent exactement les mêmes champs
   pickSpawn();classify();
   // Chaque structure est construite pour valider les chevauchements, mémorisée par chunk, puis tout est retiré en fin de génération.
-  const record=mark=>{const bs=bricks.slice(mark);if(!bs.length)return;const key=chunkKeyForWorld(bs[0].x,bs[0].z);let l=startDecor.get(key);if(!l)startDecor.set(key,l=[]);l.push(bs.map(b=>[b.w,b.d,b.h,b.x,b.y,b.z,b.color]));};
-  const plan=list=>{const m=bricks.length;if(!tryBuild(list))return false;record(m);return true;};
+  const record=mark=>{const bs=bricks.slice(mark);if(!bs.length)return;const key=chunkKeyForWorld(bs[0].x,bs[0].z);let l=startDecor.get(key);if(!l)startDecor.set(key,l=[]);l.push(bs.map(b=>[b.w,b.d,b.h,b.x,b.y,b.z,b.color,null,b.shape||false,b.noCameraCollision]));};
+  const plan=list=>{const m=bricks.length;if(!tryBuild(list,true))return false;record(m);return true;};
   hs.forEach(a=>{const m=bricks.length;if(buildHouse(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]))record(m);});
   liteBricks=true;   // rochers, arbres, fleurs : matériau allégé (pièces LDraw)
   let rocks=0;
   for(let t=0;t<400&&rocks<14;t++){const x=2+Math.floor(rnd()*(GN-4)),z=2+Math.floor(rnd()*(GN-4)),i=z*GN+x;
-    if(Lv[i]<3||Ty[i]===1||occ[i])continue;
+    if(Lv[i]<3||Ty[i]===1||occ[i]||isSlopeCell(x,z))continue;
     const cx=x-HALF,cz=z-HALF,y0=terrMax(cx-2,cz-2,4,4);if(!isFinite(y0))continue;
     const dx=rnd()<.5?-1:1,sz=rnd()<.5?-1:1,g=rnd()<.5?G.rockLight:G.rockDark,g2=rnd()<.5?G.rockLight:G.rockDark;
     if(plan([...brickRect(4,4,cx,cz,y0,g,true),[2,4,H,cx+dx,y0+H,cz,g2],[2,2,H,cx+dx,y0+2*H,cz+sz,g]])){rocks++;markOcc(x,z,2);}}
   let trees=0;
   for(let t=0;t<1400&&trees<55;t++){const x=Math.floor(rnd()*GN),z=Math.floor(rnd()*GN),i=z*GN+x,L=Lv[i];
-    if(L<2||occ[i])continue;
+    if(L<2||occ[i]||isSlopeCell(x,z))continue;
     const wx=x-HALF+.5,wz=z-HALF+.5,mo=moist(wx,wz),y0=L*P;let list=null;
     if(Ty[i]===0&&L<=9){
       if(rnd()>(mo>.5?.5:mo>.38?.1:.015))continue;
@@ -1520,7 +2682,7 @@ function generateWorld(newSeed){
     if(list&&plan(list)){trees++;markOcc(x,z,Ty[i]===0?6:2);}}
   let fl=0;const fc=Palette.lists.flowers;
   for(let t=0;t<600&&fl<80;t++){const x=Math.floor(rnd()*GN),z=Math.floor(rnd()*GN),i=z*GN+x,L=Lv[i];
-    if(Ty[i]!==0||L<2||L>7||occ[i])continue;
+    if(Ty[i]!==0||L<2||L>7||occ[i]||isSlopeCell(x,z))continue;
     if(plan([[1,1,P,x-HALF+.5,L*P,z-HALF+.5,fc[Math.floor(rnd()*fc.length)]]]))fl++;}
   liteBricks=false;
   bricks.slice().forEach(removeBrick);   // le décor sera recréé chunk par chunk (startDecor)
@@ -1533,10 +2695,11 @@ function rayTerrain(ray,maxD){
   const o=ray.origin,dr=ray.direction;let pix=-9,piz=-9,py=0;
   for(let t=0;t<maxD;t+=.12){
     const x=o.x+dr.x*t,y=o.y+dr.y*t,z=o.z+dr.z*t,ix=Math.floor(x+HALF),iz=Math.floor(z+HALF),L=cellL(ix,iz);
-    if(L>=1&&y<=L*P){
+    const top=L>=1?terrainSurfaceY(x,z):0;
+    if(L>=1&&y<=top){
       const n=new THREE.Vector3(0,1,0);
-      if(py<=L*P&&(pix!==ix||piz!==iz)){if(pix!==ix)n.set(pix<ix?-1:1,0,0);else n.set(0,0,piz<iz?-1:1);}
-      const p=new THREE.Vector3(x,y,z);if(n.y>.5)p.y=L*P;
+      if(py<=top&&(pix!==ix||piz!==iz)){if(pix!==ix)n.set(pix<ix?-1:1,0,0);else n.set(0,0,piz<iz?-1:1);}
+      const p=new THREE.Vector3(x,y,z);if(n.y>.5)p.y=top;
       return{t,point:p,normal:n};}
     pix=ix;piz=iz;py=y;}
   return null;

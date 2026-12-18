@@ -22,6 +22,18 @@
 //                            `radius` = rayon extérieur en LDU (pneu : à lire dans le .dat) ; sinon mesuré, avec un léger surplus.
 //   windscreen true         pare-brise : hitbox légèrement réduite pour compenser la voxelisation des pièces transparentes.
 //   steering  true | false   volant : poste de conduite d'un véhicule
+//   thruster  true | {power:nombre}
+//                            réacteur (ex. 4868) : un assemblage relié à un volant ET à au moins un réacteur ne roule plus, il VOLE
+//                            comme un vaisseau (voir « VAISSEAU » dans vehicle.js) : Z/S avancer, Q/D pivoter, Espace monter, Maj descendre.
+//                            Le pilote s'assoit devant le volant, comme dans une voiture. Le nez est du côté du volant par rapport aux réacteurs.
+//                            `power` (défaut 1) : puissance ; la vitesse de pointe croît avec la puissance totale et baisse avec la taille.
+//   door      true | {axis:[x,y,z], pivot:[x,y,z], angle:DEGRÉS}
+//                            vantail de porte : E à côté de lui l'ouvre, E de nouveau le referme (voir interaction.js). Il pivote autour d'une
+//                            charnière verticale, du côté libre (ni mur, ni pièce, ni relief, ni joueur dans le passage ; sinon le plus loin du joueur).
+//                            `axis` = direction de la charnière, `pivot` = un point de cette droite, tous deux en coordonnées LDraw du fichier .dat
+//                            (Y vers le bas ; unités LDU). Par défaut : axe [0,1,0] et pivot [0,0,0] (l'origine de la pièce), ce qui convient aux
+//                            vantaux 4181 / 4182. `angle` = ouverture maximale (défaut 90°) ; la porte s'arrête avant si quelque chose la gêne.
+//                            Pour ajouter une porte : lire son .dat, repérer l'axe du cylindre de charnière (ex. 1-4cyli à x=0, z=0) → {door:{pivot:[x,0,z]}}.
 //   connectors [{type,position,…}]  connecteurs ajoutés à la pièce, même format que le champ « connectors » de catalog.json
 //                            (type : stud, socket, bar, clip, wpin, whole, tyre, rim ; position en coordonnées LDraw, « mid » = milieu).
 //                            Ex. un pneu : {type:'tyre',position:['mid','mid','mid']} ; il se pose alors sur une jante qui porte un « rim ».
@@ -31,6 +43,8 @@
 //   has(pièce, nom)     → true si le trait existe et n'est ni false, ni 0, ni vide
 //   define(clé, traits) → ajoute / complète une fiche (clé exacte ou à préfixe « * ») ; les valeurs fusionnent
 //   list()              → [{key, traits}] : toutes les fiches enregistrées ici (pas celles du catalogue)
+//   interactiveKinds(pièce) → ['door', …] : catégories d'objets interactifs (celles de INTERACTIVE ci-dessous) que la pièce possède
+//   INTERACTIVE         → liste des traits qui rendent une pièce utilisable avec E (interaction.js y ajoute ses propres catégories via register())
 // ==========================================================================
 (()=>{
   'use strict';
@@ -56,8 +70,8 @@
     '4624*':{wheel:true},
     "11208":{wheel:true},
     "56902c01":{wheel:true},
-    "66727":{wheel:true}, 
     "4720":{wheel:true},
+    "55981":{wheel:true},
     // Jante 8 x 8 : aussi large que haute, l'axe (Z dans le .dat) ne se devine pas. Son connecteur « rim » reçoit le pneu.
     '74967*':{wheel:{axis:[0,0,1]},connectors:[{type:'rim',position:['mid','mid','mid']}]},
     // Pneu 8/40 x 8 : axe Z, rayon extérieur 18 LDU, alésage 10 LDU (= rayon par défaut d'un connecteur « tyre »).
@@ -71,6 +85,13 @@
     '64453':{windscreen:true},
     '4176':{windscreen:true},
 
+    // ---- Portes (E : ouvrir / fermer) : vantaux de train 1 x 4 x 5, gauche et droit (miroirs). Charnière = l'axe vertical de la pièce (origine du .dat) ----
+    '4181':{door:{axis:[0,1,0],pivot:[0,0,0],angle:90}},
+    '4182':{door:{axis:[0,1,0],pivot:[0,0,0],angle:90}},
+
+    // ---- Réacteurs : un volant relié à une 4868 = un vaisseau (il vole au lieu de rouler) ----
+    '4868*':{thruster:true},
+
     // ---- Volants ----
     '3829c01':{steering:true},
     '3829a':{steering:true},
@@ -78,19 +99,40 @@
   };
   // ======================================================================
 
+  // Traits qui font d'une pièce un objet INTERACTIF (utilisable avec E). Un nouveau type d'objet (coffre, levier, tiroir…) : l'ajouter ici,
+  // puis lui donner un comportement dans interaction.js (Interactions.register).
+  const INTERACTIVE=Object.freeze(['door']);
   const norm=id=>String(id==null?'':id).trim().toLowerCase().replace(/\.dat$/,'');
   const rawIdOf=x=>typeof x==='string'||typeof x==='number'?String(x):String(x&&x.userData&&x.userData.partId||'');
   const exact=new Map(),prefixes=new Map();
+  // Cache : get() est appelé pour chaque pièce posée par les systèmes qui scrutent la scène (indication « E », véhicule…).
+  // Les préfixes triés et les résultats sont mémorisés ; le cache est vidé à chaque define() et toutes les 3 s
+  // (le catalogue peut se charger après le premier appel).
+  const EMPTY=Object.freeze({}),cache=new Map();
+  let sortedPrefixes=[],cacheAt=0;
+  const invalidate=()=>{sortedPrefixes=[...prefixes.keys()].sort((a,b)=>a.length-b.length);cache.clear();};
 
   function check(traits,key){
     if(!traits||typeof traits!=='object'||Array.isArray(traits))throw new TypeError('[Fiches] « '+key+' » : les traits doivent être un objet, ex. {wheel:true}.');
+    const d=traits.door;
+    if(d&&d!==true){
+      const vec=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite);
+      if(typeof d!=='object'||(d.axis!==undefined&&(!vec(d.axis)||!d.axis.some(Boolean)))||(d.pivot!==undefined&&!vec(d.pivot))||(d.angle!==undefined&&!(d.angle>0&&d.angle<=180)))
+        throw new TypeError('[Fiches] « '+key+' » : door doit être true ou {axis:[x,y,z], pivot:[x,y,z], angle:1–180}.');
+    }
+  }
+  function checkThruster(traits,key){
+    const t=traits.thruster;
+    if(!t||t===true)return;
+    if(typeof t!=='object'||(t.power!==undefined&&!(t.power>0)))throw new TypeError('[Fiches] « '+key+' » : thruster doit être true ou {power:nombre > 0}.');
   }
   function define(key,traits){
     const k=norm(key);
     if(!k||k==='*')throw new TypeError('[Fiches] clé de pièce invalide : '+key);
-    check(traits,key);
+    check(traits,key);checkThruster(traits,key);
     const star=k.endsWith('*'),name=star?k.slice(0,-1):k,map=star?prefixes:exact;
     map.set(name,Object.assign({},map.get(name),traits));
+    invalidate();
   }
   Object.keys(TRAITS).forEach(key=>define(key,TRAITS[key]));
 
@@ -107,14 +149,21 @@
   }
 
   function get(piece){
-    const raw=rawIdOf(piece),id=norm(raw);
-    if(!id)return Object.freeze({});
+    const raw=rawIdOf(piece);
+    if(!raw)return EMPTY;
+    const now=Date.now();
+    if(now-cacheAt>3000){cache.clear();cacheAt=now;}
+    const hit=cache.get(raw);
+    if(hit)return hit;
+    const id=norm(raw);
+    if(!id)return EMPTY;
     const merged={};
-    [...prefixes.keys()].filter(p=>id.startsWith(p)).sort((a,b)=>a.length-b.length)
-      .forEach(p=>Object.assign(merged,prefixes.get(p)));
+    for(let i=0;i<sortedPrefixes.length;i++){const p=sortedPrefixes[i];if(id.startsWith(p))Object.assign(merged,prefixes.get(p));}
     if(exact.has(id))Object.assign(merged,exact.get(id));
     Object.assign(merged,catalogTraits(raw,id));
-    return Object.freeze(merged);
+    const out=Object.freeze(merged);
+    cache.set(raw,out);
+    return out;
   }
   const has=(piece,name)=>!!get(piece)[name];
   const list=()=>[
@@ -122,5 +171,7 @@
     ...[...exact].map(([k,v])=>({key:k,traits:Object.assign({},v)}))
   ];
 
-  window.PartTraits=Object.freeze({get,has,define,list});
+  const interactiveKinds=piece=>{const t=get(piece);return INTERACTIVE.filter(k=>!!t[k]);};
+
+  window.PartTraits=Object.freeze({get,has,define,list,interactiveKinds,INTERACTIVE});
 })();

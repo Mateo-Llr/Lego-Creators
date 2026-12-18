@@ -11,7 +11,7 @@ CUSTOM_HEAD_MODELS.forEach(head=>headModelsByFile.set(head.file.toLowerCase(),he
 PRESET_HEADS.forEach(preset=>{
   const key=preset.file.toLowerCase(),existing=headModelsByFile.get(key);
   if(!existing){
-    headModelsByFile.set(key,Object.assign({directory:'heads',customHead:false},preset));
+    headModelsByFile.set(key,Object.assign({directory:preset.directory||(preset.customHead?'custom_heads':'heads'),customHead:!!preset.customHead},preset));
   }else if(preset.customHead){
     const merged=Object.assign({},existing,{customHead:true});
     if(Array.isArray(preset.connectorPosition))merged.connectorPosition=preset.connectorPosition;
@@ -24,26 +24,41 @@ const HAIR_MODELS=(Array.isArray(window.BRICKWORLD_HAIRS)?window.BRICKWORLD_HAIR
 const HELMET_MODELS=(Array.isArray(window.BRICKWORLD_HELMETS)?window.BRICKWORLD_HELMETS:[])
   .filter(helmet=>helmet&&typeof helmet.file==='string'&&/\.dat$/i.test(helmet.file)&&typeof helmet.name==='string'&&helmet.name.trim())
   .map(helmet=>Object.assign({directory:'helmet'},helmet));
-const TORSO_MODELS=[
+// Plusieurs sources historiques peuvent déclarer la même pièce (catalog.js et
+// BRICKWORLD_PRESET_PARTS). Une seule carte par fichier dans les menus.
+function uniquePartModels(models){
+  const seen=new Set();
+  return models.filter(part=>{
+    const key=String(part&&part.file||'').toLowerCase();
+    if(!key||seen.has(key))return false;
+    seen.add(key);return true;
+  });
+}
+const TORSO_MODELS=uniquePartModels([
   {file:'76382.dat',name:'Minifig Torso with Arms and Hands',directory:'body',library:'official'},
   ...((window.BRICKWORLD_PRESET_PARTS&&window.BRICKWORLD_PRESET_PARTS.torsos)||[]),
   ...(Array.isArray(window.BRICKWORLD_TORSOS)?window.BRICKWORLD_TORSOS:[])
-    .filter(torso=>torso&&torso.file!=='76382.dat'&&!(window.BRICKWORLD_PART_MISSING&&window.BRICKWORLD_PART_MISSING(torso.file))&&typeof torso.file==='string'&&/\.dat$/i.test(torso.file)&&typeof torso.name==='string'&&torso.name.trim())
+    .filter(torso=>torso&&torso.file!=='76382.dat'&&!(window.BRICKWORLD_PART_MISSING&&window.BRICKWORLD_PART_MISSING(torso.file,'torsos',torso.directory||'body'))&&typeof torso.file==='string'&&/\.dat$/i.test(torso.file)&&typeof torso.name==='string'&&torso.name.trim())
     .map(torso=>Object.assign({directory:'body'},torso))
-];
-const NECK_MODELS=(Array.isArray(window.BRICKWORLD_NECKWEAR)?window.BRICKWORLD_NECKWEAR:[])
-  .filter(part=>part&&typeof part.file==='string'&&/\.dat$/i.test(part.file)&&typeof part.name==='string'&&part.name.trim())
+]);
+const NECK_MODELS=[...(Array.isArray(window.BRICKWORLD_NECKWEAR)?window.BRICKWORLD_NECKWEAR:[]),...((window.BRICKWORLD_PRESET_PARTS&&window.BRICKWORLD_PRESET_PARTS.necks)||[])]
+  .filter((part,index,list)=>part&&typeof part.file==='string'&&/\.dat$/i.test(part.file)&&typeof part.name==='string'&&part.name.trim()&&list.findIndex(other=>other&&String(other.file).toLowerCase()===String(part.file).toLowerCase())===index)
   .map(part=>Object.assign({directory:'neck'},part));
-const ITEM_MODELS=(Array.isArray(window.BRICKWORLD_ITEMS)?window.BRICKWORLD_ITEMS:[])
-  .filter(item=>item&&typeof item.file==='string'&&/\.dat$/i.test(item.file)&&typeof item.name==='string'&&item.name.trim())
-  .map(item=>Object.assign({directory:'items'},item));
-const LEG_MODELS=[
-  {file:'73200b.dat',name:'Jambes standard',directory:'body',library:'official'},
+// Objets tenus en main (touche I) : uniquement les pistolets de assets/items (la hache n'est plus proposée).
+// Si le catalogue window.BRICKWORLD_ITEMS décrit déjà l'une de ces pièces (nom, point de prise gripConnector…), ses réglages sont conservés.
+const GUN_FILES=['2562.dat','6123.dat','13608.dat','95199.dat'];
+const ITEM_MODELS=GUN_FILES.map(file=>{
+  const catalog=(Array.isArray(window.BRICKWORLD_ITEMS)?window.BRICKWORLD_ITEMS:[])
+    .find(item=>item&&typeof item.file==='string'&&item.file.toLowerCase()===file);
+  return Object.assign({library:'official',name:'Pistolet '+file.replace(/\.dat$/i,'')},catalog||{},{file,directory:'items'});
+});
+const LEG_MODELS=uniquePartModels([
+  {file:'73200b.dat',name:'Jambes standard',directory:'legs',library:'official'},   // dossier assets/legs comme tous les pantalons (avant : 'body', copie du torse par défaut)
   ...((window.BRICKWORLD_PRESET_PARTS&&window.BRICKWORLD_PRESET_PARTS.legs)||[]),
   ...(Array.isArray(window.BRICKWORLD_LEGS)?window.BRICKWORLD_LEGS:[])
     .filter(legs=>legs&&typeof legs.file==='string'&&/\.dat$/i.test(legs.file)&&typeof legs.name==='string'&&legs.name.trim())
     .map(legs=>Object.assign({directory:'legs'},legs))
-];
+]);
 const FACES=HEAD_MODELS.map(head=>head.name);
 const defaultHeadIndex=HEAD_MODELS.findIndex(head=>head.file.toLowerCase()==='3626bp01.dat');
 if(!HEAD_MODELS.length)console.error('[Têtes] Aucun modèle trouvé dans les catalogues de têtes.');
@@ -53,9 +68,19 @@ let faceI=initialHeadIndex,requestedFaceI=initialHeadIndex,characterModelsPromis
     torsoIndex=0,torsoRequest=0,selectedHelmetFile='none',selectedNeckFile='none',neckRequest=0,activeNeckModel=null;
 const headModels=new Map(),headLoads=new Map(),legModels=new Map(),legLoads=new Map(),
     bodyModels=new Map(),bodyLoads=new Map(),neckModels=new Map(),neckLoads=new Map();
+window.characterHasHips=()=>!!(activeLegModel&&activeLegModel.userData&&activeLegModel.userData.hasHipsPlate);   // les jambes actuelles ont-elles une plaque de hanches séparée ?
+window.characterPartMaterials={get hands(){return [bodyHandMaterial];},get hips(){return [hipsPlateMat];},get legs(){return [hipsMat,battleDroidLegMat];}};   // lu par network.js pour recolorer les avatars distants
+// Objet 3D déjà chargé d'une pièce (aperçus du menu : une pièce seule, sans le reste du personnage). null si pas encore chargée.
+window.getCharacterPartObject=(kind,file)=>{
+  if(kind==='torso'){const i=TORSO_MODELS.findIndex(t=>t.file===file),rig=i<0?null:bodyModels.get(i);return rig?rig.group:null;}
+  if(kind==='legs'){const i=LEG_MODELS.findIndex(l=>l.file===file);return i<0?null:(legModels.get(i)||null);}
+  if(kind==='neck')return neckModels.get(file)||null;
+  if(kind==='hair'){const g=hairGroups.get(file);return g&&g.userData.loaded?g:null;}
+  return null;
+};
 window.getCharacterDimensions=()=>{
   // hip : hauteur (repère de la figurine) du pivot des hanches, utile pour asseoir le personnage (voiture, siège…)
-  let hip=1.45;try{hip=(activeLegModel?activeLegModel.position.y:0)+hipsU.uLegPivot.value;}catch(_){}
+  let hip=1.45;try{hip=(activeLegModel?activeLegModel.position.y:0)+(activeLegModel&&activeLegModel.userData.battleDroidLegs?droidLegU:hipsU).uLegPivot.value;}catch(_){}
   return {height:characterHeight,offset:characterLegOffset,hip,waist:torsoBottomY};   // waist : jonction torse/hanches (repère de la figurine), null si inconnue
 };
 // Fait tourner `obj` autour d'un point (repère de son parent) au lieu de son origine : `obj.quaternion` est déjà réglé, `rest` est la
@@ -70,6 +95,9 @@ face.position.set(0,4.275,-.025);
 const backFace=new THREE.Mesh(new THREE.CylinderGeometry(.675,.675,.65,48,1,true,-.4,.8),
   new THREE.MeshBasicMaterial({transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2}));
 backFace.position.set(0,4.275,.025);backFace.rotation.y=Math.PI;
+// Plaque arrière : sans texture, c'est un MeshBasicMaterial BLANC (le « petit carré blanc » derrière la tête). Elle n'est jamais utilisée :
+// elle reste définie pour les appels existants, mais n'est ni rendue ni ajoutée à la scène.
+backFace.visible=false;backFace.material.visible=false;
 let customImg=null,fscale=1;
 function loadFace(file){
   if(!file||!file.type.startsWith('image/'))return;
@@ -114,12 +142,25 @@ async function selectCharacterHead(index,imported=false){
   if(characterModelsPromise)await characterModelsPromise;
   const model=await loadHeadModel(index);
   if(!model||request!==headRequest)return false;
-  try{connectHeadToSupport(model);}catch(error){
-    console.error('[Têtes] Raccord de la tête au cou impossible :',HEAD_MODELS[index].file,error);
-    return false;
-  }
+  const droidTorso=isBattleDroidTorso(TORSO_MODELS[torsoIndex]);
+  const mechanicalHead=HEAD_MODELS[index].file==='30378.dat';
+  const compatible=droidTorso===mechanicalHead;
   headModels.forEach(head=>setVisFp(head,false));
-  setVisFp(model,true);
+  if(compatible){
+    try{connectHeadToSupport(model);}catch(error){
+      console.error('[Têtes] Raccord de la tête au cou impossible :',HEAD_MODELS[index].file,error);
+      return false;
+    }
+    setVisFp(model,true);
+    model.userData.awaitingBattleDroidTorso=false;
+  }else{
+    // Les deux familles de têtes restent sélectionnables pendant les changements
+    // de personnage, mais une tête incompatible attend le torse correspondant.
+    // Cela évite de tenter un raccord mécanique sur un tenon standard (ou inversement).
+    model.visible=false;
+    model.userData.awaitingBattleDroidTorso=mechanicalHead;
+    connectHeadToReferenceTorso(model);
+  }
   faceI=requestedFaceI=imported?FACES.length:index;
   // Les têtes moulées (cheveux/forme intégrés) ne sont pas compatibles avec les casques.
   // Désélectionne aussi le casque actif : le menu et le personnage restent synchronisés.
@@ -177,7 +218,7 @@ function smoothObjNormals(geometry){
 }
 // Animation des jambes sur le maillage LDraw, sans découpe à la jonction.
 const hipsU={uAL:{value:0},uAR:{value:0},uLegMin:{value:1.1},uLegMax:{value:1.7},uLegPivot:{value:1.45}};
-const legPatch=(sh,norm,withEnable=false)=>{Object.assign(sh.uniforms,hipsU);
+const legPatch=(sh,norm,withEnable=false,u=hipsU)=>{Object.assign(sh.uniforms,u);
   if(withEnable)sh.uniforms.uLegEnabled={value:0};
   sh.vertexShader=sh.vertexShader.replace('#include <common>',`#include <common>
 uniform float uAL;uniform float uAR;uniform float uLegMin;uniform float uLegMax;uniform float uLegPivot;${withEnable?'uniform float uLegEnabled;':''}
@@ -226,14 +267,22 @@ window.__brickLegSSAOBeforeRender=function(renderer,scene,camera,geometry,materi
   u.uLegMin.value=s.uLegMin.value;u.uLegMax.value=s.uLegMax.value;u.uLegPivot.value=s.uLegPivot.value;
   material.uniformsNeedUpdate=true;
 };
+// Jambes du droïde : uniformes PROPRES (seuils/pivot de leur géométrie), qui partagent seulement les angles uAL/uAR avec hipsU.
+// Les seuils ne doivent jamais passer par hipsU : ce serait l'état global de toutes les figurines (aperçus du menu compris).
+const droidLegU={uAL:hipsU.uAL,uAR:hipsU.uAR,uLegMin:{value:1.1},uLegMax:{value:1.7},uLegPivot:{value:1.45}};
 const hipsMat=plastic(Palette.defaults.body);hipsMat.onBeforeCompile=sh=>legPatch(sh,true);
-function hipsDepthMaterial(){
+// Jambes mécaniques 30376 : mêmes uniformes d'animation que les jambes classiques, mais pivot et seuils propres au droïde
+// (réglés dans alignLegsToTorso) ; la partie haute (clip + pont) reste fixe, chaque jambe pivote autour de la barre de hanches.
+const battleDroidLegMat=plastic(Palette.defaults.body);battleDroidLegMat.onBeforeCompile=sh=>legPatch(sh,true,false,droidLegU);
+// Plaque de hanches (3815*) : matériau animé identique aux jambes, mais recolorable séparément (menu Personnage > Jambes).
+const hipsPlateMat=plastic(Palette.defaults.body);hipsPlateMat.onBeforeCompile=sh=>legPatch(sh,true);
+function hipsDepthMaterial(u=hipsU){
   const material=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});
-  material.onBeforeCompile=sh=>legPatch(sh,false);
+  material.onBeforeCompile=sh=>legPatch(sh,false,false,u);
   return material;
 }
 // Décalques courbes des faces avant (+Z) et arrière (-Z).
-upperBody.add(face,backFace);drawFace();
+upperBody.add(face);drawFace();
 const mkArm=()=>{const g=new THREE.Group();upperBody.add(g);return g;};
 const legs=[{rotation:{x:0}},{rotation:{x:0}}], arms=[mkArm(),mkArm()];
 const bodyTorsoMaterial=plastic(Palette.defaults.body);
@@ -311,7 +360,7 @@ function processLDrawRequestQueue(){
   const request=ldrawRequestQueue.shift();
   ldrawActiveRequests++;
   lastLDrawRequest=Date.now();
-  fetch(LDRAW_LIBRARY+request.path).then(request.resolve,request.reject).finally(()=>{
+  fetch(LDRAW_LIBRARY+request.path,{cache:LDRAW_LOCAL?'no-store':'default'}).then(request.resolve,request.reject).finally(()=>{
     ldrawActiveRequests--;
     processLDrawRequestQueue();
   });
@@ -421,7 +470,7 @@ async function loadDatModel(asset){
         if(localText!==null){text=localText;rootUrl=LDRAW_LIBRARY+candidate;break;}
       }catch(error){lastRootError=error;}
       if(LDRAW_LOCAL){
-        const remoteUrls=['https://library.ldraw.org/library/'+candidate];
+        const remoteUrls=[];   // library.ldraw.org refuse les requêtes d'un autre site (CORS) : miroir GitHub Pages seulement
         if(candidate.startsWith('official/'))remoteUrls.push('https://erik-larsen.github.io/ldraw/'+candidate.slice('official/'.length));
         for(const url of remoteUrls){
           try{
@@ -452,7 +501,7 @@ async function loadDatModel(asset){
         // non officielle peut exister localement même si son chemin officiel est absent.
         if(!path&&LDRAW_LOCAL){
           for(const candidate of candidates){
-            const remoteUrls=['https://library.ldraw.org/library/'+candidate];
+            const remoteUrls=[];   // library.ldraw.org : bloqué par CORS depuis localhost, inutile d'essayer
             if(candidate.startsWith('official/')){
               remoteUrls.push('https://erik-larsen.github.io/ldraw/'+candidate.slice('official/'.length));
             }
@@ -506,17 +555,25 @@ async function loadDatModel(asset){
   model.userData.ldrawSourceText=text;
   model.userData.ldrawResolvedFiles=Object.fromEntries(resolved);
   if(asset.separateObjects){
-    const instances=ldrawInstances(text);
-    if(model.children.length!==instances.length){
-      throw new Error('Le nombre de sous-pièces LDraw ne correspond pas aux références du modèle.');
+    // Avec separateObjects, LDrawLoader ne crée un groupe enfant QUE pour les sous-fichiers qui ne sont ni « Primitive » ni « Subpart »
+    // (même test que isPrimitiveType du chargeur) : les autres sont fusionnés dans la géométrie du fichier racine, qui devient un maillage
+    // enfant supplémentaire. Les torses imprimés « nus » (973p20, 973prf…) n'ont donc AUCUN groupe : avant, le décompte ne pouvait pas coïncider.
+    const isObjectRef=ref=>{
+      const sourceText=subobjectCache[String(resolved.get(ref)||'').toLowerCase()],header=sourceText&&/^\s*0\s+!LDRAW_ORG\s+(\S+)/m.exec(sourceText);
+      return !header||!(/primitive/i.test(header[1])||header[1]==='Subpart');
+    };
+    const instances=ldrawInstances(text).filter(isObjectRef),groups=model.children.filter(child=>child.isGroup);
+    if(groups.length!==instances.length){
+      throw new Error('Le nombre de sous-pièces LDraw ne correspond pas aux références du modèle ('+groups.length+' groupes pour '+instances.length+' références).');
     }
     model.userData.ldrawPartInstances=instances.map((part,index)=>{
-      model.children[index].userData.ldrawPart=part;
+      groups[index].userData.ldrawPart=part;
       const sourcePath=resolved.get(part);
-      if(sourcePath)model.children[index].userData.ldrawSourceText=subobjectCache[sourcePath.toLowerCase()]||'';
-      model.children[index].userData.legoConnectors=BrickConnectors.detect(model.children[index]);
-      return {part,object:model.children[index]};
+      if(sourcePath)groups[index].userData.ldrawSourceText=subobjectCache[sourcePath.toLowerCase()]||'';
+      groups[index].userData.legoConnectors=BrickConnectors.detect(groups[index]);
+      return {part,object:groups[index]};
     });
+    if(!instances.length)model.userData.legoConnectors=BrickConnectors.detect(model);   // pièce simple : le modèle entier est la pièce
   }
   return model;
 }
@@ -533,10 +590,13 @@ function registerFigureMaterial(material){
 // Chaque AUTRE couleur significative d'une pièce devient une « zone » : le matériau LDraw (partagé par toute la bibliothèque)
 // est cloné pour cette pièce seule, puis recoloré indépendamment. Les réglages sont indexés par « région:fichier ».
 const COLOR_ZONES=new Map(),ZONE_OVERRIDES={},ZONE_MIN_COVERAGE=.02,ZONE_MAX=6;
-const ZONE_KEY_RE=/^(head|hair|helmet|neck|legs|torso|sleeves):[A-Za-z0-9._\- ]{1,60}$/,ZONE_ID_RE=/^c\d{1,4}$/;
+const ZONE_KEY_RE=/^(head|hair|helmet|neck|legs|torso|sleeves|hands):[A-Za-z0-9._\- ]{1,60}$/,ZONE_ID_RE=/^c\d{1,4}$/;
 const zoneHex=color=>color.clone().convertLinearToSRGB().getHex();
 function paintZone(zone,hex){
   if(hex==null)zone.material.color.copy(zone.base);else zone.material.color.copy(lin(hex));
+  if(zone.material.userData&&zone.material.userData.ink){   // noir d'origine : mat ; recoloré : plastique brillant comme les autres couleurs
+    zone.material.envMapIntensity=hex==null?0:LOOK.envMap;zone.material.roughness=hex==null?1:.5;
+  }
   if(typeof flashMaterials!=='undefined'){   // sinon le clignotement d'invincibilité remettrait l'ancienne couleur
     const entry=flashMaterials.find(item=>item.material===zone.material);
     if(entry)entry.color.copy(zone.material.color);
@@ -627,34 +687,38 @@ window.setCharacterZoneOverrides=data=>{
   COLOR_ZONES.forEach(entry=>entry.zones.forEach(zone=>paintZone(zone,zoneOverride(entry.key,zone.id))));
   try{window.dispatchEvent(new CustomEvent('brickworld:zones',{detail:{key:'*'}}));}catch(error){}
 };
+// Noir « encre » : le code LDraw 0 est un gris bleuté foncé (#1B2A34) qui, avec les reflets du plastique, ne rend jamais un vrai noir.
+// Toutes les pièces du corps (tête, torse, bras, mains, jambes, hanches, cou, coiffures, casques) reçoivent donc une copie noire mate de ce matériau.
+const INK_CACHE=new WeakMap();
+function blackInk(source){
+  let ink=INK_CACHE.get(source);
+  if(!ink){
+    ink=source.clone();
+    ink.color.set(0x000000);
+    ink.envMapIntensity=0;
+    ink.roughness=1;
+    ink.metalness=0;
+    ink.userData.ink=true;   // paintZone() lui rend un aspect plastique si le joueur la recolore
+    INK_CACHE.set(source,ink);
+  }
+  return ink;
+}
+const isInkSource=source=>!!(source&&source.userData&&String(source.userData.code)==='0');
 function prepareCharacterModel(object,material){
   const lines=[];
   let meshCount=0;
-  const faceInks=new Map();
   object.traverse(node=>{
     if(node.isLine){lines.push(node);return;}
     if(!node.isMesh)return;
     meshCount++;
-    if(material){
-      const recolor=source=>{
-        if(!source||!source.userData)return source;
-        const code=String(source.userData.code);
-        if(code==='16')return material;
-        if(material===headMaterial&&code==='0'){
-          if(!faceInks.has(source)){
-            const ink=source.clone();
-            ink.color.set(0x000000);
-            ink.envMapIntensity=0;
-            ink.roughness=1;
-            ink.metalness=0;
-            faceInks.set(source,ink);
-          }
-          return faceInks.get(source);
-        }
-        return source;
-      };
-      node.material=Array.isArray(node.material)?node.material.map(recolor):recolor(node.material);
-    }
+    // material : matériau du code 16 (null : on le laisse tel quel, ex. accessoires de cou). Les objets tenus (itemMaterial) gardent leur noir d'origine.
+    const recolor=source=>{
+      if(!source||!source.userData)return source;
+      if(material&&String(source.userData.code)==='16')return material;
+      if(material!==itemMaterial&&isInkSource(source))return blackInk(source);
+      return source;
+    };
+    node.material=Array.isArray(node.material)?node.material.map(recolor):recolor(node.material);
     node.castShadow=node.receiveShadow=true;
   });
   lines.forEach(line=>line.parent.remove(line));
@@ -725,38 +789,649 @@ function reverseGeometryWinding(geometry){
     attribute.needsUpdate=true;
   });
 }
+// ======================================================================================================================
+// OBJET TENU (pistolets, hache…) : UNE seule règle pour tous les objets.
+//   La main est une PINCE de rayon 4 (connecteur « clip ») ; l'objet est serré par une BARRE Ø8 (lue dans le .dat par ldraw-scan.js, sinon détectée par maillage).
+//   1. Prise : l'axe de la pince est MESURÉ sur le maillage de la main (anneau en C : plan par analyse en composantes principales, centre par ajustement
+//      d'un cercle) au lieu d'être déduit des conventions d'un connecteur. La barre de l'objet est posée au centre de l'anneau, son axe dans l'axe de l'anneau.
+//   2. Roulis : la pince peut tourner autour de la barre. On essaie les deux sens de la barre × 24 roulis et on garde la prise où l'objet ne traverse ni la main
+//      ni le bras, puis celle qui, BRAS LEVÉ À L'HORIZONTALE (pose de visée), met le pointeur vers l'avant et la poignée vers le bas.
+//   3. L'objet est ensuite SOLIDAIRE de la main, comme dans la réalité : la main n'est JAMAIS tournée ni inclinée (elle reste emboîtée dans le bras),
+//      l'objet ne bouge pas dans la pince. Au repos le bras pend. En visée, c'est l'ÉPAULE qui oriente tout le bras (3 axes) pour que le pointeur de l'objet
+//      (bouche, pointe) regarde exactement le viseur, poignée vers le bas.
+//   Repli (aucune barre) : placement géométrique d'après les axes de l'objet (mode « free »).
+// ======================================================================================================================
+const GUN_REST_DOWN=.26;   // inclinaison du pointeur vers le bas au repos (rad)
+const _gm=new THREE.Matrix4();
+function gunBasis(a,b){const V=THREE.Vector3,x=a.clone().normalize(),z=new V().crossVectors(x,b).normalize(),y=new V().crossVectors(z,x).normalize();return new THREE.Matrix4().makeBasis(x,y,z);}
+// rotation qui amène le repère (a1,b1) sur le repère (a2,b2) : directions orthonormalisées, a prioritaire
+function gunTurn(a1,b1,a2,b2){return new THREE.Quaternion().setFromRotationMatrix(_gm.multiplyMatrices(gunBasis(a2,b2),gunBasis(a1,b1).transpose()));}
+// directions du haut du corps (bras pendant) → repère de la main
+function neutralHandFrame(hand,pivot){
+  const saved=pivot.rotation.clone();
+  pivot.rotation.set(0,0,0);fig.updateMatrixWorld(true);
+  const upInv=new THREE.Matrix4().copy(upperBody.matrixWorld).invert(),handUp=new THREE.Matrix4().multiplyMatrices(upInv,hand.matrixWorld);
+  pivot.rotation.copy(saved);fig.updateMatrixWorld(true);
+  return handUp.invert();
+}
+function gunRestDirs(neutral){
+  const V=THREE.Vector3,s=Math.sin(GUN_REST_DOWN),c=Math.cos(GUN_REST_DOWN);
+  return{F:new V(0,-s,c).transformDirection(neutral),D:new V(0,-c,-s).transformDirection(neutral)};   // pointeur vers l'avant (un peu vers le bas), bas vers le bas
+}
+// directions de visée (monde) : pointeur = direction de la caméra, bas = le bas du monde perpendiculaire à la visée
+function gunAimDirs(){
+  const V=THREE.Vector3;
+  const F=new V(-Math.sin(yaw)*Math.cos(pitch),-Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch)).normalize();
+  const D=new V(0,-1,0);D.addScaledVector(F,-D.dot(F));
+  if(D.lengthSq()<1e-4)D.set(Math.sin(yaw),0,Math.cos(yaw));
+  return{F,D:D.normalize()};
+}
+
+// ---------- Géométrie de l'objet : pointeur (bouche, pointe) et bas (poignée) ----------
+//   · axe du pointeur = la plus grande dimension ; axe du bas = celui des deux autres dont les extrémités ont les sections (le long du pointeur) les plus différentes ;
+//   · le bas est l'extrémité à la section la plus étroite (poignée) ; le pointeur est l'extrémité du grand axe la plus éloignée de la prise.
+function analyzeGunGeometry(model){
+  const V=THREE.Vector3;
+  model.updateMatrixWorld(true);
+  const inv=new THREE.Matrix4().copy(model.matrixWorld).invert(),m4=new THREE.Matrix4(),pts=[],tmp=new V();
+  model.traverse(node=>{
+    if(!node.isMesh||!node.geometry||!node.geometry.attributes.position)return;
+    const pos=node.geometry.attributes.position,step=Math.max(1,Math.floor(pos.count/4000));
+    m4.multiplyMatrices(inv,node.matrixWorld);
+    for(let i=0;i<pos.count;i+=step)pts.push(tmp.fromBufferAttribute(pos,i).applyMatrix4(m4).clone());
+  });
+  if(pts.length<4)return null;
+  const lb=new THREE.Box3().setFromPoints(pts),size=lb.getSize(new V()),center=lb.getCenter(new V()),axes=['x','y','z'];
+  const order=[0,1,2].sort((p,q)=>size[axes[q]]-size[axes[p]]),ab=axes[order[0]];
+  const span=(ah,a,b,axis)=>{const lo=lb.min[ah],range=(lb.max[ah]-lo)||1;let mn=Infinity,mx=-Infinity;
+    for(const p of pts){const t=(p[ah]-lo)/range;if(t>=a&&t<=b){if(p[axis]<mn)mn=p[axis];if(p[axis]>mx)mx=p[axis];}}return mx>=mn?[mn,mx]:null;};
+  const contrast=ah=>{const l=span(ah,0,.3,ab),h=span(ah,.7,1,ab);if(!l||!h)return{ratio:1,low:true};
+    const el=l[1]-l[0],eh=h[1]-h[0];return{ratio:Math.min(el,eh)/(Math.max(el,eh)||1),low:el<=eh};};
+  const c1=contrast(axes[order[1]]),c2=contrast(axes[order[2]]);
+  let ah=axes[order[1]],ch=c1;
+  if(c2.ratio<c1.ratio-.08){ah=axes[order[2]];ch=c2;}
+  const at=axes.find(a=>a!==ab&&a!==ah);
+  let handleLow=ch.low;
+  if(ch.ratio>.9){let mean=0;for(const p of pts)mean+=p[ah];handleLow=mean/pts.length>=center[ah];}
+  const lo=lb.min[ah],range=(lb.max[ah]-lo)||1,band=handleLow?[0,.4]:[.6,1],hb=span(ah,band[0],band[1],ab),ht=span(ah,band[0],band[1],at);
+  const grip=new V();   // milieu estimé de la poignée (sert seulement au repli sans barre)
+  grip[ab]=hb?(hb[0]+hb[1])/2:center[ab];grip[at]=ht?(ht[0]+ht[1])/2:center[at];grip[ah]=handleLow?lo+.2*range:lb.max[ah]-.2*range;
+  // axes pour une prise donnée : le pointeur s'éloigne de la prise
+  const axesForBBox=g=>{
+    const sb=(lb.max[ab]-g[ab])>=(g[ab]-lb.min[ab])?1:-1,eB=new V(),eH=new V();eB[ab]=sb;eH[ah]=handleLow?-1:1;
+    const muzzle=center.clone();muzzle[ab]=sb>0?lb.max[ab]:lb.min[ab];muzzle[ah]=handleLow?lb.max[ah]-.25*range:lb.min[ah]+.25*range;
+    return{eB,eH,muzzle};
+  };
+  const stride=Math.max(1,Math.floor(pts.length/600));
+  // Axes d'une prise donnée. Avec la BARRE tenue (axe + longueur lus dans le .dat), l'axe du pointeur n'est plus deviné sur la boîte englobante
+  // (qui prenait la poignée pour le canon du 2562 : 42 de haut contre 39 de long) :
+  //   · barre longue (≥ 64 LDU, ou ≥ 60 % de la plus grande dimension) = arme d'hast : le pointeur est l'axe de la barre, côté le plus éloigné de la prise ;
+  //   · sinon pistolet : le pointeur est PERPENDICULAIRE à la barre (la poignée), côté le plus éloigné de la prise ; le bas est le long de la barre, côté le plus court.
+  const axesFor=(g,bar)=>{
+    const old=axesForBBox(g);
+    if(!bar||!Array.isArray(bar.axis)||bar.axis.length!==3)return old;
+    const a=new V(...bar.axis).normalize(),L=bar.length||bar.depth||0,longest=Math.max(size.x,size.y,size.z),rel=new V();
+    const ext=d=>{let lo=Infinity,hi=-Infinity;for(const p of pts){const t=rel.copy(p).sub(g).dot(d);if(t<lo)lo=t;if(t>hi)hi=t;}return[lo,hi];};
+    const pole=L>=64||L>=.6*longest;
+    let eB,eH;
+    if(pole){
+      const e=ext(a);eB=a.clone().multiplyScalar(e[1]>=-e[0]?1:-1);
+      eH=old.eH.clone().addScaledVector(eB,-old.eH.dot(eB));
+      if(eH.lengthSq()<.04){const c=Math.abs(eB.x)<.9?new V(1,0,0):new V(0,1,0);eH=c.addScaledVector(eB,-c.dot(eB));}
+      eH.normalize();
+    }else{
+      let best=null;
+      for(const c of [new V(1,0,0),new V(0,1,0),new V(0,0,1)]){
+        const d=c.clone().addScaledVector(a,-c.dot(a));if(d.lengthSq()<.25)continue;d.normalize();
+        const e=ext(d),far=Math.max(e[1],-e[0]);
+        if(!best||far>best.far+1e-6)best={d,far,sign:e[1]>=-e[0]?1:-1};
+      }
+      if(!best)return old;
+      eB=best.d.multiplyScalar(best.sign);
+      const e=ext(a);eH=a.clone().multiplyScalar(e[1]<=-e[0]?1:-1);   // bas = côté de la barre le plus court (la crosse), le corps de l'arme est de l'autre côté
+    }
+    const tip=ext(eB)[1],muzzle=center.clone();
+    muzzle.addScaledVector(eB,tip-rel.copy(center).sub(g).dot(eB));
+    const eh=ext(eH);muzzle.addScaledVector(eH,eh[0]+.25*(eh[1]-eh[0])-rel.copy(muzzle).sub(g).dot(eH));
+    return{eB,eH,muzzle,pole};
+  };
+  return{lb,center,size,grip,axesFor,samples:pts.filter((p,i)=>i%stride===0)};
+}
+
+// ---------- Choix de la prise : sens de la barre × roulis, sans traverser la main ----------
+// Points de la main dans son repère (sans l'objet).
+function handSamples(hand){
+  const inv=new THREE.Matrix4().copy(hand.matrixWorld).invert(),m4=new THREE.Matrix4(),pts=[],tmp=new THREE.Vector3();
+  hand.traverse(node=>{
+    if(!node.isMesh||!node.geometry||!node.geometry.attributes.position)return;
+    const pos=node.geometry.attributes.position,step=Math.max(1,Math.floor(pos.count/500));
+    m4.multiplyMatrices(inv,node.matrixWorld);
+    for(let i=0;i<pos.count;i+=step)pts.push(tmp.fromBufferAttribute(pos,i).applyMatrix4(m4).clone());
+  });
+  return pts;
+}
+// Nombre de points de l'objet qui touchent la main, hors de la barre elle-même (là où la pince la serre).
+function gunHandOverlap(model,handPts,barAxisHand,barCenterHand,samples){
+  const V=THREE.Vector3,p=new V(),rel=new V(),R2=3.5*3.5,BAR2=7*7;let n=0;
+  for(const s of samples){
+    p.copy(s).applyMatrix4(model.matrix);
+    rel.copy(p).sub(barCenterHand);rel.addScaledVector(barAxisHand,-rel.dot(barAxisHand));
+    if(rel.lengthSq()<BAR2)continue;   // c'est la barre / sa poignée
+    for(const h of handPts){if(p.distanceToSquared(h)<R2){n++;break;}}
+  }
+  return n;
+}
+// Fait tourner l'objet autour de l'axe de la barre (rotation libre de la pince), centre de la barre immobile.
+function rollGunAboutBar(model,bar,angle){
+  const V=THREE.Vector3,a=new V(...bar.axis).transformDirection(model.matrix),pc=new V(...bar.position).applyMatrix4(model.matrix);
+  const q=new THREE.Quaternion().setFromAxisAngle(a,angle);
+  model.quaternion.premultiply(q);model.position.sub(pc).applyQuaternion(q).add(pc);model.updateMatrix();
+}
+
+// ---------- Repli : placement géométrique (aucune barre / aucun connecteur compatible) ----------
+function gunQuatFor(model,handInv,worldF,worldD){
+  const g=model.userData.gun;
+  const Fh=worldF.clone().transformDirection(handInv),Dh=worldD.clone().transformDirection(handInv);
+  return gunTurn(g.eB.clone().multiply(model.scale),g.eH.clone().multiply(model.scale),Fh,Dh);
+}
+function placeGun(model,q){
+  const g=model.userData.gun;
+  model.quaternion.copy(q);
+  model.position.copy(g.grip).multiply(model.scale).applyQuaternion(q).negate().add(g.gripHand);   // le milieu de la poignée reste dans la main
+  model.updateMatrix();
+}
+function orientHeldGun(hand,model,gripHand){
+  const side=characterHands.indexOf(hand),pivot=side>=0?arms[side]:null;
+  if(!pivot)return;
+  fig.updateMatrixWorld(true);
+  const geo=analyzeGunGeometry(model);if(!geo)return;
+  const grip=geo.grip.clone(),bar=model.userData.gripBar;
+  if(bar&&Array.isArray(bar.center))grip.set(...bar.center);   // la barre lue dans le .dat remplace l'estimation de la poignée
+  const ax=geo.axesFor(grip);
+  model.userData.muzzleLocal=ax.muzzle;
+  model.userData.gun={mode:'free',grip,eB:ax.eB,eH:ax.eH,gripHand:gripHand.clone(),restQuat:null,atRest:false};
+  const rest=gunRestDirs(neutralHandFrame(hand,pivot));
+  model.userData.gun.restQuat=gunTurn(ax.eB.clone().multiply(model.scale),ax.eH.clone().multiply(model.scale),rest.F,rest.D);
+  placeGun(model,model.userData.gun.restQuat);model.userData.gun.atRest=true;
+  model.updateMatrixWorld(true);
+}
+
+// ---------- Prise par la pince : mouvements autorisés (angle du bras, rotation du poignet sur son axe, roulis dans la pince) ----------
+// Axe et centre de rotation du poignet : le « minifig-wrist-post » de la main (position/axe dans le repère de la main).
+function wristPostOf(hand){
+  const post=(hand.userData.legoConnectors||[]).find(c=>c.name==='minifig-wrist-post');
+  if(!post||!Array.isArray(post.axis))return null;
+  return{axis:new THREE.Vector3(...post.axis).normalize(),pos:new THREE.Vector3(...(post.position||[0,0,0]))};
+}
+const _cqa=new THREE.Quaternion(),_cqq=new THREE.Quaternion(),_cqt=new THREE.Quaternion(),_cqd=new THREE.Quaternion(),_cvb=new THREE.Vector3(),_cvh=new THREE.Vector3();
+const POLE_REST_WEIGHT=2;   // poids (rad) du pointeur « vers l'avant au repos » pour les armes d'hast
+const _angle=(u,v)=>Math.acos(Math.max(-1,Math.min(1,u.dot(v))));
+// Erreur d'orientation de l'objet pour (angle du bras alpha, rotation du poignet theta, roulis dphi) : écart du pointeur à la cible + 0,4 × écart du bas + petite préférence pour les mouvements courts.
+//   rotation monde de l'objet = Rot(axe épaule, alpha) · Q0 · Rot(axe poignet, theta) · Rot(axe barre, dphi)
+function clipGunCost(c,alpha,theta,dphi){
+  const q=_cqq.setFromAxisAngle(c.axisW,alpha).multiply(c.Q0);
+  if(c.postAxis)q.multiply(_cqt.setFromAxisAngle(c.postAxis,theta));
+  q.multiply(_cqd.setFromAxisAngle(c.aH,dphi));
+  _cvb.copy(c.B0).applyQuaternion(q);_cvh.copy(c.H0).applyQuaternion(q);
+  return _angle(_cvb,c.F)+.4*_angle(_cvh,c.D)+.25*Math.abs(alpha-c.alpha0)+.15*Math.abs(theta)+.04*Math.abs(dphi);
+}
+// Applique (rotation du poignet, roulis) : la barre reste dans la pince, la main reste emboîtée dans le bras (rotation autour de l'axe du poignet seulement).
+function applyClipState(model,hand,g,theta,dphi){
+  model.position.copy(g.baseP);model.quaternion.copy(g.baseQ);model.scale.copy(g.baseS);model.updateMatrix();
+  if(Math.abs(dphi)>1e-6)rollGunAboutBar(model,g.bar,dphi);
+  hand.quaternion.copy(g.wristQ);hand.position.copy(g.wristP);
+  if(g.post&&Math.abs(theta)>1e-6){
+    hand.quaternion.multiply(_cqt.setFromAxisAngle(g.post.axis,theta));
+    if(g.post.pos.lengthSq()>1e-8){   // le centre de rotation reste en place (cas d'un poignet décalé de l'origine de la main)
+      const w=g.post.pos.clone().multiply(hand.scale);
+      hand.position.add(w.clone().applyQuaternion(g.wristQ)).sub(w.clone().applyQuaternion(hand.quaternion));
+    }
+  }
+  hand.updateMatrix();
+}
+
+// Pose de l'objet pour l'image courante : k = 0 (repos) … 1 (visée complète).
+function poseHeldGun(model,hand,k){
+  const g=model&&model.userData.gun;if(!g)return;
+  const e=k*k*(3-2*k);
+  if(g.mode==='clip'){
+    const pivot=arms[characterHands.indexOf(hand)];
+    if(k<=.001){   // repos : main et objet au poignet d'origine, bras libre (pendant / balancement)
+      if(!g.atRest){applyClipState(model,hand,g,0,0);g.atRest=true;}
+      if(pivot.rotation.y!==0)pivot.rotation.y=0;
+      return;
+    }
+    g.atRest=false;
+    // 1) bras tel que l'animation l'a posé (y remis à zéro : il n'appartient qu'à la visée)
+    pivot.rotation.y=0;
+    const qAnimated=pivot.quaternion.clone();
+    // 2) directions de l'objet dans le repère du parent de l'épaule, bras à l'identité et main non tournée
+    pivot.rotation.set(0,0,0);hand.quaternion.copy(g.wristQ);hand.position.copy(g.wristP);hand.updateMatrix();hand.updateWorldMatrix(true,false);
+    const parentInv=pivot.parent.getWorldQuaternion(new THREE.Quaternion()).invert(),aim=gunAimDirs();
+    const Bp=g.B0.clone().transformDirection(hand.matrixWorld).applyQuaternion(parentInv),Hp=g.H0.clone().transformDirection(hand.matrixWorld).applyQuaternion(parentInv);
+    const target=gunTurn(Bp,Hp,aim.F.clone().applyQuaternion(parentInv),aim.D.clone().applyQuaternion(parentInv));   // rotation d'épaule : pointeur → viseur, bas → bas
+    const recoil=window.Shooter?Shooter.recoil:0;
+    if(recoil>0)target.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0),-.18*recoil));
+    pivot.quaternion.copy(qAnimated).slerp(target,e);
+    applyClipState(model,hand,g,0,0);   // la main reste dans sa position d'origine : jamais tournée
+    return;
+  }
+  if(!g.restQuat)return;
+  if(k<=.001){if(!g.atRest){placeGun(model,g.restQuat);g.atRest=true;}return;}
+  g.atRest=false;
+  hand.updateWorldMatrix(true,false);
+  const handInv=new THREE.Matrix4().copy(hand.matrixWorld).invert(),aim=gunAimDirs();
+  placeGun(model,new THREE.Quaternion().copy(g.restQuat).slerp(gunQuatFor(model,handInv,aim.F,aim.D),e));
+}
+// La main au repos (poignet d'origine) : à rétablir quand on range / change d'objet.
+function resetWrist(){
+  const hand=characterHands[0];
+  if(hand&&hand.userData.wristRest){hand.quaternion.copy(hand.userData.wristRest);if(hand.userData.wristRestPos)hand.position.copy(hand.userData.wristRestPos);hand.updateMatrix();}
+}
+
+// ---------- Mesure de la pince sur le maillage de la main ----------
+// Valeurs/vecteurs propres d'une matrice symétrique 3×3 (Jacobi).
+function symmetricEigen3(m){
+  const a=[[m[0],m[1],m[2]],[m[1],m[3],m[4]],[m[2],m[4],m[5]]],v=[[1,0,0],[0,1,0],[0,0,1]];
+  for(let sweep=0;sweep<24;sweep++){
+    let off=0;for(let i=0;i<3;i++)for(let j=i+1;j<3;j++)off+=a[i][j]*a[i][j];
+    if(off<1e-18)break;
+    for(let p=0;p<2;p++)for(let q=p+1;q<3;q++){
+      if(Math.abs(a[p][q])<1e-14)continue;
+      const theta=(a[q][q]-a[p][p])/(2*a[p][q]),t=Math.sign(theta||1)/(Math.abs(theta)+Math.sqrt(theta*theta+1)),c=1/Math.sqrt(t*t+1),s=t*c;
+      for(let k=0;k<3;k++){const akp=a[k][p],akq=a[k][q];a[k][p]=c*akp-s*akq;a[k][q]=s*akp+c*akq;}
+      for(let k=0;k<3;k++){const apk=a[p][k],aqk=a[q][k];a[p][k]=c*apk-s*aqk;a[q][k]=s*apk+c*aqk;}
+      for(let k=0;k<3;k++){const vkp=v[k][p],vkq=v[k][q];v[k][p]=c*vkp-s*vkq;v[k][q]=s*vkp+c*vkq;}
+    }
+  }
+  const out=[0,1,2].map(i=>({value:a[i][i],vector:new THREE.Vector3(v[0][i],v[1][i],v[2][i]).normalize()}));
+  return out.sort((x,y)=>x.value-y.value);   // du plus petit au plus grand
+}
+// Prises EXACTES des mains connues (repère de la pièce LDraw). 3820.dat, en-tête : « The centre of the grip is at x, y -.8229, z -9.8948 » et « The Hand angle is 14.5 degrees » :
+// l'axe de la prise (axe du cylindre de la main) est Y incliné de 14,5° autour de X. Le maillage ne permet pas de le retrouver : aucun anneau plan ni de rayon 4 (mesuré sur la pièce).
+const HAND_GRIPS=[{re:/^3820/i,center:[0,-.8229,-9.8948],axis:[0,Math.cos(14.5*Math.PI/180),Math.sin(14.5*Math.PI/180)]}];
+const CLIP_SNAP_DEG=12;   // tolérance (°) pour caler la normale mesurée de la pince sur un axe exact de la main ; 0 = désactivé
+// Anneau de la pince (repère de la main) : { center, normal } ; normal = axe de la barre qui passe dans la pince (signe arbitraire).
+function clipFrameOf(hand,handGrip){
+  const V=THREE.Vector3;
+  hand.updateWorldMatrix(true,true);
+  const inv=new THREE.Matrix4().copy(hand.matrixWorld).invert(),m4=new THREE.Matrix4(),all=[],tmp=new V();
+  hand.traverse(node=>{
+    if(!node.isMesh||!node.geometry||!node.geometry.attributes.position)return;
+    const pos=node.geometry.attributes.position,step=Math.max(1,Math.floor(pos.count/6000));
+    m4.multiplyMatrices(inv,node.matrixWorld);
+    for(let i=0;i<pos.count;i+=step)all.push(tmp.fromBufferAttribute(pos,i).applyMatrix4(m4).clone());
+  });
+  const known=HAND_GRIPS.find(g=>g.re.test(String(hand.userData.ldrawPart||'')));
+  if(known){
+    console.info('[Item] Pince de la main '+hand.userData.ldrawPart+' : prise exacte de l’en-tête LDraw (axe incliné de 14,5°).');
+    return{center:new V(...known.center),normal:new V(...known.axis).normalize(),points:0,radius:0,exact:true};
+  }
+  const hasPos=Array.isArray(handGrip.position)&&handGrip.position.length===3&&handGrip.position.every(Number.isFinite);
+  const c0=hasPos?new V(...handGrip.position):(all.length?new THREE.Box3().setFromPoints(all).getCenter(new V()):null);
+  if(!c0)return null;
+  const baseR=Math.max(8,(handGrip.radius||4)*3.5);
+  for(const R of [baseR*.75,baseR,baseR*1.2,baseR*1.6]){   // anneau = sommets proches du point de serrage ; on élargit tant que ce n'est pas assez plan / fourni
+    const near=all.filter(p=>p.distanceTo(c0)<R);
+    if(near.length<40)continue;
+    const mean=near.reduce((s,p)=>s.add(p),new V()).multiplyScalar(1/near.length);
+    let xx=0,xy=0,xz=0,yy=0,yz=0,zz=0;
+    for(const p of near){const d=p.clone().sub(mean);xx+=d.x*d.x;xy+=d.x*d.y;xz+=d.x*d.z;yy+=d.y*d.y;yz+=d.y*d.z;zz+=d.z*d.z;}
+    const eig=symmetricEigen3([xx,xy,xz,yy,yz,zz]);
+    if(eig[0].value>eig[1].value*.35)continue;   // pas assez plan : ce n'est pas un anneau isolé
+    const nMeasured=eig[0].vector;
+    // 1) NORMALE : l'ACP sur des sommets mêlés au reste de la main est biaisée de quelques degrés (c'est ce qui inclinait toute l'arme).
+    //    Les pièces LDraw sont modélisées alignées sur leurs axes : si la normale mesurée est à moins de CLIP_SNAP_DEG d'un axe de la main
+    //    (axe du connecteur déclaré, sinon X / Y / Z), on prend cet axe exact. Sinon la mesure est conservée (pince volontairement inclinée).
+    let n=nMeasured.clone(),snapDeg=null;
+    if(CLIP_SNAP_DEG>0){
+      const cands=[];
+      if(Array.isArray(handGrip.axis)&&handGrip.axis.length===3&&handGrip.axis.every(Number.isFinite)&&new V(...handGrip.axis).lengthSq()>1e-6)cands.push(new V(...handGrip.axis).normalize());
+      cands.push(new V(1,0,0),new V(0,1,0),new V(0,0,1));
+      let bestC=null,bestA=Infinity;
+      for(const c of cands){const ang=Math.acos(Math.min(1,Math.abs(c.dot(nMeasured))))*180/Math.PI;if(ang<bestA-1e-6){bestA=ang;bestC=c;}}
+      snapDeg=bestA;
+      if(bestC&&bestA<=CLIP_SNAP_DEG){n=bestC.clone();if(n.dot(nMeasured)<0)n.negate();}
+    }
+    // repère du plan de l'anneau, orthonormé autour de la normale retenue
+    let u=eig[2].vector.clone().addScaledVector(n,-eig[2].vector.dot(n));if(u.lengthSq()<1e-8)u=new V(n.y||n.z?1:0,0,n.y||n.z?0:1).addScaledVector(n,-n.x);
+    u.normalize();const w=new V().crossVectors(n,u).normalize();
+    // 2) CENTRE : détection de cercle (Hough) dans le plan, sur la face intérieure de la pince (rayon = rayon de la barre serrée).
+    //    L'ancien ajustement de Kåsa mêlait aux points de l'anneau ceux du reste de la main et pouvait se décaler de plusieurs LDU
+    //    (l'anneau n'a que 4 LDU de rayon) : l'arme passait à côté du centre de la pince.
+    const rho0=handGrip.radius||4,pts2=near.map(p=>{const d=p.clone().sub(c0);return[d.dot(u),d.dot(w)];});
+    const score=(cx,cy,rho)=>{let k=0;for(const q of pts2){if(Math.abs(Math.hypot(q[0]-cx,q[1]-cy)-rho)<.35)k++;}return k;};
+    let best={k:-1,cx:0,cy:0,rho:rho0};
+    for(let rho=rho0-.6;rho<=rho0+.61;rho+=.2)for(let cx=-3;cx<=3.001;cx+=.25)for(let cy=-3;cy<=3.001;cy+=.25){const k=score(cx,cy,rho);if(k>best.k)best={k,cx,cy,rho};}
+    const k0=score(0,0,rho0);
+    let center=c0.clone(),fitted=false;
+    if(best.k>=20&&best.k>=k0*1.25){center=c0.clone().addScaledVector(u,best.cx).addScaledVector(w,best.cy);fitted=true;}
+    console.info('[Item] Anneau de la pince : normale mesurée à '+(snapDeg===null?'?':snapDeg.toFixed(1))+'° de l’axe le plus proche'+
+      (snapDeg!==null&&snapDeg<=CLIP_SNAP_DEG?' → calée dessus':' → conservée')+' ; centre '+(fitted?'recalé de '+Math.hypot(best.cx,best.cy).toFixed(2)+' LDU (score '+best.k+' contre '+k0+')':'= point de serrage du connecteur')+'.');
+    return{center,normal:n.clone(),points:near.length,radius:R,snapDeg,fitted};
+  }
+  // Aucun anneau plan mesurable : on prend le connecteur de la pince tel quel (axe + position) plutôt que de renoncer à la prise.
+  if(hasPos&&Array.isArray(handGrip.axis)&&handGrip.axis.length===3&&handGrip.axis.every(Number.isFinite)&&new V(...handGrip.axis).lengthSq()>1e-6){
+    console.warn('[Item] Anneau de la pince non mesurable : connecteur de la pince utilisé tel quel.');
+    return{center:c0.clone(),normal:new V(...handGrip.axis).normalize(),points:0,radius:0,fromConnector:true};
+  }
+  return null;
+}
+// Points de la main ET du bras (repère de la main), pour que l'objet ne traverse ni l'un ni l'autre.
+function holderSamples(hand){
+  const inv=new THREE.Matrix4().copy(hand.matrixWorld).invert(),m4=new THREE.Matrix4(),pts=[],tmp=new THREE.Vector3();
+  const collect=root=>root.traverse(node=>{
+    if(!node.isMesh||!node.geometry||!node.geometry.attributes.position)return;
+    const pos=node.geometry.attributes.position,step=Math.max(1,Math.floor(pos.count/500));
+    m4.multiplyMatrices(inv,node.matrixWorld);
+    for(let i=0;i<pos.count;i+=step)pts.push(tmp.fromBufferAttribute(pos,i).applyMatrix4(m4).clone());
+  });
+  collect(hand);
+  const arm=hand.parent;
+  if(arm)arm.traverse(node=>{   // le bras sans la main
+    if(node===hand){return;}
+    let p=node;while(p&&p!==arm){if(p===hand)return;p=p.parent;}
+    if(!node.isMesh||!node.geometry||!node.geometry.attributes.position)return;
+    const pos=node.geometry.attributes.position,step=Math.max(1,Math.floor(pos.count/500));
+    m4.multiplyMatrices(inv,node.matrixWorld);
+    for(let i=0;i<pos.count;i+=step)pts.push(tmp.fromBufferAttribute(pos,i).applyMatrix4(m4).clone());
+  });
+  return pts;
+}
+// Pose l'objet : centre de la barre au centre de l'anneau, axe de la barre dans l'axe de l'anneau (sens = ±), puis roulis autour de cet axe.
+function placeOnClip(model,bar,frame,sense,roll){
+  const V=THREE.Vector3;
+  model.quaternion.identity();model.position.set(0,0,0);model.updateMatrix();   // l'échelle d'origine du modèle est conservée
+  const a0=new V(...bar.axis).transformDirection(model.matrix),t=frame.normal.clone().multiplyScalar(sense);
+  const q=new THREE.Quaternion().setFromUnitVectors(a0,t);
+  q.premultiply(new THREE.Quaternion().setFromAxisAngle(t,roll));
+  model.quaternion.copy(q);
+  model.position.copy(frame.center).sub(new V(...bar.position).multiply(model.scale).applyQuaternion(q));
+  model.updateMatrix();
+}
+
 function attachHeldItemToHand(hand,model){
   if(model.parent===hand)return;
   const handGrip=(hand.userData.legoConnectors||[]).find(connector=>
     connector.type==='clip'&&connector.role==='input'
   );
   if(!handGrip)throw new Error('Le point de prise de la main droite est indisponible.');
+  if(!hand.userData.wristRest){hand.userData.wristRest=hand.quaternion.clone();hand.userData.wristRestPos=hand.position.clone();}   // poignet d'origine (avant toute rotation)
+  hand.quaternion.copy(hand.userData.wristRest);hand.position.copy(hand.userData.wristRestPos);hand.updateMatrix();
   const connectors=model.userData.legoConnectors||[];
-  const match=BrickConnectors.findCompatible([handGrip],connectors);
-  if(!match)throw new Error('Aucun point de prise compatible avec la main droite.');
+  const side=characterHands.indexOf(hand),pivot=side>=0?arms[side]:null;
   const previousParent=model.parent;
-  if(previousParent)previousParent.remove(model);
-  hand.add(model);
+  const mount=()=>{if(model.parent!==hand){if(model.parent)model.parent.remove(model);hand.add(model);}};
+  const unmount=()=>{if(model.parent===hand)hand.remove(model);if(previousParent)previousParent.add(model);};
+  // 1) Barres tenables (lue dans le .dat, sinon barres du maillage), dédoublonnées : un sens et son contraire ne font qu'une barre
+  const gripBar=model.userData.gripBar,bars=connectors.filter(c=>c.type==='bar');
+  const pool=gripBar?bars.filter(c=>c.bar===gripBar.id):bars;
+  const seen=new Set(),barList=[];
+  for(const c of pool){
+    if(!Array.isArray(c.axis)||!Array.isArray(c.position))continue;
+    const ax=c.axis.map(v=>Math.round(v*100)/100),sgn=(ax.find(v=>v!==0)||1)<0?-1:1,key=c.position.map(v=>Math.round(v)).join(',')+'|'+ax.map(v=>v*sgn).join(',');
+    if(!seen.has(key)){seen.add(key);barList.push(c);}
+  }
+  if(gripBar&&!barList.length&&Array.isArray(gripBar.center)&&Array.isArray(gripBar.axis))   // la barre lue dans le .dat fait foi
+    barList.push({type:'bar',bar:gripBar.id,position:gripBar.center,axis:gripBar.axis,radius:gripBar.radius,length:gripBar.length});
+  const frame=barList.length&&pivot?clipFrameOf(hand,handGrip):null;
+  if(!frame)console.warn('[Item] Prise par la pince impossible pour',model.name,':',!barList.length?'aucune barre tenable (gripBar='+(gripBar?'oui':'non')+')':!pivot?'bras introuvable':'anneau de la pince non mesurable sur la main');
+  const geo=frame?analyzeGunGeometry(model):null;
+  if(frame&&geo){
+    fig.updateMatrixWorld(true);
+    const V=THREE.Vector3,holder=holderSamples(hand),post=wristPostOf(hand);
+    // référence du repos : rotation monde de la main, bras pendant (angle 0), poignet neutre ; directions cibles du repos dans le monde
+    const savedRot=pivot.rotation.clone();pivot.rotation.set(0,0,0);fig.updateMatrixWorld(true);
+    const Q0=hand.getWorldQuaternion(new THREE.Quaternion());
+    pivot.rotation.copy(savedRot);fig.updateMatrixWorld(true);
+    // critère de roulis : pose de visée = bras levé à l'horizontale (alpha = -90°), pointeur vers l'avant, poignée vers le bas
+    const figQ=fig.getWorldQuaternion(new THREE.Quaternion()),refF=new V(0,0,1).applyQuaternion(figQ),refD=new V(0,-1,0);
+    refF.y=0;refF.normalize();
+    const axisW=new V(1,0,0).applyQuaternion(pivot.parent.getWorldQuaternion(new THREE.Quaternion())),alphaRef=-Math.PI/2;
+    mount();
+    const candidates=[],ROLLS=24;
+    const evalGrip=(bar,sense,roll,ax)=>{   // pose l'objet sur la pince pour (barre, sens, roulis) et mesure recouvrement + coût d'orientation
+      placeOnClip(model,bar,frame,sense,roll);
+      const aH=new V(...bar.axis).transformDirection(model.matrix),pc=new V(...bar.position).applyMatrix4(model.matrix);
+      const B0=ax.eB.clone().transformDirection(model.matrix),H0=ax.eH.clone().transformDirection(model.matrix);
+      const c={Q0,axisW,B0,H0,aH,postAxis:null,F:refF,D:refD,alpha0:alphaRef};
+      let cost=clipGunCost(c,alphaRef,0,0);
+      // Arme d'hast (pointeur = axe de la barre) : le roulis ne change pas le pointeur, seul le SENS d'insertion le décide. Le coût de visée seul
+      // préfère le sens où le pointeur est vers l'ARRIÈRE au repos (bras pendant) ; on exige aussi un pointeur vers l'avant au repos.
+      if(ax.pole)cost+=POLE_REST_WEIGHT*_angle(B0.clone().applyQuaternion(Q0),refF);
+      return{cost,B0,H0,aH,pc,ax,bar,sense,roll,baseP:model.position.clone(),baseQ:model.quaternion.clone(),baseS:model.scale.clone()};
+    };
+    for(const bar of barList)for(const sense of [1,-1]){
+      const ax=geo.axesFor(new V(...bar.position),bar);
+      for(let r=0;r<ROLLS;r++){
+        const e=evalGrip(bar,sense,r*2*Math.PI/ROLLS,ax);
+        e.overlap=gunHandOverlap(model,holder,e.aH,e.pc,geo.samples);
+        candidates.push(e);
+      }
+    }
+    const minOverlap=Math.min(...candidates.map(c=>c.overlap)),maxOverlap=minOverlap*1.15+3;
+    const ok=candidates.filter(c=>c.overlap<=maxOverlap);          // les prises où l'objet ne traverse ni la main ni le bras…
+    let best=ok.reduce((a,b)=>b.cost<a.cost?b:a);                  // …puis celle dont l'objet est le mieux orienté en pose de visée
+    // Affinage : le roulis n'est qu'au pas de 360/24 = 15° (jusqu'à 7,5° d'erreur sur l'axe). Recherche locale continue autour du meilleur pas,
+    // acceptée seulement si l'objet ne traverse toujours pas la main.
+    {
+      let r=best.roll,cur=best,step=Math.PI/ROLLS;
+      for(let it=0;it<8;it++){
+        for(const d of [-step,step]){const e=evalGrip(best.bar,best.sense,r+d,best.ax);if(e.cost<cur.cost-1e-9){cur=e;r=r+d;}}
+        step/=2;
+      }
+      if(cur!==best){
+        cur.overlap=gunHandOverlap(model,holder,cur.aH,cur.pc,geo.samples);
+        if(cur.overlap<=Math.max(best.overlap,maxOverlap))best=cur;
+      }
+    }
+    console.info('[Item] Prise par la pince :',model.name,'— roulis retenu parmi',ok.length,'/',candidates.length,'prises, roulis affiné à',(best.roll*180/Math.PI%360).toFixed(1)+'°, recouvrement',best.overlap,'(min',minOverlap+')');
+    model.userData.muzzleLocal=best.ax.muzzle;
+    model.userData.gun={mode:'clip',eB:best.ax.eB,eH:best.ax.eH,B0:best.B0,H0:best.H0,aH:best.aH,bar:best.bar,baseP:best.baseP,baseQ:best.baseQ,baseS:best.baseS,
+      wristQ:hand.userData.wristRest,wristP:hand.userData.wristRestPos,post,atRest:false};
+    applyClipState(model,hand,model.userData.gun,0,0);
+    model.updateMatrixWorld(true);
+    return;
+  }
+  // 2) Repli : pas de barre exploitable → placement géométrique, point de serrage de la main (clip) ou centre de la main
+  let gripHand=null;
+  if(Array.isArray(handGrip.position)&&handGrip.position.length===3&&handGrip.position.every(Number.isFinite))gripHand=new THREE.Vector3(...handGrip.position);
+  else{hand.updateWorldMatrix(true,true);const hb=new THREE.Box3().setFromObject(hand);if(!hb.isEmpty())gripHand=hand.worldToLocal(hb.getCenter(new THREE.Vector3()));}
+  console.warn('[Item] Aucune barre tenable compatible avec la pince pour',model.name,': placement géométrique.');
+  mount();model.position.set(0,0,0);model.rotation.set(0,0,0);
+  hand.updateMatrixWorld(true);
+  const box=new THREE.Box3().setFromObject(model);
+  if(!box.isEmpty()){const c=box.getCenter(new THREE.Vector3());hand.worldToLocal(c);model.position.sub(c);}
+  try{if(gripHand)orientHeldGun(hand,model,gripHand);}catch(error){console.warn('[Item] Orientation de l’objet impossible :',error);}
+}
+// Un modèle de torse peut être de trois sortes (toutes se retrouvent dans assets/body) :
+//   · assemblage standard (76382, 973c01…) : torse 973*, bras 3818*/3819*, deux mains 3820* ;
+//   · assemblage à bras « dual mould » (16360p…) : bras 16000/16001 ; ou à main crochet (84638p…) : une main 3820 + une 2531 ;
+//   · torse NU (973p20, 973prf…, aucun sous-fichier de type pièce) : seul le torse est fourni, les bras et les mains viennent alors
+//     de l'assemblage standard (le torse 76382 de référence), exactement à la même place.
+const BODY_TORSO_RE=/^973[^/\\]*\.dat$/i,BODY_ARM_RE=/^(3818|3819|16000|16001)[^/\\]*\.dat$/i,BODY_HAND_RE=/^(3820|2531)[^/\\]*\.dat$/i;
+function splitBodyModel(model){
+  const instances=model.userData.ldrawPartInstances||[],byX=(a,b)=>a.position.x-b.position.x;
+  if(!instances.length)return {torso:model,arms:[],hands:[],extras:[]};   // torse nu : le modèle entier
+  const arms=instances.filter(item=>BODY_ARM_RE.test(item.part));
+  const rest=instances.filter(item=>!arms.includes(item));
+  let torsoItem=rest.find(item=>BODY_TORSO_RE.test(item.part));
+  // Ni torse 973*, ni bras, ni main reconnaissables (ex. 104176p01, corps d'une seule pièce dont les sous-fichiers sont « Unofficial_Subpart ») :
+  // c'est une pièce unique, le modèle entier est le torse.
+  if(!torsoItem&&!arms.length&&!rest.some(item=>BODY_HAND_RE.test(item.part)))return {torso:model,arms:[],hands:[],extras:[]};
+  if(!torsoItem){   // pièce de torse sous un autre nom : la plus volumineuse qui n'est pas une main
+    model.updateMatrixWorld(true);
+    const size=new THREE.Vector3();
+    let best=-1;
+    rest.filter(item=>!BODY_HAND_RE.test(item.part)).forEach(item=>{
+      const box=new THREE.Box3().setFromObject(item.object);
+      if(box.isEmpty())return;
+      box.getSize(size);const volume=size.x*size.y*size.z;
+      if(volume>best){best=volume;torsoItem=item;}
+    });
+  }
+  if(!torsoItem)throw new Error('Le modèle du torse ne contient aucune pièce de torse.');
+  const others=rest.filter(item=>item!==torsoItem);
+  const hands=others.length===2?others:others.filter(item=>BODY_HAND_RE.test(item.part));
+  return {torso:torsoItem.object,arms:arms.map(item=>item.object).sort(byX),hands:hands.map(item=>item.object).sort(byX),
+    extras:others.filter(item=>!hands.includes(item)).map(item=>item.object)};
+}
+const bodyPartsComplete=parts=>parts.arms.length===2&&parts.hands.length===2;
+// Assemblage standard rechargé À CHAQUE FOIS (ses objets sont déplacés dans le nouveau personnage : on ne peut pas les partager).
+function loadBodyDonor(){
+  const reference=TORSO_MODELS[0];
+  return loadCharacterAsset(
+    {url:'assets/'+reference.directory+'/'+reference.file,file:reference.file,library:reference.library||'official',separateObjects:true},
+    'des bras et mains de référence'
+  );
+}
+async function bodyDonorFor(model){return bodyPartsComplete(splitBodyModel(model))?null:loadBodyDonor();}
+function isBattleDroidTorso(definition){return !!definition&&definition.file==='30375ps3.dat';}
+function isBattleDroidLegs(definition){return !!definition&&definition.file==='30376.dat';}
+// ─────────────────────────────────────────────────────────────────────────────
+// Droïde de combat (torse 30375ps3, bras 30377, tête 30378, jambes 30376)
+//
+// Ces pièces s'emboîtent par des CLIPS sur des BARRES horizontales (axe X) du torse.
+// Plutôt que de deviner ces raccords par détection de connecteurs, on les place
+// explicitement : les cotes ci-dessous ont été relevées dans les fichiers LDraw
+// (repère LDraw du torse : Y vers le bas, avant = -Z, unités LDU).
+//
+//   barre d'épaules (y=-32, z=0)  : segments extérieurs x∈[11.5;20] → un bras de chaque côté,
+//                                   segment central   x∈[-6;6]    → clip de la tête
+//   barre de hanches (y=0, z=0)   : x∈[-6;6]                      → clip des jambes
+//   centre du clip de la tête  (30378) = origine de la pièce  (clip ouvert vers le bas)
+//   centre du clip du bras     (30377) = origine de la pièce  (clip ouvert vers le haut, bras pendant, coude vers l'avant)
+//   centre du clip des jambes  (30376) = (0,-38,0)            (clip ouvert vers le haut)
+// ─────────────────────────────────────────────────────────────────────────────
+const DROID_SHOULDER_Y=-32,DROID_SHOULDER_X=15.75,DROID_NECK_Y=-32,DROID_HIP_BAR_Y=0,DROID_LEG_CLIP_Y=-38;
+const DROID_HEAD_TOP_LDU=33.7;      // sommet de la tête 30378 au-dessus du centre de son clip
+const DROID_LEG_PIVOT_Y=-29;                       // haut des tubes de jambes (LDraw) : articulation des deux jambes, juste sous le pont
+const DROID_LEG_FULL_Y=-27,DROID_LEG_NONE_Y=-30;   // en dessous de FULL la jambe bouge entièrement, au-dessus de NONE (pont + clip) elle reste fixe
+const DROID_FOOT_ZONE_Y=-5;                        // au-dessus de cette cote LDraw (donc vers le bas) : plaques des pieds
+const UPPER_BODY_REST_Y=.25;        // position de repos de upperBody (voir sa création)
+// Le modèle 30376 est d'une seule pièce : ses deux pieds sont reliés par des polygones qui traversent le plan x=0
+// (plaque arrière, cale centrale…). Chaque jambe bougeant seule, ces polygones étaient étirés entre les deux pieds.
+// On découpe donc tout triangle des pieds qui chevauche la bande centrale |x|<keepX et on supprime la partie
+// située dans cette bande : chaque pied garde ses faces, sans plus aucun lien avec l'autre.
+function splitDroidFeet(geometry,keepX,zoneY){
+  const g=geometry.index?geometry.toNonIndexed():geometry;
+  const names=Object.keys(g.attributes),attrs=names.map(n=>g.attributes[n]),posIdx=names.indexOf('position');
+  const read=(a,i)=>{const v=[];for(let k=0;k<a.itemSize;k++)v.push(a.array[i*a.itemSize+k]);return v;};
+  const total=g.attributes.position.count,out=attrs.map(()=>[]);let outCount=0;
+  const emit=tri=>{tri.forEach(vertex=>vertex.forEach((value,ai)=>{for(const x of value)out[ai].push(x);}));outCount+=3;};
+  const clip=(poly,distance)=>{   // Sutherland-Hodgman : garde la partie où distance>=0
+    const result=[];
+    for(let i=0;i<poly.length;i++){
+      const a=poly[i],b=poly[(i+1)%poly.length],da=distance(a),db=distance(b);
+      if(da>=0)result.push(a);
+      if((da>=0)!==(db>=0)){const t=da/(da-db);result.push(a.map((va,ai)=>va.map((x,k)=>x+(b[ai][k]-x)*t)));}
+    }
+    return result;
+  };
+  const hasGroups=g.groups&&g.groups.length>0;
+  const ranges=hasGroups?g.groups.map(x=>({start:x.start,count:x.count,materialIndex:x.materialIndex})):[{start:0,count:g.attributes.position.count,materialIndex:0}];
+  const newGroups=[];let removed=0;
+  for(const range of ranges){
+    const begin=outCount;
+    const end=Math.min(range.start+range.count,total);   // un groupe peut déclarer count=Infinity
+    for(let i=range.start;i<end;i+=3){
+      const tri=[0,1,2].map(k=>attrs.map(a=>read(a,i+k)));
+      const xs=tri.map(v=>v[posIdx][0]),ys=tri.map(v=>v[posIdx][1]);
+      const inFeet=ys.every(y=>y<zoneY),overlaps=Math.min(...xs)<keepX&&Math.max(...xs)>-keepX;
+      if(!inFeet||!overlaps){emit(tri);continue;}
+      removed++;
+      for(const sign of [1,-1]){
+        const poly=clip(tri,v=>sign*v[posIdx][0]-keepX);
+        for(let k=1;k+1<poly.length;k++)emit([poly[0],poly[k],poly[k+1]]);
+      }
+    }
+    newGroups.push({start:begin,count:outCount-begin,materialIndex:range.materialIndex});
+  }
+  if(!removed)return geometry;
+  const result=new THREE.BufferGeometry();
+  names.forEach((n,ai)=>{const a=attrs[ai];result.setAttribute(n,new THREE.BufferAttribute(new a.array.constructor(out[ai]),a.itemSize,a.normalized));});
+  if(hasGroups)newGroups.forEach(x=>result.addGroup(x.start,x.count,x.materialIndex));
+  return result;
+}
+// Matrice qui amène le repère local du torse dans le repère de upperBody (sans l'animation de upperBody).
+function torsoToUpperBodyMatrix(torso){
+  if(!torso)throw new Error('Torse du droïde indisponible.');
+  const m=new THREE.Matrix4();let node=torso;
+  while(node&&node!==upperBody){node.updateMatrix();m.premultiply(node.matrix);node=node.parent;}
+  if(node!==upperBody)throw new Error('Le torse du droïde n’est pas rattaché au haut du corps.');
+  return m;
+}
+// Point du repère du torse (LDU) exprimé dans le repère de la figurine, pose de repos.
+function droidTorsoPointInFig(torso,x,y,z){
+  return new THREE.Vector3(x,y,z).applyMatrix4(torsoToUpperBodyMatrix(torso)).add(new THREE.Vector3(0,UPPER_BODY_REST_Y,0));
+}
+function installBattleDroidBodyModel(model,index){
+  const parts=splitBodyModel(model),torso=parts.torso;
+  torso.userData=torso.userData||{};torso.userData.battleDroidTorso=true;
+  parts.extras.forEach(extra=>torso.add(extra));
+  prepareCharacterModel(torso,bodyTorsoMaterial);
+  registerColorZones(torso,'torso',TORSO_MODELS[index].file,bodyTorsoMaterial);
+  const body=new THREE.Group();
+  body.name='LDrawBody-'+TORSO_MODELS[index].file;
+  body.position.y=3.05;body.rotation.x=Math.PI;body.scale.setScalar(LDRAW_SCALE);body.visible=false;
+  upperBody.add(body);body.add(torso);
+  [bodyTorsoMaterial,bodySleeveMaterial,bodyHandMaterial].forEach(registerFigureMaterial);
+  return {group:body,arms:[],hands:[],torso,battleDroid:true};
+}
+// Les deux bras sont clipsés sur les barres d'épaules, chacun dans un pivot animé par app.js
+// (arms[0] = côté -X, arms[1] = côté +X, comme pour un torse classique) : ils se balancent donc à la marche.
+async function attachBattleDroidArms(rig){
+  const source=await loadCharacterAsset({url:'assets/arms/30377.dat',file:'30377.dat',library:'official'},'un bras mécanique à doubles clips du droïde');
+  if(!source)throw new Error('La pièce 30377.dat (bras à clips) est indisponible.');
+  const torso=rig.torso,pivots=[],created=[];
+  torso.updateMatrix();
   try{
-    BrickConnectors.connect(hand,match.parent,model,match.child);
+    for(let side=0;side<2;side++){
+      const arm=side===0?source:source.clone(true);
+      arm.userData=Object.assign({},arm.userData,{characterPartFile:'30377.dat'});
+      prepareCharacterModel(arm,bodySleeveMaterial);
+      registerColorZones(arm,'sleeves','30377.dat',bodySleeveMaterial);
+      arm.name=side===0?'BattleDroid-Left-Arm':'BattleDroid-Right-Arm';
+      arm.position.set(0,0,0);arm.quaternion.identity();arm.scale.set(1,1,1);arm.updateMatrix();   // centre du clip = origine de la pièce
+      const shoulder=new THREE.Matrix4().multiplyMatrices(torso.matrix,
+        new THREE.Matrix4().makeTranslation(side===0?-DROID_SHOULDER_X:DROID_SHOULDER_X,DROID_SHOULDER_Y,0));
+      const pivot=new THREE.Group();pivot.userData.armPivot=true;pivot.name=arm.name+'-Pivot';   // repéré par les aperçus du menu
+      const restPose=new THREE.Group();   // porte l'éventuelle orientation du torse : pivot.rotation reste libre pour l'animation
+      const q=new THREE.Quaternion(),p=new THREE.Vector3(),sc=new THREE.Vector3();
+      shoulder.decompose(p,q,sc);
+      pivot.position.copy(p);restPose.quaternion.copy(q);restPose.scale.copy(sc);
+      pivot.add(restPose);restPose.add(arm);
+      rig.group.add(pivot);created.push(pivot);
+      pivots[side]=pivot;
+    }
+    rig.arms=pivots;rig.clippedArms=pivots;
+    registerFigureMaterial(bodySleeveMaterial);
+    return pivots;
   }catch(error){
-    hand.remove(model);
-    if(previousParent)previousParent.add(model);
+    created.forEach(pivot=>{if(pivot.parent)pivot.parent.remove(pivot);});
     throw error;
   }
 }
-function installBodyModel(model,index){
-  const instances=model.userData.ldrawPartInstances||[];
-  if(instances.length!==5||instances.some(instance=>!instance.object.isGroup)){
-    throw new Error('Le modèle du torse ne contient pas les cinq pièces attendues.');
+// La tête 30378 : centre de son clip posé sur le segment central de la barre d'épaules. Elle garde l'orientation
+// du torse (face vers l'avant, dôme vers le haut) : plus aucune rotation « de rattrapage ».
+function connectBattleDroidHead(torso,head){
+  const m=torsoToUpperBodyMatrix(torso).multiply(new THREE.Matrix4().makeTranslation(0,DROID_NECK_Y,0));
+  m.decompose(head.position,head.quaternion,head.scale);
+  head.updateMatrix();head.updateMatrixWorld(true);
+  return head;
+}
+function installBodyModel(model,index,donor){
+  if(isBattleDroidTorso(TORSO_MODELS[index]))return installBattleDroidBodyModel(model,index);
+  const parts=splitBodyModel(model);
+  if(!bodyPartsComplete(parts)){
+    if(!donor)throw new Error('Bras ou mains manquants et aucun modèle de référence pour les compléter.');
+    const reference=splitBodyModel(donor);
+    if(parts.arms.length!==2)parts.arms=reference.arms;
+    if(parts.hands.length!==2)parts.hands=reference.hands;
+    if(!bodyPartsComplete(parts))throw new Error('Le modèle de référence ne contient pas deux bras et deux mains.');
   }
-  const torsoInstance=instances.find(instance=>/^973[^/\\]*\.dat$/i.test(instance.part));
-  if(!torsoInstance)throw new Error('Le modèle du torse ne contient aucune pièce de torse 973.');
-  const torso=torsoInstance.object;
-  // Variantes imprimées acceptées (ex. 3818pda2.dat) : on cherche le préfixe de la pièce, pas le nom exact.
-  const armParts=[requireLDrawPart(model,/^3818[^/\\]*\.dat$/i,'3818*.dat'),requireLDrawPart(model,/^3819[^/\\]*\.dat$/i,'3819*.dat')].sort((a,b)=>a.position.x-b.position.x);
-  const handParts=instances.filter(instance=>/^3820[^/\\]*\.dat$/i.test(instance.part)).map(instance=>instance.object).sort((a,b)=>a.position.x-b.position.x);
-  if(handParts.length!==2)throw new Error('Le modèle du torse ne contient pas les deux mains attendues.');
+  const torso=parts.torso,armParts=parts.arms,handParts=parts.hands;
+  parts.extras.forEach(extra=>{prepareCharacterModel(extra,bodyTorsoMaterial);torso.add(extra);});   // accessoires fournis avec le torse (cape, col…)
   prepareCharacterModel(torso,bodyTorsoMaterial);
   registerColorZones(torso,'torso',TORSO_MODELS[index].file,bodyTorsoMaterial);
   const body=new THREE.Group();
@@ -772,10 +1447,11 @@ function installBodyModel(model,index){
     prepareCharacterModel(arm,bodySleeveMaterial);
     registerColorZones(arm,'sleeves',TORSO_MODELS[index].file,bodySleeveMaterial);
     prepareCharacterModel(hand,bodyHandMaterial);
+    registerColorZones(hand,'hands',TORSO_MODELS[index].file,bodyHandMaterial);   // gants, motifs… : zones recolorables comme le reste
     const armMatrix=new THREE.Matrix4().compose(arm.position,arm.quaternion,arm.scale);
     const handMatrix=new THREE.Matrix4().compose(hand.position,hand.quaternion,hand.scale);
     const handRelative=armMatrix.clone().invert().multiply(handMatrix);
-    const pivot=new THREE.Group();
+    const pivot=new THREE.Group();pivot.userData.armPivot=true;   // repéré par les aperçus du menu (bras remis à plat)
     if(arms[side]&&arms[side].parent===upperBody)upperBody.remove(arms[side]);
     pivot.position.copy(arm.position);
     pivot.rotation.set(0,0,0);
@@ -789,22 +1465,27 @@ function installBodyModel(model,index){
     handRelative.decompose(hand.position,hand.quaternion,hand.scale);
     arm.add(hand);
     // The 3818 wrist socket comes from its hand-hole geometry; 3819 mirrors it on X.
-    const wristSide=/^3818/i.test(arm.userData.ldrawPart||'')?-1:1;
-    const wristSocket={
-      name:'minifig-wrist-socket',type:'socket',role:'input',
-      position:[wristSide*5,18.9,-9.9],axis:[0,Math.SQRT1_2,-Math.SQRT1_2],up:[1,0,0],
-      radius:7.5,diameter:15,depth:0,confidence:1
-    };
-    const wristPost={
-      name:'minifig-wrist-post',type:'stud',role:'output',
-      position:[0,0,0],axis:[0,0,1],up:[1,0,0],
-      radius:7.5,diameter:15,depth:0,confidence:1
-    };
-    arm.userData.legoConnectors.push(wristSocket);
-    hand.userData.legoConnectors.push(wristPost);
-    const wristMatch=BrickConnectors.findCompatible([wristSocket],[wristPost]);
-    if(!wristMatch)throw new Error('Aucun raccord géométrique compatible entre la manche et la main.');
-    BrickConnectors.connect(arm,wristMatch.parent,hand,wristMatch.child);
+    // Seule la paire standard (bras 3818/3819 + main 3820) est raccordée par ses connecteurs. Les autres (bras 16000/16001, main crochet 2531…)
+    // gardent exactement la pose de l'assemblage LDraw, déjà appliquée ci-dessus (handRelative) : les connecteurs de la main standard
+    // ne s'appliquent pas à leur géométrie.
+    if(/^38(18|19)/i.test(arm.userData.ldrawPart||'')&&/^3820/i.test(hand.userData.ldrawPart||'')){
+      const wristSide=/^3818/i.test(arm.userData.ldrawPart||'')?-1:1;
+      const wristSocket={
+        name:'minifig-wrist-socket',type:'socket',role:'input',
+        position:[wristSide*5,18.9,-9.9],axis:[0,Math.SQRT1_2,-Math.SQRT1_2],up:[1,0,0],
+        radius:7.5,diameter:15,depth:0,confidence:1
+      };
+      const wristPost={
+        name:'minifig-wrist-post',type:'stud',role:'output',
+        position:[0,0,0],axis:[0,0,1],up:[1,0,0],
+        radius:7.5,diameter:15,depth:0,confidence:1
+      };
+      arm.userData.legoConnectors.push(wristSocket);
+      hand.userData.legoConnectors.push(wristPost);
+      const wristMatch=BrickConnectors.findCompatible([wristSocket],[wristPost]);
+      if(!wristMatch)throw new Error('Aucun raccord géométrique compatible entre la manche et la main.');
+      BrickConnectors.connect(arm,wristMatch.parent,hand,wristMatch.child);
+    }
     pivots[side]=pivot;
     hands[side]=hand;
   });
@@ -816,8 +1497,24 @@ function activateTorsoModel(index,rig){
   bodyModels.forEach(model=>{model.group.visible=false;});
   rig.group.visible=true;
   torsoIndex=index;
+  torsoConnectorRoot=rig.torso;
   torsoBottomY=measureTorsoBottomY(rig.torso);
   alignLegsToTorso();
+  const activeHead=headModels.get(faceI<HEAD_MODELS.length?faceI:initialHeadIndex);
+  if(activeHead&&(isBattleDroidTorso(TORSO_MODELS[index])||activeHead.userData.characterPartFile==='30378.dat')){
+    const compatible=isBattleDroidTorso(TORSO_MODELS[index])
+      ?activeHead.userData.characterPartFile==='30378.dat'
+      :activeHead.userData.characterPartFile!=='30378.dat';
+    if(compatible){
+      try{connectHeadToSupport(activeHead);setVisFp(activeHead,true);}
+      catch(error){setVisFp(activeHead,false);console.warn('[Têtes] Raccord mécanique à rétablir après changement de torse :',error.message);}
+    }else{
+      // Les têtes d'une autre famille restent chargées pour les vignettes du menu,
+      // mais ne sont jamais raccordées au mauvais torse ni affichées à sa place.
+      setVisFp(activeHead,false);
+    }
+  }
+  syncIncompatibleHeads();
   rig.arms.forEach((arm,side)=>{
     arms[side]=arm;
     characterHands[side]=rig.hands[side];
@@ -840,11 +1537,16 @@ async function loadTorsoModel(index){
       '« '+torso.name+' »'
     );
     if(!model)return null;
+    let rig=null;
     try{
-      const rig=installBodyModel(model,index);
+      const droid=isBattleDroidTorso(torso);
+      rig=installBodyModel(model,index,droid?null:await bodyDonorFor(model));
+      if(droid)await attachBattleDroidArms(rig);
       bodyModels.set(index,rig);
+      syncIncompatibleHeads();   // un nouveau torse de référence est disponible pour les têtes de l'autre famille
       return rig;
     }catch(error){
+      if(rig&&rig.group&&rig.group.parent)rig.group.parent.remove(rig.group);
       console.error('Installation du torse « '+torso.name+' » impossible :',error);
       return null;
     }
@@ -917,6 +1619,9 @@ window.setCharacterNeck=async file=>{
     if(next){
       if(next.parent!==upperBody)upperBody.add(next);
       connectCharacterPart(torsoConnectorRoot,next);
+      next.position.y-=NECK_OFFSET_LDU*LDRAW_SCALE;
+      NECK_OFFSET_APPLIED=NECK_OFFSET_LDU;
+      next.updateMatrix();next.updateMatrixWorld(true);
     }
     if(head)connectHeadToSupport(head);
     selectedNeckFile=file;
@@ -928,6 +1633,9 @@ window.setCharacterNeck=async file=>{
       if(previous){
         if(previous.parent!==upperBody)upperBody.add(previous);
         connectCharacterPart(torsoConnectorRoot,previous);
+        previous.position.y-=NECK_OFFSET_LDU*LDRAW_SCALE;
+        NECK_OFFSET_APPLIED=NECK_OFFSET_LDU;
+        previous.updateMatrix();previous.updateMatrixWorld(true);
       }
       if(head)connectHeadToSupport(head);
     }catch(restoreError){
@@ -944,21 +1652,38 @@ window.setCharacterNeck=async file=>{
 };
 
 function installLegsModel(model,index){
-  prepareCharacterModel(model,hipsMat);
+  const droidLegs=isBattleDroidLegs(LEG_MODELS[index]);
+  const legBaseMaterial=droidLegs?battleDroidLegMat:hipsMat;
+  const legUniforms=droidLegs?droidLegU:hipsU;
+  if(droidLegs){   // seuils propres au droïde (repère local de la géométrie convertie)
+    droidLegU.uLegPivot.value=LEG_CONTACT_Y-DROID_LEG_PIVOT_Y*LDRAW_SCALE;
+    droidLegU.uLegMin.value=LEG_CONTACT_Y-DROID_LEG_FULL_Y*LDRAW_SCALE;
+    droidLegU.uLegMax.value=LEG_CONTACT_Y-DROID_LEG_NONE_Y*LDRAW_SCALE;
+  }
+  prepareCharacterModel(model,legBaseMaterial);
+  const hipsNodes=new Set();   // maillages de la plaque de hanches : ils reçoivent hipsPlateMat au lieu de hipsMat
+  (model.userData.ldrawPartInstances||[]).filter(instance=>/^3815[^/\\]*\.dat$/i.test(instance.part))
+    .forEach(instance=>instance.object.traverse(node=>{if(node.isMesh)hipsNodes.add(node);}));
+  const toPlate=source=>source===hipsMat?hipsPlateMat:source;
+  hipsNodes.forEach(node=>{node.material=Array.isArray(node.material)?node.material.map(toPlate):toPlate(node.material);});
+  model.userData.hasHipsPlate=hipsNodes.size>0;
   const meshes=[],bounds=new THREE.Box3().makeEmpty();
   model.updateMatrixWorld(true);
   model.traverse(node=>{
     if(!node.isMesh)return;
     meshes.push({node,matrix:node.matrixWorld.clone()});
   });
+  const partOrientation=new THREE.Matrix4();
+  partOrientation.makeRotationX(Math.PI);   // LDraw a Y vers le bas : on retourne l'assemblage (valable aussi pour 30376 : pieds vers le bas)
   const conversion=new THREE.Matrix4().makeTranslation(0,LEG_CONTACT_Y,0)
     .multiply(new THREE.Matrix4().makeScale(LDRAW_SCALE,LDRAW_SCALE,LDRAW_SCALE))
-    .multiply(new THREE.Matrix4().makeRotationX(Math.PI));
+    .multiply(partOrientation);
   meshes.forEach(({node,matrix})=>{
     const transform=conversion.clone().multiply(matrix);
     node.geometry=node.geometry.clone();
     node.geometry.applyMatrix4(transform);
     if(transform.determinant()<0)reverseGeometryWinding(node.geometry);
+    if(droidLegs)node.geometry=splitDroidFeet(node.geometry,Math.max(LDRAW_SCALE,.08),LEG_CONTACT_Y-DROID_FOOT_ZONE_Y*LDRAW_SCALE);
     node.parent.remove(node);
     node.position.set(0,0,0);
     node.quaternion.identity();
@@ -967,12 +1692,11 @@ function installLegsModel(model,index){
     node.geometry.computeBoundingBox();
     node.geometry.computeBoundingSphere();
     bounds.union(node.geometry.boundingBox);
-    node.customDepthMaterial=hipsDepthMaterial();
+    node.customDepthMaterial=hipsDepthMaterial(legUniforms);
     node.userData.brickAnimatedLegMesh=true;
-    // Masque de sommets : la passe de normales SSAO ne déforme que les jambes (les autres objets n'ont pas l'attribut, lu à 0).
+    // Masque de sommets + uniformes lus par la passe SSAO : jambes articulées (classiques et mécaniques).
     node.geometry.setAttribute('aLegMask',new THREE.BufferAttribute(new Float32Array(node.geometry.attributes.position.count).fill(1),1));
-    // Passe SSAO : les angles de jambes du joueur (hipsU) sont renvoyés au GPU pour CE mesh.
-    node.brickLegUniforms=hipsU;node.onBeforeRender=window.__brickLegSSAOBeforeRender;
+    node.brickLegUniforms=legUniforms;node.onBeforeRender=window.__brickLegSSAOBeforeRender;
   });
   if(!meshes.length)throw new Error('Le fichier ne contient aucune surface de jambes.');
   if(!Number.isFinite(bounds.min.y)||!Number.isFinite(bounds.max.y))throw new Error('Les dimensions du modèle de jambes sont invalides.');
@@ -986,13 +1710,13 @@ function installLegsModel(model,index){
     if(!node.isMesh)return;
     const animate=source=>{
       if(!source)return source;
-      if(source===hipsMat)return source;
+      if(source===hipsMat||source===hipsPlateMat||source===battleDroidLegMat)return source;
       if(animatedMaterials.has(source))return animatedMaterials.get(source);
       const material=source.clone();
       const previousCompile=material.onBeforeCompile;
       material.onBeforeCompile=shader=>{
         if(typeof previousCompile==='function')previousCompile(shader);
-        legPatch(shader,true);
+        legPatch(shader,true,false,legUniforms);
       };
       material.customProgramCacheKey=()=> 'brickworld-animated-legs-v1';
       animatedMaterials.set(source,material);
@@ -1000,16 +1724,19 @@ function installLegsModel(model,index){
       return material;
     };
     node.material=Array.isArray(node.material)?node.material.map(animate):animate(node.material);
-    node.customDepthMaterial=hipsDepthMaterial();
+    node.customDepthMaterial=hipsDepthMaterial(legUniforms);
   });
   // Le positionnement vertical n'est plus décidé ici : il dépend du torse actif
   // (voir alignLegsToTorso). On ne garde que le pied, dans le repère local de la géométrie.
-  registerColorZones(model,'legs',LEG_MODELS[index].file,hipsMat,{ownsMaterials:true});
+  registerColorZones(model,'legs',LEG_MODELS[index].file,legBaseMaterial,{ownsMaterials:true});
+  model.userData.battleDroidLegs=droidLegs;
+  // Centre (repère local du modèle converti) du clip qui s'accroche à la barre de hanches du torse.
+  model.userData.legTopLocalY=droidLegs?LEG_CONTACT_Y-DROID_LEG_CLIP_Y*LDRAW_SCALE:LEG_CONTACT_Y;
   model.userData.footLocalY=bounds.min.y;
   model.name='LDrawLegs';
   model.visible=false;
   fig.add(model);
-  registerFigureMaterial(hipsMat);
+  registerFigureMaterial(legBaseMaterial);registerFigureMaterial(hipsMat);registerFigureMaterial(hipsPlateMat);
   return model;
 }
 function activateLegModel(index,model){
@@ -1040,6 +1767,35 @@ function measureTorsoBottomY(torso){
 function alignLegsToTorso(){
   const model=activeLegModel;
   if(!model)return;
+  const droidTorsoActive=isBattleDroidTorso(TORSO_MODELS[torsoIndex]);
+  if(droidTorsoActive&&!(model.userData&&model.userData.battleDroidLegs)){
+    model.visible=false;characterLegOffset=0;characterHeight=4.9;
+    return;
+  }
+  if(model.userData&&model.userData.battleDroidLegs){
+    if(!droidTorsoActive||!torsoConnectorRoot){
+      model.visible=false;characterLegOffset=0;characterHeight=4.9;
+      return;
+    }
+    try{
+      // Le centre du clip des jambes (30376) est posé exactement sur l'axe de la barre de hanches du torse.
+      // Tout est calculé dans le repère de la figurine : le sol n'est donc plus décalé par la position du personnage dans le monde.
+      const s=LDRAW_SCALE;
+      const bar=droidTorsoPointInFig(torsoConnectorRoot,0,DROID_HIP_BAR_Y,0);
+      if(!Number.isFinite(model.userData.legTopLocalY)||!Number.isFinite(model.userData.footLocalY))
+        throw new Error('Dimensions des jambes du droïde invalides.');
+      model.position.set(bar.x,bar.y-model.userData.legTopLocalY,bar.z);
+      model.visible=true;
+      const footY=model.userData.footLocalY+model.position.y;
+      const headTop=droidTorsoPointInFig(torsoConnectorRoot,0,DROID_NECK_Y-DROID_HEAD_TOP_LDU,0).y;
+      characterLegOffset=-footY;characterHeight=Math.max(.5,headTop-footY);
+      if(window.hudInvalidate)window.hudInvalidate(true);
+    }catch(error){
+      model.visible=false;characterLegOffset=0;characterHeight=4.9;
+      console.error('[Droïde] Raccord des jambes mécaniques impossible :',error);
+    }
+    return;
+  }
   const alignY=torsoBottomY===null?0:torsoBottomY-LEG_CONTACT_Y,footY=model.userData.footLocalY+alignY;
   model.position.y=alignY;
   characterLegOffset=-footY;
@@ -1088,6 +1844,8 @@ window.setCharacterLegs=async index=>{
   const request=++legRequest,model=await loadLegModel(index);
   if(!model||request!==legRequest)return false;
   activateLegModel(index,model);
+  if(isBattleDroidTorso(TORSO_MODELS[torsoIndex])&&!(model.userData&&model.userData.battleDroidLegs))return false;
+  if(model.userData&&model.userData.battleDroidLegs&&!model.visible)return false;
   if(window.hudInvalidate){
     window.hudInvalidate(true);
     setTimeout(()=>window.hudInvalidate(true),1000);
@@ -1175,27 +1933,68 @@ function connectCharacterPart(parent,child,parentRole='stud'){
   BrickConnectors.connect(parent,match.parent,child,match.child);
   return match;
 }
-let HEAD_OFFSET_STANDARD_LDU=15,HEAD_OFFSET_MOLDED_LDU=-9;
+let HEAD_OFFSET_STANDARD_LDU=15,HEAD_OFFSET_MOLDED_LDU=-9,NECK_OFFSET_LDU=6,NECK_OFFSET_APPLIED=0;
 // Réglage en direct depuis la console : setHeadOffsets(15,-9) (classiques, moulées, en LDU ; + = vers le haut).
+// setNeckOffset(12) abaisse l'accessoire de cou pour le poser juste au-dessus du plat du torse (LDU ; + = vers le bas).
 // Re-raccorde la tête affichée et affiche les valeurs à reporter ci-dessus.
 window.setHeadOffsets=(standard,molded)=>{
   if(Number.isFinite(standard))HEAD_OFFSET_STANDARD_LDU=standard;
   if(Number.isFinite(molded))HEAD_OFFSET_MOLDED_LDU=molded;
   const head=headModels.get(faceI<HEAD_MODELS.length?faceI:initialHeadIndex);
   if(head)connectHeadToSupport(head);
-  headModels.forEach(h=>{if(h!==head&&h.parent===upperBody)try{connectHeadToSupport(h);}catch(e){}});
+  if(!isBattleDroidTorso(TORSO_MODELS[torsoIndex]))headModels.forEach(h=>{if(h!==head&&h.parent===upperBody)try{connectHeadToSupport(h);}catch(e){}});
   console.log('[Têtes] décalages : classiques',HEAD_OFFSET_STANDARD_LDU,'LDU, moulées',HEAD_OFFSET_MOLDED_LDU,'LDU');
 };
-function connectHeadToSupport(head){
+window.setNeckOffset=(ldu)=>{
+  if(Number.isFinite(ldu))NECK_OFFSET_LDU=ldu;
+  const n=activeNeckModel;
+  if(n){
+    n.position.y+=NECK_OFFSET_APPLIED*LDRAW_SCALE;      // annule l'offset précédent
+    n.position.y-=NECK_OFFSET_LDU*LDRAW_SCALE;          // applique le nouvel offset
+    NECK_OFFSET_APPLIED=NECK_OFFSET_LDU;
+    n.updateMatrix();n.updateMatrixWorld(true);
+  }
+  console.log('[Accessoires de cou] décalage :',NECK_OFFSET_LDU,'LDU');
+};
+// Une tête de l'autre famille que le torse actif (têtes classiques quand le joueur est le droïde, ou l'inverse) reste masquée,
+// mais sa matrice doit rester VALIDE : les PNJ et les joueurs distants copient les têtes chargées. Non raccordée, elle gardait
+// l'origine du repère (donc le niveau des jambes). On la raccorde à un torse de référence de sa propre famille, déjà chargé.
+function connectHeadToReferenceTorso(head){
+  if(!head)return false;
+  const mechanical=head.userData&&head.userData.characterPartFile==='30378.dat';
+  let reference=null;
+  for(const rig of bodyModels.values())if(!!rig.battleDroid===mechanical){reference=rig.torso;break;}
+  if(!reference)return false;
+  const waiting=head.userData.awaitingBattleDroidTorso,visible=head.visible;
+  try{connectHeadToSupport(head,reference);}
+  catch(error){console.warn('[Têtes] Raccord de référence impossible :',error.message);return false;}
+  head.userData.awaitingBattleDroidTorso=waiting;head.visible=visible;
+  return true;
+}
+function syncIncompatibleHeads(){
+  const droidTorso=isBattleDroidTorso(TORSO_MODELS[torsoIndex]);
+  headModels.forEach(head=>{
+    const mechanical=head.userData&&head.userData.characterPartFile==='30378.dat';
+    if(droidTorso!==mechanical)connectHeadToReferenceTorso(head);
+  });
+}
+function connectHeadToSupport(head,support=torsoConnectorRoot){
   if(!head)throw new Error('La tête sélectionnée est indisponible pour le raccord.');
-  if(!torsoConnectorRoot)throw new Error('Le tenon du cou sur le torse est indisponible.');
+  if(!support)throw new Error('Le tenon du cou sur le torse est indisponible.');
   if(head.parent!==upperBody)upperBody.add(head);
+  const droidSupport=!!(support.userData&&support.userData.battleDroidTorso);
+  if(droidSupport){
+    if(head.userData.characterPartFile!=='30378.dat')throw new Error('Le torse mécanique 30375ps3.dat exige la tête à clip 30378.dat.');
+    if(support===torsoConnectorRoot)head.userData.awaitingBattleDroidTorso=false;
+    return connectBattleDroidHead(support,head);
+  }
+  if(head.userData.characterPartFile==='30378.dat')throw new Error('La tête mécanique 30378.dat est réservée au torse de droïde 30375ps3.dat.');
 
   // Le torse est retourné dans le repère du personnage (rotation X = PI).
   // Son tenon pointe donc vers -Y dans le monde. Le socket local de la tête
   // doit être orienté +Y pour que le sommet de la tête reste vers le haut.
   // Un axe -Y retournait les têtes classiques sous le cou.
-  const parentConnectors=verticalConnectors(torsoConnectorRoot,'stud','output',1);
+  const parentConnectors=verticalConnectors(support,'stud','output',1);
   const childConnectors=verticalConnectors(head,'socket','input',1);
   const match=BrickConnectors.findCompatible(parentConnectors,childConnectors);
   if(!match)throw new Error('Aucun raccord vertical compatible entre le tenon du torse et le socket de tête.');
@@ -1205,7 +2004,7 @@ function connectHeadToSupport(head){
   // modifier uniquement `depth` ne changeait donc pas la hauteur réelle.
   // On raccorde d'abord les axes mécaniques, puis on applique un décalage explicite
   // dans le repère vertical du personnage (1 LDU = LDRAW_SCALE unités du jeu).
-  BrickConnectors.connect(torsoConnectorRoot,match.parent,head,match.child);
+  BrickConnectors.connect(support,match.parent,head,match.child);
 
   // Les pièces standard du dossier assets/heads ont leur col légèrement trop bas
   // par rapport au point de connexion détecté : on remonte le modèle entier.
@@ -1239,11 +2038,27 @@ function prepareNeckwearModel(object,definition){
 }
 window.connectCharacterNeckPreview=(neck,head)=>{
   if(!torsoConnectorRoot)throw new Error('Le support du cou est indisponible.');
+  const droidTorso=isBattleDroidTorso(TORSO_MODELS[torsoIndex]);
   if(neck){
     if(neck.parent!==upperBody)upperBody.add(neck);
-    connectCharacterPart(torsoConnectorRoot,neck);
+    if(droidTorso){
+      // Le torse 30375ps3.dat n'a pas de tenon vertical standard : les
+      // accessoires de cou classiques sont donc exclus de son aperçu.
+      neck.visible=false;
+    }else{
+      connectCharacterPart(torsoConnectorRoot,neck);
+      neck.position.y-=NECK_OFFSET_LDU*LDRAW_SCALE;
+      NECK_OFFSET_APPLIED=NECK_OFFSET_LDU;
+      neck.visible=true;
+      neck.updateMatrix();neck.updateMatrixWorld(true);
+    }
   }
-  if(head)connectHeadToSupport(head);
+  if(head){
+    const droidTorso=isBattleDroidTorso(TORSO_MODELS[torsoIndex]);
+    const compatible=droidTorso?head.userData.characterPartFile==='30378.dat':head.userData.characterPartFile!=='30378.dat';
+    if(compatible)connectHeadToSupport(head);
+    else{head.visible=false;head.userData.awaitingBattleDroidTorso=head.userData.characterPartFile==='30378.dat';connectHeadToReferenceTorso(head);}
+  }
   return true;
 };
 
@@ -1256,6 +2071,7 @@ function installHeadModel(model,head){
   registerColorZones(model,'head',head.file,headMaterial,{skipCodes:['0']});   // le noir (code 0) reste l'encre du visage
   model.name=head.customHead?'LDrawCustomHead':'LDrawHead';
   model.userData.moldedHead=!!head.customHead;
+  model.userData.characterPartFile=head.file;
   model.rotation.x=Math.PI;
   model.scale.setScalar(LDRAW_SCALE);
 
@@ -1268,7 +2084,12 @@ function installHeadModel(model,head){
 
   let neckConnectors;
 
-  if(head.customHead){
+  if(head.file==='30378.dat'){
+    const mechanical=BrickConnectors.analyze(model).connectors;
+    model.userData.legoConnectors=mechanical;
+    if(!mechanical.length)throw new Error('Aucun clip mécanique détecté sur la tête 30378.dat.');
+    neckConnectors=model.userData.legoConnectors;
+  }else if(head.customHead){
     const connectorPosition=
       Array.isArray(head.connectorPosition)&&
       head.connectorPosition.length===3&&
@@ -1304,7 +2125,12 @@ function installHeadModel(model,head){
   upperBody.add(model);
 
   try{
-    connectHeadToSupport(model);
+    const droidTorso=isBattleDroidTorso(TORSO_MODELS[torsoIndex]);
+    const compatible=droidTorso?head.file==='30378.dat':head.file!=='30378.dat';
+    if(!compatible){
+      model.visible=false;model.userData.awaitingBattleDroidTorso=head.file==='30378.dat';
+      connectHeadToReferenceTorso(model);
+    }else connectHeadToSupport(model);
   }catch(error){
     upperBody.remove(model);
     throw error;
@@ -1380,6 +2206,7 @@ async function loadHeldItem(index){
       const hand=characterHands[0];
       if(!hand)throw new Error('La main droite du personnage est indisponible.');
       model.userData.legoConnectors=item.gripConnector?[item.gripConnector]:BrickConnectors.detect(model);
+      await scanHoldablePart(item,model);   // toujours : la prise par la pince a besoin de la BARRE lue dans le .dat, même si le catalogue fournit un gripConnector
       model.name='LDrawItem-'+item.file;
       model.visible=false;
       attachHeldItemToHand(hand,model);
@@ -1396,11 +2223,43 @@ async function loadHeldItem(index){
   try{return await request;}
   finally{heldItemLoads.delete(index);}
 }
+// Lit dans le .dat de l'objet la BARRE tenable (cylindre de rayon 4 que la pince de la main serre) et la fusionne aux connecteurs de l'objet.
+let ldrawScanPromise=null;
+function ensureLDrawScan(){
+  if(window.LDrawScan)return Promise.resolve(window.LDrawScan);
+  if(!ldrawScanPromise)ldrawScanPromise=new Promise(resolve=>{   // ldraw-scan.js n'est pas déjà dans la page : on le charge
+    const script=document.createElement('script');script.src='ldraw-scan.js';
+    script.onload=()=>resolve(window.LDrawScan||null);script.onerror=()=>resolve(null);document.head.appendChild(script);
+  });
+  return ldrawScanPromise;
+}
+async function scanHoldablePart(item,model){
+  try{
+    const api=await ensureLDrawScan();
+    if(!api||typeof api.scan!=='function'||typeof api.pickGrip!=='function')return;
+    const response=await fetch('assets/'+item.directory+'/'+item.file,{cache:'force-cache'});
+    if(!response.ok)return;
+    const result=await api.scan(await response.text(),api.makeResolver({library:item.library||'official'}),{holdable:true});
+    if(!result.bars||!result.bars.length)return;
+    // contrôle du repère : le centre de la barre lue dans le .dat doit se trouver dans la boîte du modèle chargé
+    const geo=analyzeGunGeometry(model),best=api.pickGrip(result.bars);
+    if(!best)return;
+    if(geo){
+      const box=geo.lb.clone().expandByScalar(12),c=new THREE.Vector3(...best.center);
+      if(!box.containsPoint(c)){console.warn('[Item] Barre du .dat hors du modèle (repère différent) : ignorée pour',item.file);return;}
+    }
+    const analysis={connectors:model.userData.legoConnectors||[]};
+    api.merge(analysis,{connectors:result.connectors.filter(c=>c.type==='bar'),unknown:result.unknown,studCount:0});
+    model.userData.legoConnectors=analysis.connectors;
+    model.userData.gripBar={id:best.id,center:best.center,axis:best.axis,length:best.length,radius:best.radius};
+  }catch(error){console.warn('[Item] Lecture de la partie tenable impossible pour',item.file,':',error);}
+}
 async function cycleHeldItem(){
   if(!ITEM_MODELS.length)return;
   const request=++heldItemRequest;
   const next=heldItemIndex+1<ITEM_MODELS.length?heldItemIndex+1:-1;
   heldItems.forEach(model=>{model.visible=false;});
+  if(window.Shooter)Shooter.onItemChange();
   heldItemIndex=next;
   if(next<0){
     if(typeof ui==='function')ui();
@@ -1429,7 +2288,7 @@ function prepareHairObject(style,object){
     if(!mesh.isMesh)return;
     meshCount++;
     if(mesh.material){
-      const recolor=material=>material&&material.userData&&String(material.userData.code)==='16'?hairMaterial:material;
+      const recolor=material=>material&&material.userData&&String(material.userData.code)==='16'?hairMaterial:(isInkSource(material)?blackInk(material):material);
       mesh.material=Array.isArray(mesh.material)?mesh.material.map(recolor):recolor(mesh.material);
     }
     if(style==='first'||style==='25379'||style==='64798')mesh.geometry=smoothObjNormals(mesh.geometry);
@@ -1605,8 +2464,59 @@ const CAM_PITCH_MIN=-1.5,CAM_PITCH_MAX=1.5;
 const clampPitch=p=>Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,p));
 const isFirstPerson=()=>dist<=FIRST_PERSON_DIST;
 function syncFirstPersonVisual(){const active=isFirstPerson();firstPersonVisualActive=active;if(window.setCharacterFirstPerson)window.setCharacterFirstPerson(active);document.body.classList.toggle('first-person',active);}
-function requestFirstPersonLock(){if(isFirstPerson()&&document.pointerLockElement!==renderer.domElement&&renderer.domElement.requestPointerLock){try{const result=renderer.domElement.requestPointerLock();if(result&&typeof result.catch==='function')result.catch(()=>{});}catch(e){}}}
-document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement===renderer.domElement){down=null;releaseKeys();}});
+// Mode classique : la souris est capturée (déplacer la souris oriente la caméra, plus besoin de glisser). Échap la libère (menus), un clic sur la scène la recapture.
+// Le mode construction garde le curseur libre. Un verrouillage ne peut être demandé que depuis un geste de l'utilisateur (clic, touche).
+// Menus : tant qu'un menu est ouvert (Personnalisation, Réglages, Construction, Réseau, roue…), la souris reste LIBRE (curseur visible,
+// la caméra ne tourne plus). Un menu s'ouvrant au clavier (ex. R) libère aussi la capture en cours. Pour un menu ajouté ailleurs
+// (roue, etc.) : lui donner l'attribut data-game-menu (visible = ouvert) ou mettre la classe « menu-open » sur <body>.
+const MENU_IDS=['charPanel','settingsPanel','buildPanel','netPanel'];
+function menuOpen(){
+  if(document.body&&document.body.classList.contains('menu-open'))return true;
+  const wheel=document.getElementById('wheel');   // roue de commandes (wheel.js) : R maintenu
+  if(wheel&&wheel.classList.contains('open'))return true;
+  for(const id of MENU_IDS){const el=document.getElementById(id);if(el&&!el.hidden&&el.getClientRects().length)return true;}
+  const extra=document.querySelectorAll('[data-game-menu]');
+  for(const el of extra)if(!el.hidden&&el.getClientRects().length)return true;
+  return false;
+}
+let relockPending=false;
+function releaseLockForMenu(){
+  if(menuOpen()){
+    if(document.pointerLockElement&&document.exitPointerLock){relockPending=true;try{document.exitPointerLock();}catch(e){}}
+  }else if(relockPending){   // plus aucun menu à l'écran : la souris est recapturée (sinon, un clic sur la scène suffit)
+    relockPending=false;
+    if(!build&&document.pointerLockElement!==renderer.domElement)requestGameLock();
+  }
+}
+window.GameMenus={isOpen:menuOpen,sync:releaseLockForMenu};
+(function watchMenus(){
+  const start=()=>{
+    const mo=new MutationObserver(releaseLockForMenu);
+    MENU_IDS.forEach(id=>{const el=document.getElementById(id);if(el)mo.observe(el,{attributes:true,attributeFilter:['hidden','class','style']});});
+    mo.observe(document.body,{attributes:true,attributeFilter:['class']});
+    const watchWheel=()=>{const w=document.getElementById('wheel');if(w)mo.observe(w,{attributes:true,attributeFilter:['class']});};
+    watchWheel();
+    new MutationObserver(()=>{watchWheel();releaseLockForMenu();}).observe(document.body,{childList:true});   // menus ajoutés après coup (roue…)
+    document.querySelectorAll('[data-game-menu]').forEach(el=>mo.observe(el,{attributes:true,attributeFilter:['hidden','class','style']}));
+  };
+  if(document.body)start();else addEventListener('DOMContentLoaded',start);
+})();
+document.addEventListener('keydown',()=>{setTimeout(releaseLockForMenu,0);},true);   // menu ouvert par une touche
+document.addEventListener('keyup',()=>{setTimeout(releaseLockForMenu,0);},true);     // R relâchée : la roue se referme puis la souris revient (geste utilisateur encore valide)
+function requestGameLock(){
+  if(build||menuOpen()||document.pointerLockElement===renderer.domElement||!renderer.domElement.requestPointerLock)return;
+  try{const result=renderer.domElement.requestPointerLock();if(result&&typeof result.catch==='function')result.catch(()=>{});}catch(e){}
+}
+function requestFirstPersonLock(){requestGameLock();}   // nom conservé (appelé ailleurs)
+const lockHint=document.createElement('div');lockHint.id='lockHint';
+lockHint.textContent='Cliquez sur la scène pour capturer la souris · Échap pour la libérer';
+const lockStyle=document.createElement('style');
+lockStyle.textContent='#lockHint{position:fixed;left:50%;top:14px;transform:translateX(-50%);padding:5px 12px;border-radius:999px;background:rgba(0,0,0,.5);color:#fff;font:12px system-ui,sans-serif;pointer-events:none;z-index:6;display:none}'
+  +'body.mouse-free:not(.aiming) #lockHint{display:block}@media (pointer:coarse){#lockHint{display:none!important}}';
+(function(){const mount=()=>{document.head.appendChild(lockStyle);document.body.appendChild(lockHint);};if(document.body)mount();else addEventListener('DOMContentLoaded',mount);})();
+window.syncLockHint=()=>{document.body.classList.toggle('mouse-free',!build&&document.pointerLockElement!==renderer.domElement);};
+document.addEventListener('pointerlockchange',()=>window.syncLockHint());
+document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement===renderer.domElement)down=null;});
 let composer=null,fxaa=null,useFX=true;
 addEventListener('keydown',e=>{const c=e.key.toLowerCase();
   if(e.target instanceof HTMLElement&&e.target.closest('#bar,#charPanel'))return;
@@ -1629,18 +2539,189 @@ addEventListener('keydown',e=>{const c=e.key.toLowerCase();
 addEventListener('keyup',e=>k[e.key.toLowerCase()]=0);
 const releaseKeys=()=>Object.keys(k).forEach(key=>k[key]=0);   // fenêtre perdue (Alt+Tab…) : plus de touche « coincée »
 addEventListener('blur',releaseKeys);document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseKeys();});
-addEventListener('wheel',e=>{if(e.target instanceof Element&&e.target.closest('#bar,#help,#charPanel'))return;dist=Math.max(.08,Math.min(40,dist+e.deltaY*.02));syncFirstPersonVisual();if(isFirstPerson())requestFirstPersonLock();else if(document.pointerLockElement===renderer.domElement)document.exitPointerLock();},{passive:true});   // le zoom active/désactive la première personne et son verrouillage souris
+addEventListener('wheel',e=>{if(window.Shooter&&Shooter.active)return;if(e.target instanceof Element&&e.target.closest('#bar,#help,#charPanel'))return;dist=Math.max(.08,Math.min(40,dist+e.deltaY*.02));syncFirstPersonVisual();},{passive:true});   // le zoom active/désactive la première personne et son verrouillage souris
 addEventListener('contextmenu',e=>e.preventDefault());
 let down=null;const mouse=new THREE.Vector2(),rc=new THREE.Raycaster();
-renderer.domElement.addEventListener('pointerdown',e=>{mouse.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);if(isFirstPerson()&&e.pointerType!=='touch'){requestFirstPersonLock();down=null;return;}down={x:e.clientX,y:e.clientY,b:e.button,m:0};});   // clic dans la vue subjective : capture de la souris
+renderer.domElement.addEventListener('pointerdown',e=>{if(window.Shooter&&Shooter.handlePointerDown(e)){down=null;return;}mouse.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);if(!build&&e.pointerType!=='touch'){if(menuOpen())setTimeout(()=>{if(!menuOpen())requestGameLock();},0);else requestGameLock();down=null;return;}down={x:e.clientX,y:e.clientY,b:e.button,m:0};});   // clic dans la vue subjective : capture de la souris
 addEventListener('pointermove',e=>{
   mouse.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);
-  if(document.pointerLockElement===renderer.domElement){yaw-=e.movementX*.0026;pitch=clampPitch(pitch+e.movementY*.0026);return;}
+  if(document.pointerLockElement===renderer.domElement){if(menuOpen()){releaseLockForMenu();return;}yaw-=e.movementX*.0026;pitch=clampPitch(pitch+e.movementY*.0026);return;}
   if(down){const dx=e.clientX-down.x,dy=e.clientY-down.y;down.m+=Math.abs(dx)+Math.abs(dy);
     yaw-=dx*.006;pitch=clampPitch(pitch+dy*.005);down.x=e.clientX;down.y=e.clientY;}});
 addEventListener('pointercancel',()=>{down=null;});
 addEventListener('pointerup',()=>{
   if(down&&down.m<6&&build){down.b===2?removeAt():place();} down=null;});
+
+// ---------- Mode tir (clic droit avec un pistolet en main) ----------
+// Clic droit MAINTENU : mode tir tant que le bouton est enfoncé (caméra par-dessus l'épaule droite, personnage à gauche de l'écran, viseur au centre).
+// Clic gauche (maintenu) : tire. Le tir part de l'arme et file droit vers le centre de l'écran (hitscan).
+// Se désactive tout seul si l'on change d'objet (I), passe en construction (B), monte en véhicule, meurt ou perd le verrouillage de la souris (Échap).
+const Shooter=(()=>{
+  const BACK=8.5,SIDE=2.8,FOV=58,FIRE_DELAY=.2,RANGE=160;
+  const st={active:false,ready:0,k:0,cooldown:0,recoil:0,firing:false,hitFlash:0,hadLock:false};
+  const heldModel=()=>heldItemIndex>=0?heldItems.get(heldItemIndex):null;
+  const hasGun=()=>{const m=heldModel();return !!(m&&m.visible);};
+  const blockedNow=()=>build||menuOpen()||(typeof ST!=='undefined'&&ST.dead)||!!(window.VehicleSystem&&VehicleSystem.isDriving&&VehicleSystem.isDriving());
+  // --- interface : viseur ---
+  const style=document.createElement('style');
+  style.textContent='#crosshair{position:fixed;left:50%;top:50%;width:0;height:0;pointer-events:none;z-index:6;opacity:0;transition:opacity .15s}'
+    +'body.aiming #crosshair,body.aiming #aimHint{opacity:1}'
+    +'#crosshair i{position:absolute;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.6)}'
+    +'#crosshair .h{width:10px;height:2px;top:-1px}#crosshair .l{left:-20px}#crosshair .r{left:10px}'
+    +'#crosshair .v{width:2px;height:10px;left:-1px}#crosshair .t{top:-20px}#crosshair .b{top:10px}'
+    +'#crosshair .d{width:3px;height:3px;left:-1.5px;top:-1.5px;border-radius:50%}'
+    +'#crosshair.hit i{background:#ff4b3a}'
+    +'#aimHint{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);padding:5px 12px;border-radius:999px;background:rgba(0,0,0,.45);color:#fff;font:12px system-ui,sans-serif;pointer-events:none;z-index:6;opacity:0;transition:opacity .15s}';
+  const cross=document.createElement('div');cross.id='crosshair';
+  cross.innerHTML='<i class="h l"></i><i class="h r"></i><i class="v t"></i><i class="v b"></i><i class="d"></i>';
+  const hint=document.createElement('div');hint.id='aimHint';hint.textContent='Clic gauche : tirer · Relâcher le clic droit : quitter la visée';
+  const mount=()=>{document.head.appendChild(style);document.body.appendChild(cross);document.body.appendChild(hint);};
+  if(document.body)mount();else addEventListener('DOMContentLoaded',mount);
+  // --- son (synthétisé : aucun fichier requis) ---
+  let ac=null;
+  function shotSound(){
+    try{
+      ac=ac||new (window.AudioContext||window.webkitAudioContext)();if(ac.state==='suspended')ac.resume();
+      const len=.14,buf=ac.createBuffer(1,Math.floor(ac.sampleRate*len),ac.sampleRate),ch=buf.getChannelData(0);
+      for(let i=0;i<ch.length;i++)ch[i]=(Math.random()*2-1)*Math.pow(1-i/ch.length,3);
+      const src=ac.createBufferSource(),flt=ac.createBiquadFilter(),gain=ac.createGain();
+      src.buffer=buf;flt.type='lowpass';flt.frequency.value=2600;gain.gain.value=.3;
+      src.connect(flt);flt.connect(gain);gain.connect(ac.destination);src.start();
+    }catch(e){}
+  }
+  // --- effets : traînées, éclair de bouche, étincelles d'impact ---
+  const tracerGeo=new THREE.BoxGeometry(1,1,1),sparkGeo=new THREE.BoxGeometry(.16,.16,.16);
+  const tracers=[],sparks=[];
+  for(let i=0;i<8;i++){
+    const m=new THREE.Mesh(tracerGeo,new THREE.MeshBasicMaterial({color:0xffe28a,transparent:true,depthWrite:false,fog:false}));
+    m.visible=false;m.frustumCulled=false;scene.add(m);tracers.push({m,life:0});
+  }
+  for(let i=0;i<20;i++){
+    const m=new THREE.Mesh(sparkGeo,new THREE.MeshBasicMaterial({color:0xfff0b0,transparent:true,fog:false}));
+    m.visible=false;scene.add(m);sparks.push({m,life:0,vx:0,vy:0,vz:0});
+  }
+  const flash=new THREE.Mesh(new THREE.SphereGeometry(.35,8,6),new THREE.MeshBasicMaterial({color:0xffd070,transparent:true,fog:false}));
+  flash.visible=false;scene.add(flash);let flashLife=0;
+  const _o=new THREE.Vector3(),_d=new THREE.Vector3(),_p=new THREE.Vector3(),_end=new THREE.Vector3(),_mz=new THREE.Vector3(),_sz=new THREE.Vector3();
+  const shotRay=new THREE.Raycaster();
+  function spawnTracer(from,to){
+    const t=tracers.find(q=>q.life<=0);if(!t)return;
+    const len=from.distanceTo(to);if(len<.5)return;
+    t.life=.09;t.m.visible=true;t.m.material.opacity=1;
+    t.m.position.copy(from).add(to).multiplyScalar(.5);t.m.scale.set(.07,.07,len);t.m.lookAt(to);
+  }
+  function spawnSparks(at,n){
+    for(let i=0;i<n;i++){
+      const s=sparks.find(q=>q.life<=0);if(!s)return;
+      s.life=.3+Math.random()*.15;s.m.visible=true;s.m.position.copy(at);
+      s.vx=(Math.random()-.5)*7;s.vy=Math.random()*5+1;s.vz=(Math.random()-.5)*7;
+    }
+  }
+  function muzzlePoint(dir,out){
+    const model=heldModel();
+    if(!model)return out.copy(cam.position);
+    if(model.userData.muzzleLocal){model.updateWorldMatrix(true,false);return out.copy(model.userData.muzzleLocal).applyMatrix4(model.matrixWorld);}
+    const box=new THREE.Box3().setFromObject(model);
+    if(box.isEmpty())return out.copy(cam.position);
+    box.getCenter(out);box.getSize(_sz);
+    return out.addScaledVector(dir,Math.max(_sz.x,_sz.y,_sz.z)*.5);   // bouche estimée : centre de l'arme décalé vers l'avant
+  }
+  // --- tir ---
+  function fire(){
+    if(!st.active||st.cooldown>0||!hasGun())return;
+    st.cooldown=FIRE_DELAY;st.recoil=1;
+    cam.updateMatrixWorld();
+    _o.copy(cam.position);cam.getWorldDirection(_d);
+    // on ignore ce qui se trouve entre la caméra et le personnage
+    fig.getWorldPosition(_p);_p.y+=3;
+    const t0=Math.max(0,_p.clone().sub(_o).dot(_d));
+    let tEnd=RANGE;
+    shotRay.set(_o,_d);shotRay.near=t0;shotRay.far=RANGE;
+    const bh=shotRay.intersectObjects(rayBrickGroups(shotRay.ray),true)[0];
+    if(bh)tEnd=Math.min(tEnd,bh.distance);
+    const th=rayTerrain(shotRay.ray,Math.min(tEnd,RANGE));
+    if(th&&th.t>=t0*.5)tEnd=Math.min(tEnd,th.t);
+    // PNJ : on avance le long du rayon jusqu'au premier touché (hauteur contrôlée : le tir passe au-dessus d'un PNJ trop bas/haut)
+    let hitNpc=false;
+    if(window.NPCs&&typeof NPCs.damageAt==='function'){
+      for(let t=Math.max(t0,1);t<=tEnd;t+=.7){
+        _p.copy(_o).addScaledVector(_d,t);
+        const g=ground(_p.x,_p.y,_p.z);
+        if(_p.y<g-.3||_p.y>g+5.4)continue;
+        if(NPCs.damageAt(_p.x,_p.z,1,1.1)){tEnd=t;hitNpc=true;break;}
+      }
+    }
+    _end.copy(_o).addScaledVector(_d,tEnd);
+    muzzlePoint(_d,_mz);
+    spawnTracer(_mz,_end);
+    flash.position.copy(_mz);flash.visible=true;flashLife=.05;
+    if(tEnd<RANGE)spawnSparks(_end,hitNpc?6:4);
+    if(hitNpc){st.hitFlash=.14;cross.classList.add('hit');}
+    pitch=clampPitch(pitch-.012);   // léger recul de la visée
+    shotSound();
+  }
+  function setAim(on){
+    if(on===st.active)return;
+    if(on){
+      if(!hasGun()||blockedNow())return;
+      st.active=true;st.hadLock=false;   // la vue (1re ou 3e personne) ne change pas : seule la 3e personne passe par-dessus l'épaule
+      document.body.classList.add('aiming');
+      requestAnimationFrame(()=>{if(document.pointerLockElement===renderer.domElement)return;try{const r=renderer.domElement.requestPointerLock();if(r&&r.catch)r.catch(()=>{});}catch(e){}});
+    }else{
+      st.active=false;st.firing=false;st.hadLock=false;
+      document.body.classList.remove('aiming');
+      if(build&&document.pointerLockElement===renderer.domElement)document.exitPointerLock();
+    }
+  }
+  document.addEventListener('pointerlockchange',()=>{
+    if(document.pointerLockElement===renderer.domElement)st.hadLock=true;
+    else if(st.active&&st.hadLock)setAim(false);   // Échap : on quitte aussi le mode tir
+  });
+  addEventListener('pointerup',e=>{if(e.button===0)st.firing=false;else if(e.button===2&&st.active)setAim(false);});
+  // Un 2e bouton pressé pendant que le 1er est maintenu ne génère PAS de pointerdown : on suit donc aussi mousedown / mouseup et l'état des boutons.
+  addEventListener('mousedown',e=>{
+    if(e.button===0&&st.active){st.firing=true;fire();}
+    else if(e.button===2&&!st.active&&e.target===renderer.domElement&&hasGun()&&!blockedNow())setAim(true);
+  });
+  addEventListener('mouseup',e=>{if(e.button===0)st.firing=false;else if(e.button===2&&st.active)setAim(false);});
+  addEventListener('pointermove',e=>{if(!st.active||e.pointerType==='touch')return;st.firing=!!(e.buttons&1);if(!(e.buttons&2))setAim(false);});   // relâcher le clic droit : fin de la visée
+  addEventListener('pointercancel',()=>{if(st.active)setAim(false);});
+  addEventListener('blur',()=>{st.firing=false;if(st.active)setAim(false);});
+  return{
+    get active(){return st.active;},get k(){return st.k;},get recoil(){return st.recoil;},get ready(){return st.ready;},
+    back:BACK,side:SIDE,fov:FOV,
+    hasGun,setAim,fire,
+    poseGun(){const m=heldModel();if(m&&m.visible&&characterHands[0])poseHeldGun(m,characterHands[0],st.k);},
+    onItemChange(){if(st.active)setAim(false);resetWrist();},
+    // renvoie true si le clic est consommé par le mode tir
+    handlePointerDown(e){
+      if(e.pointerType==='touch')return false;
+      if(e.button===2){   // clic droit MAINTENU : on vise tant que le bouton reste enfoncé
+        if(st.active)return true;
+        if(hasGun()&&!blockedNow()){setAim(true);return true;}
+        return false;
+      }
+      if(st.active){if(e.button===0){st.firing=true;fire();}return true;}
+      return false;
+    },
+    update(dt){
+      if(st.active&&(!hasGun()||blockedNow()))setAim(false);
+      st.ready+=((hasGun()?1:0)-st.ready)*lerpK(8,dt);
+      st.k+=((st.active?1:0)-st.k)*lerpK(10,dt);if(!st.active&&st.k<.004)st.k=0;
+      st.cooldown=Math.max(0,st.cooldown-dt);
+      st.recoil=Math.max(0,st.recoil-dt*7);
+      if(st.active&&st.firing&&st.cooldown<=0)fire();
+      if(st.hitFlash>0){st.hitFlash-=dt;if(st.hitFlash<=0)cross.classList.remove('hit');}
+      if(flashLife>0){flashLife-=dt;flash.scale.setScalar(.7+Math.random()*.6);if(flashLife<=0)flash.visible=false;}
+      for(const t of tracers)if(t.life>0){t.life-=dt;t.m.material.opacity=Math.max(0,t.life/.09);if(t.life<=0)t.m.visible=false;}
+      for(const s of sparks)if(s.life>0){
+        s.life-=dt;s.vy-=16*dt;s.m.position.x+=s.vx*dt;s.m.position.y+=s.vy*dt;s.m.position.z+=s.vz*dt;
+        s.m.material.opacity=Math.max(0,s.life/.3);if(s.life<=0)s.m.visible=false;
+      }
+    }
+  };
+})();
+window.Shooter=Shooter;
 
 function overlap(a,b){const e=.01;return a.x-a.w/2<b.x+b.w/2-e&&a.x+a.w/2>b.x-b.w/2+e&&a.z-a.d/2<b.z+b.d/2-e&&a.z+a.d/2>b.z-b.d/2+e&&a.y<b.y+b.h-e&&a.y+a.h>b.y+e;}
 const rayBox=new THREE.Box3();

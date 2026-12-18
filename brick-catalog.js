@@ -2,7 +2,7 @@
 // Pour ajouter une pièce, ajouter une entrée dans assets/tiles/catalog.json.
 (()=>{
   'use strict';
-  const URL='assets/tiles/catalog.json';
+  const URL='assets/tiles/catalog.json?v=20261213-droid-v2';
   let cache=null,request=null;
   function validPart(p){
     return !!p&&typeof p==='object'&&/^[a-z0-9][a-z0-9_.-]{0,39}$/i.test(p.id||'')&&

@@ -1,0 +1,51 @@
+CORRECTIF — CATALOGUES DE PERSONNALISATION
+==========================================
+
+Ce paquet combine le projet Lego fourni et son dossier assets.zip, avec les corrections.
+
+Problèmes identifiés et corrigés
+--------------------------------
+1. tools/update-assets.mjs ne synchronisait pas les catalogues des coiffures
+   (assets/hairs/catalog.js), des casques (assets/helmet/catalog.js) ni des
+   accessoires de cou (assets/neck/catalog.js), alors que figure.js les charge.
+   Les fichiers .dat ajoutés dans ces dossiers restaient donc invisibles.
+2. Les trois catalogues ont été synchronisés avec leurs dossiers :
+   - coiffures : 30 entrées (8 nouvelles)
+   - casques : 34 entrées valides (7 nouvelles ; un fichier .dat est une sous-pièce
+     et n'est volontairement pas affiché)
+   - accessoires de cou : 7 entrées (7 nouvelles)
+3. Les modèles de torses et de jambes étaient fusionnés depuis deux sources
+   contenant beaucoup de fichiers en double. figure.js déduplique maintenant
+   chaque liste par nom de fichier : une seule carte par pièce.
+4. Après synchronisation, update-assets.mjs calcule des versions SHA-256 pour
+   les scripts de catalogue, character-presets.js et figure.js, puis les inscrit
+   dans index.html. Le navigateur rechargera les fichiers modifiés au lieu de
+   conserver une ancienne version en cache.
+
+État vérifié dans l'archive
+--------------------------
+- Têtes classiques : 87 fichiers / 87 entrées
+- Têtes custom : 54 fichiers / 54 entrées
+- Coiffures : 30 fichiers / 30 entrées
+- Casques : 35 fichiers / 34 entrées complètes
+- Accessoires de cou : 7 fichiers / 7 entrées
+- Torses : 100 fichiers / 99 entrées au catalogue (un fichier n'est pas un torse complet)
+- Jambes : 24 fichiers / 24 entrées
+
+Contrôles
+---------
+- node --check tools/update-assets.mjs : OK
+- node --check figure.js : OK
+- node tools/update-assets.mjs heads : OK, synchronisation idempotente après correction.
+- Le test complet du scanner n'a pas pu être validé avec les seuls fichiers fournis :
+  6 tests de pièces de construction échouent car plusieurs fichiers de test sont
+  absents de l'archive, et la partie de détection par maillage indique que le
+  paquet npm "three" n'est pas installé. Ces échecs ne concernent pas les
+  catalogues de personnalisation.
+
+À vérifier séparément
+---------------------
+Le journal initial signalait 10 références de têtes de préréglages introuvables
+dans les bibliothèques LDraw official/unofficial. Elles sont conservées telles
+quelles : les remplacer sans identifier les bons fichiers risquerait d'associer
+les mauvais visages aux personnages.

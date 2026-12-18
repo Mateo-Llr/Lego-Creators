@@ -10,6 +10,8 @@ function setBuildMode(enabled){
   if(build===enabled)return;
   build=enabled;
   closeTransientPanels();
+  if(build){if(document.pointerLockElement&&document.exitPointerLock)document.exitPointerLock();}   // construction : curseur libre
+  else if(typeof requestGameLock==='function')requestGameLock();                                    // retour au jeu : souris recapturée
   ui();
 }
 modeBtn.onclick=()=>setBuildMode(!build);
@@ -51,6 +53,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&!settingsPanel.hidden){settingsPanel.hidden=true;settingsBtn.setAttribute('aria-expanded','false');settingsBtn.focus();}
 });
 function ui(){
+  if(window.syncLockHint)syncLockHint();
   modeName.textContent=build?'Construction':'Classique';
   modeBtn.title='Passer en mode '+(build?'Classique':'Construction');
   modeBtn.setAttribute('aria-label',modeBtn.title);
@@ -83,9 +86,22 @@ function setupFX(){
     // Ambient occlusion d'origine, avec la passe de normales synchronisée sur
     // l'animation des jambes pour éviter l'ancienne silhouette fantôme.
     const ssao=new THREE.SSAOPass(scene,cam,innerWidth,innerHeight);
-    ssao.kernelRadius=2.0;
-    ssao.minDistance=.00015;
-    ssao.maxDistance=.010;
+    ssao.kernelRadius=1.5;
+    ssao.minDistance=.0006;
+    ssao.maxDistance=.008;
+    // Fondu de l'occlusion avec la distance : à mi-distance la passe (demi-résolution, normales simplifiées) ne résout plus les joints de briques,
+    // et l'occlusion devient des taches en quadrillage sur les murs. On l'atténue entre SSAO_FADE_NEAR et SSAO_FADE_FAR (unités monde) : elle
+    // disparaît avant la zone où les chunks sont exclus de la passe (SSAO_SKIP_TIER), donc aucune cassure visible. Sans effet (avec avertissement)
+    // si cette version de three.js a un shader SSAO différent.
+    const SSAO_FADE_NEAR=14,SSAO_FADE_FAR=38;
+    let ssaoFadeOn=false;   // vrai seulement si le fondu est bien installé : le tri par distance de la passe de normales en dépend
+    try{
+      const sm=ssao.ssaoMaterial,tail=/gl_FragColor\s*=\s*vec4\(\s*vec3\(\s*1\.0\s*-\s*occlusion\s*\)\s*,\s*1\.0\s*\)\s*;/;
+      if(sm&&tail.test(sm.fragmentShader)&&/float\s+viewZ\s*=/.test(sm.fragmentShader)){
+        sm.fragmentShader='uniform vec2 uFade;\n'+sm.fragmentShader.replace(tail,'occlusion*=1.0-smoothstep(uFade.x,uFade.y,-viewZ);\n\t\tgl_FragColor = vec4( vec3( 1.0 - occlusion ), 1.0 );');
+        sm.uniforms.uFade={value:new THREE.Vector2(SSAO_FADE_NEAR,SSAO_FADE_FAR)};sm.needsUpdate=true;ssaoFadeOn=true;
+      }else console.warn('[Rendu] SSAO : fondu avec la distance non appliqué (shader inattendu, three r'+THREE.REVISION+')');
+    }catch(err){console.warn('[Rendu] SSAO : fondu avec la distance ignoré :',err);}
     if(window.__brickMakeSSAOMaterial){
       // Selon la version de three.js, SSAOPass dessine aussi une passe de profondeur séparée (depthMaterial) :
       // elle doit suivre la pose animée des jambes au même titre que la passe de normales.
@@ -102,17 +118,69 @@ function setupFX(){
     // 200 unités) l'occlusion ambiante est invisible (noyau de 2 unités, brume déjà présente) : ces chunks sont masqués pour cette passe seulement,
     // ce qui retire des centaines d'appels de dessin. Leurs pixels sont traités comme le ciel (pas d'occlusion) ; l'image principale reste identique.
     // Mettre 1 pour gagner davantage (le terrain à pastilles « mid » perd alors aussi son occlusion), 99 pour désactiver.
-    const SSAO_SKIP_TIER=2;
+    const SSAO_SKIP_TIER=1;
+    // PERF (le goulot est le CPU : ~7 µs par appel de dessin, et la passe de normales redessine le décor une 2e fois). Quand le fondu ci-dessus est
+    // installé, l'occlusion vaut exactement 0 au-delà de SSAO_FADE_FAR en profondeur de vue ; un pixel proche n'est influencé que par des occluseurs situés à
+    // moins de kernelRadius + maxDistance·(far−near) derrière lui. Tout objet entièrement plus loin que SSAO_CULL_DEPTH ne peut donc rien changer
+    // au résultat : on ne le dessine pas dans cette passe (image identique, centaines d'appels en moins). Les bâtiments instanciés (batches) des
+    // chunks exclus étaient jusqu'ici redessinés : ils sont désormais masqués aussi. Sans le fondu, comportement d'origine (meshes seulement).
+    const SSAO_CULL_DEPTH=()=>SSAO_FADE_FAR+ssao.kernelRadius+ssao.maxDistance*(cam.far-cam.near)+1;
+    window.__aoSwapMaxTier=1;   // seuls les chunks encore dessinés dans la passe ont besoin de la variante légère (voir core.js)
     if(typeof ssao.renderOverride==='function'){
       const baseOverride=ssao.renderOverride,hiddenMeshes=[];
+      // vrai si le mesh est entièrement au-delà de `lim` devant la caméra (profondeur de vue) ; sans sphère fiable : on le garde (faux)
+      const beyond=(m,px,py,pz,fx,fy,fz,lim)=>{
+        const s=m.isInstancedMesh?m.boundingSphere:(m.geometry&&m.geometry.boundingSphere);if(!s)return false;
+        const e=m.matrixWorld.elements,c=s.center;
+        const x=e[0]*c.x+e[4]*c.y+e[8]*c.z+e[12],y=e[1]*c.x+e[5]*c.y+e[9]*c.z+e[13],z=e[2]*c.x+e[6]*c.y+e[10]*c.z+e[14];
+        const k=Math.max(Math.sqrt(e[0]*e[0]+e[1]*e[1]+e[2]*e[2]),Math.sqrt(e[4]*e[4]+e[5]*e[5]+e[6]*e[6]),Math.sqrt(e[8]*e[8]+e[9]*e[9]+e[10]*e[10]));
+        return (x-px)*fx+(y-py)*fy+(z-pz)*fz-s.radius*k>lim;
+      };
+      const SS={frames:0,hiddenTier:0,hiddenDepth:0,keptTier0:0,calls:0,tris:0,ms:0,cullDepth:0,fadeOn:ssaoFadeOn};   // mesure réelle de CETTE passe : window.BrickSSAOStats()
+      window.BrickSSAOStats=()=>{console.table(SS);return SS;};
+      const hideList=(list,far,px,py,pz,fx,fy,fz,lim)=>{
+        if(!list)return;
+        for(let i=0;i<list.length;i++){const m=list[i];if(!m)continue;
+          if(!m.visible)continue;
+          if(far){m.visible=false;hiddenMeshes.push(m);SS.hiddenTier++;}
+          else if(beyond(m,px,py,pz,fx,fy,fz,lim)){m.visible=false;hiddenMeshes.push(m);SS.hiddenDepth++;}
+          else SS.keptTier0++;}
+      };
       ssao.renderOverride=function(){
-        hiddenMeshes.length=0;
-        if(typeof extensionChunks!=='undefined')extensionChunks.forEach(c=>{
-          if(c.tier<SSAO_SKIP_TIER)return;
-          const ms=c.meshes;for(let i=0;i<ms.length;i++){const m=ms[i];if(m.visible){m.visible=false;hiddenMeshes.push(m);}}
-        });
+        hiddenMeshes.length=0;SS.hiddenTier=SS.hiddenDepth=SS.keptTier0=0;
+        const chunks=window.__brickChunks||(typeof extensionChunks!=='undefined'?extensionChunks:null);
+        SS.chunks=chunks?chunks.size:-1;
+        window.__aoSwapMaxTier=(chunks&&ssaoFadeOn)?SSAO_SKIP_TIER-1:1;   // sans tri fiable, on garde l'échange d'origine (niveaux 0 et 1)
+        if(chunks){
+          const e=cam.matrixWorld.elements,fx=-e[8],fy=-e[9],fz=-e[10],px=e[12],py=e[13],pz=e[14],lim=ssaoFadeOn?SSAO_CULL_DEPTH():Infinity;
+          for(const c of chunks.values()){
+            if(c.tier>=SSAO_SKIP_TIER){hideList(c.meshes,true);if(ssaoFadeOn)hideList(c.batches,true);}
+            else if(ssaoFadeOn){hideList(c.meshes,false,px,py,pz,fx,fy,fz,lim);hideList(c.batches,false,px,py,pz,fx,fy,fz,lim);}
+          }
+        }
+        if(typeof aoNormalPassSwap==='function')aoNormalPassSwap();   // pièces instanciées en variante légère pendant cette passe seulement (voir core.js)
+        const inf=renderer.info,c0=inf.render.calls,t0=inf.render.triangles,p0=performance.now();
         try{return baseOverride.apply(this,arguments);}
-        finally{for(let i=0;i<hiddenMeshes.length;i++)hiddenMeshes[i].visible=true;hiddenMeshes.length=0;}
+        finally{
+          SS.ms=performance.now()-p0;SS.frames++;SS.cullDepth=ssaoFadeOn?SSAO_CULL_DEPTH():0;
+          SS.calls=inf.autoReset?inf.render.calls:inf.render.calls-c0;SS.tris=inf.autoReset?inf.render.triangles:inf.render.triangles-t0;   // autoReset : le dernier render() ne compte que cette passe
+          if(typeof aoNormalPassRestore==='function')aoNormalPassRestore();for(let i=0;i<hiddenMeshes.length;i++)hiddenMeshes[i].visible=true;hiddenMeshes.length=0;
+        }
+      };
+    }
+    // SSAOPass parcourt TOUTE la scène (≈ 2 900 objets racine) deux fois par image (overrideVisibility / restoreVisibility) pour masquer les lignes et
+    // les points, et remplit puis vide une Map de 2 900 entrées (temps + ramasse-miettes). Les meshes feuilles (chunks, pièces instanciées) ne sont
+    // ni des lignes ni des points : leur visibilité n'est jamais modifiée par cette passe, on les saute. Résultat strictement identique.
+    // Sans effet si cette version de three.js n'a pas ces méthodes (aucune modification dans ce cas).
+    if(ssao._visibilityCache instanceof Map&&typeof ssao.overrideVisibility==='function'){
+      ssao.overrideVisibility=function(){
+        const cache=this._visibilityCache,sc=this.scene;
+        const walk=o=>{
+          if(o.isMesh&&o.children.length===0)return;
+          cache.set(o,o.visible);if(o.isPoints||o.isLine)o.visible=false;
+          const c=o.children;for(let i=0;i<c.length;i++)walk(c[i]);
+        };
+        walk(sc);
       };
     }
     if(SSAO_HALF){
@@ -390,12 +458,13 @@ function doAttack(){
 renderer.domElement.addEventListener('pointerdown',e=>{
   if(e.button!==0||e.pointerType==='touch'&&window.touchInput&&touchInput.active)return;
   if(e.target!==renderer.domElement)return;
-  if(document.pointerLockElement===renderer.domElement)return;
-  if(typeof isFirstPerson==='function'&&isFirstPerson()){if(typeof requestFirstPersonLock==='function')requestFirstPersonLock();return;}
+  if(window.Shooter&&Shooter.active)return;   // mode tir : le clic gauche tire (voir figure.js)
+  if(e.pointerType!=='touch'&&document.pointerLockElement!==renderer.domElement)return;   // clic de capture de la souris : pas d'attaque
   doAttack();
 },{passive:true});
 function newWorld(){
   if(!window.WorldParts)return;
+  if(document.pointerLockElement&&document.exitPointerLock)document.exitPointerLock();   // la boîte de confirmation exige un curseur libre
   let count=window.BrickBuilder?BrickBuilder.serialize().length:0;placedBricks.forEach(list=>{count+=list.length;});
   if(count>0&&!confirm('Créer un nouveau monde ?\nLes '+count+' pièces posées seront effacées (une copie de secours reste dans ce navigateur).'))return;
   try{const saved=localStorage.getItem(WORLD_SAVE_KEY);if(saved)localStorage.setItem(WORLD_SAVE_KEY+'.backup',saved);}catch(error){console.warn('[Sauvegarde] Copie de secours impossible :',error);}
@@ -432,7 +501,7 @@ function cameraClearDistance(ox,oy,oz,dx,dy,dz,maxLen){
   const ex=ox+dx*free,ez=oz+dz*free,m=CAM_MARGIN+.2,M=CAM_MARGIN;
   const list=bricksNear(Math.min(ox,ex)-m,Math.min(oz,ez)-m,Math.max(ox,ex)+m,Math.max(oz,ez)+m);
   for(let i=0;i<list.length;i++){
-    const b=list[i];if(b.moving)continue;
+    const b=list[i];if(b.moving||b.noCameraCollision)continue;
     const hx=b.w/2,hz=b.d/2,y0=b.y,y1=b.y+b.h;
     if(ox>b.x-hx&&ox<b.x+hx&&oy>y0&&oy<y1&&oz>b.z-hz&&oz<b.z+hz)continue;   // la tête est dans la pièce : on ne s'y bloque pas
     const hit=rayBoxEntry(ox,oy,oz,dx,dy,dz,b.x-hx-M,y0-M,b.z-hz-M,b.x+hx+M,y1+M,b.z+hz+M);
@@ -449,12 +518,15 @@ const _v1=new THREE.Vector3(),_v2=new THREE.Vector3(),_v3=new THREE.Vector3(),_v
 // tout en haut = caméra à la verticale du personnage, regard vers le sol.
 const camKey={up:false,down:false};
 addEventListener('keydown',e=>{
-  if(e.key==='PageUp'){camKey.up=true;e.preventDefault();}
+  if(e.key==='F6'){jourFige=!jourFige;e.preventDefault();}
+  else if(e.key==='PageUp'){camKey.up=true;e.preventDefault();}
   else if(e.key==='PageDown'){camKey.down=true;e.preventDefault();}
   else if(e.key==='Home'){pitch=.25;e.preventDefault();}
 });
 addEventListener('keyup',e=>{if(e.key==='PageUp')camKey.up=false;else if(e.key==='PageDown')camKey.down=false;});
 addEventListener('blur',()=>{camKey.up=camKey.down=false;});
+let jourFige=false;
+window.jourFige=()=>jourFige;
 // Mesure : taper perfReport() dans la console du navigateur. Affiche les appels de dessin / triangles de la dernière passe et le nombre de chunks par niveau.
 window.perfReport=function(){
   const i=renderer.info,tiers={};
@@ -472,6 +544,8 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
 
   if(camKey.up)pitch=Math.max(CAM_PITCH_MIN,pitch-1.6*dt);if(camKey.down)pitch=Math.min(CAM_PITCH_MAX,pitch+1.6*dt);   // Page ↑ : camera vers le bas (regard relevé) · Page ↓ : caméra vers le haut (regard vers le sol)
   if(window.touchInput&&touchInput.look){yaw-=touchInput.lx*2.6*dt;pitch=Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,pitch+touchInput.ly*1.5*dt));}   // joystick droit : caméra
+  if(window.Shooter)Shooter.update(dt);
+  const aiming=!!(window.Shooter&&Shooter.active),aimS=window.Shooter?Shooter.k:0;
   let ix=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0), iz=(k.z||k.w||k.arrowup?1:0)-(k.s||k.arrowdown?1:0);
   if(window.VehicleSystem&&VehicleSystem.isDriving())ix=iz=0;
   const TI=window.touchInput,ta=!!(TI&&TI.active);if(ta){ix=TI.x;iz=TI.z;}if(window.VehicleSystem&&VehicleSystem.isDriving())ix=iz=0;   // joystick gauche : déplacement analogique
@@ -516,6 +590,11 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   ST.land=Math.max(0,(ST.land||0)-dt*2.6);if(hit>6)ST.land=Math.min(1,hit/16);
   if(attackTime>0){const punchK=Math.sin((1-attackTime/.28)*Math.PI);arms[0].rotation.x+=.7*punchK;}
   arms[0].rotation.z+=-.55*ST.land;arms[1].rotation.z+=.55*ST.land;                  // bras écartés à la réception
+  if(window.Shooter&&Shooter.ready>.001)arms[0].rotation.x*=1-.6*Shooter.ready;   // pistolet en main (hors visée) : le bras pend, balancement réduit pour que l'arme reste stable
+  if(aimS>.001){   // mode tir : le bras armé se lève et suit l'inclinaison de la visée
+    const aimX=Math.max(-2.0,Math.min(-.45,-Math.PI/2+pitch*.9))-Shooter.recoil*.18;
+    arms[0].rotation.x+=(aimX-arms[0].rotation.x)*aimS;arms[0].rotation.z+=(0-arms[0].rotation.z)*aimS;
+  }
   if(typeof upperBody!=='undefined'&&!(window.VehicleSystem&&VehicleSystem.isDriving())){
     const punchTw=attackTime>0?Math.sin((1-attackTime/.28)*Math.PI)*.55:0;
     ST.twist=(ST.twist||0)+((-sw*.16*(1-A)*Math.min(1,sf)+punchTw)-(ST.twist||0))*lerpK(16,dt);
@@ -526,7 +605,8 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   }
   hipsU.uAL.value=legs[0].rotation.x*.62;hipsU.uAR.value=legs[1].rotation.x*.62;
   let dh=0;
-  if(hv>.4){let d=Math.atan2(vel.x,vel.z)-fig.rotation.y;dh=Math.atan2(Math.sin(d),Math.cos(d));fig.rotation.y+=dh*lerpK(air?8:16,dt);}
+  if(aiming){let d=yaw+Math.PI-fig.rotation.y;dh=Math.atan2(Math.sin(d),Math.cos(d));fig.rotation.y+=dh*lerpK(20,dt);}   // mode tir : le personnage regarde là où l'on vise
+  else if(hv>.4){let d=Math.atan2(vel.x,vel.z)-fig.rotation.y;dh=Math.atan2(Math.sin(d),Math.cos(d));fig.rotation.y+=dh*lerpK(air?8:16,dt);}
   fig.rotation.order='YXZ';
   ST.lean+=((hv*.016+(run&&!air?.04:0))-ST.lean)*lerpK(9,dt);                      // penche vers l'avant selon la vitesse
   ST.roll+=(Math.max(-.12,Math.min(.12,-dh*.1*sf))-ST.roll)*lerpK(8,dt);           // se couche dans les virages
@@ -536,6 +616,7 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   fig.scale.set(1-sc*.5,1+sc,1-sc*.5);
   fig.position.set(pl.x,pl.y+_cd.offset+ST.step+Math.abs(Math.sin(ST.phase))*.07*sf*(1-A),pl.z);
   if(window.VehicleSystem&&VehicleSystem.isDriving())VehicleSystem.applyDriverPose();
+  if(window.Shooter)Shooter.poseGun();   // pistolet : repos dans la main ou calé sur la visée
   updateDeath(dt);
   if(!ST.dead){
     fig.visible=true;
@@ -555,7 +636,7 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   const lead=window.VehicleSystem&&VehicleSystem.cameraLead?VehicleSystem.cameraLead():null;   // en voiture : anticipation selon la vitesse
   ST.camX+=(pl.x+(vel.x+(lead?lead.x:0))*.12-ST.camX)*lk;ST.camZ+=(pl.z+(vel.z+(lead?lead.z:0))*.12-ST.camZ)*lk;ST.camY+=((pl.y+2.8+_cd.offset)-ST.camY)*lerpK(air?4:9,dt);
   const firstPersonActive=typeof isFirstPerson==='function'&&isFirstPerson();
-  const f=firstPersonActive?firstPersonFov:55+Math.min(1,hv/11)*7+(lead?lead.fov:0);ST.fov+=(f-ST.fov)*lerpK(4,dt);if(Math.abs(cam.fov-ST.fov)>.05){cam.fov=ST.fov;cam.updateProjectionMatrix();}
+  const f0=firstPersonActive?firstPersonFov:55+Math.min(1,hv/11)*7+(lead?lead.fov:0),f=f0+((window.Shooter&&!firstPersonActive?Shooter.fov:f0)-f0)*aimS;ST.fov+=(f-ST.fov)*lerpK(4,dt);if(Math.abs(cam.fov-ST.fov)>.05){cam.fov=ST.fov;cam.updateProjectionMatrix();}
   ST.shake*=Math.exp(-9*dt);const sh=Math.sin(ST.t*70)*ST.shake;
   const tx=ST.camX,ty=ST.camY,tz=ST.camZ;
   pitch=Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,pitch));   // bornes d'inclinaison (souris, tactile, manette)
@@ -581,28 +662,40 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   cam.position.copy(orbitPos.lerp(firstPos,fp));
   const lookTarget=_v6.set(tx,ty,tz).lerp(firstTarget,fp);
   if(armPitch<0)lookTarget.y-=Math.min(1.4,-armPitch*3.5)*(1-fp);   // caméra basse : on vise le milieu du personnage, pas sa tête
+  if(aimS>.001){
+    // Mode tir : caméra derrière et à droite du personnage (il apparaît à gauche), regard parallèle à la visée, viseur au centre de l'écran.
+    const as=aimS*aimS*(3-2*aimS)*(1-fp),apx=pl.x,apy=pl.y+_cd.offset+3.4,apz=pl.z;
+    const aimWant=Math.max(1.2,Math.min(Shooter.back,cameraClearDistance(apx,apy,apz,cdx,cdy,cdz,Shooter.back)));
+    if(ST.aimLen===undefined||aimWant<ST.aimLen)ST.aimLen=aimWant;else ST.aimLen+=(aimWant-ST.aimLen)*lerpK(3,dt);
+    const side=Shooter.side*(ST.aimLen/Shooter.back);
+    _v1.set(apx+cdx*ST.aimLen+Math.cos(yaw)*side,apy+cdy*ST.aimLen+sh,apz+cdz*ST.aimLen-Math.sin(yaw)*side);
+    _v2.copy(_v1).addScaledVector(viewDir,30);
+    cam.position.lerp(_v1,as);lookTarget.lerp(_v2,as);
+  }
   cam.lookAt(lookTarget);
   // Cycle complet de 8 minutes : soleil blanc-chaud en journée, heure dorée (soleil orangé, brume rose),
   // puis la lune prend le relais comme source d'ombres, ciel étoilé, reflets du plastique recalculés.
-  const dayAngle=((ST.t+LOOK.dayStart)/480)*Math.PI*2-Math.PI/2,sinA=Math.sin(dayAngle),cosA=Math.cos(dayAngle);
+  const dayAngle=((ST.t+LOOK.dayStart)/480)*Math.PI*2-Math.PI/2;
+  let sA=Math.sin(dayAngle),cA=Math.cos(dayAngle);
+  if(jourFige){sA=1;cA=0;}   // F6 : verrouille le monde en plein jour (soleil au zénith) jusqu'au prochain appui sur F6
   const ss=(e0,e1,x)=>{const t=Math.max(0,Math.min(1,(x-e0)/(e1-e0)));return t*t*(3-2*t);};
-  const day=Math.max(0,sinA),daylight=.10+.90*Math.pow(day,.55);
-  const nightK=1-ss(-.18,.12,sinA);                      // vraie obscurité (0 = jour, 1 = nuit profonde)
-  const warm=Math.exp(-Math.pow((sinA-.05)/.2,2));       // intensité de l'heure dorée
+  const day=Math.max(0,sA),daylight=.10+.90*Math.pow(day,.55);
+  const nightK=1-ss(-.18,.12,sA);                      // vraie obscurité (0 = jour, 1 = nuit profonde)
+  const warm=Math.exp(-Math.pow((sA-.05)/.2,2));       // intensité de l'heure dorée
   // Une seule direction du soleil pour le disque du ciel, la lumière, les ombres et la boîte de reflets (avant : trois directions différentes,
   // donc des ombres qui ne partaient pas de l'endroit où le soleil était dessiné). La lumière n'est pas descendue sous ~8° pour éviter
   // des ombres démesurées et de l'acné d'ombre ; le disque, lui, rejoint bien l'horizon.
-  const sunDir=DAYFX.d.set(cosA,sinA,.25).normalize();
+  const sunDir=DAYFX.d.set(cA,sA,.25).normalize();
   const lightDir=(sgn,minEl)=>{const el=Math.max(sgn*sunDir.y,minEl),hz=Math.hypot(sunDir.x,sunDir.z)||1,k=Math.sqrt(1-el*el)/hz;return [sgn*sunDir.x*k*62,el*62,sgn*sunDir.z*k*62];};
   let lx,ly,lz;
-  if(sinA>.02){                                          // soleil
-    const f=Math.pow(ss(.02,.28,sinA),.7);
+  if(sA>.02){                                          // soleil
+    const f=Math.pow(ss(.02,.28,sA),.7);
     [lx,ly,lz]=lightDir(1,.14);
     sun.intensity=LOOK.sun*f;
-    sun.color.copy(DAYFX.dusk).lerp(DAYFX.white,Math.pow(ss(.02,.5,sinA),.55));
+    sun.color.copy(DAYFX.dusk).lerp(DAYFX.white,Math.pow(ss(.02,.5,sA),.55));
   }else{                                                 // lune : lumière froide et douce, ombres longues
     [lx,ly,lz]=lightDir(-1,.2);
-    sun.intensity=.30*ss(.02,-.14,sinA);sun.color.copy(DAYFX.moon);
+    sun.intensity=.30*ss(.02,-.14,sA);sun.color.copy(DAYFX.moon);
   }
   // Ombres calées sur la grille de texels de la carte d'ombres : plus de scintillement quand le joueur avance.
   const texel=56/sun.shadow.mapSize.x,Lv=DAYFX.a.set(lx,ly,lz).normalize();
@@ -617,20 +710,20 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   fill.intensity=LOOK.fill*(1-nightK*.55);fill.color.set(0x9cc8ff).lerp(DAYFX.fillDusk,warm*.6);
   // brume = couleur de l'horizon du ciel (chaude à l'heure dorée, bleu nuit la nuit) : aucune cassure à l'horizon
   scene.fog.color.set(LOOK.fogDay).lerp(DAYFX.fogWarm,warm*.5).convertSRGBToLinear().lerp(DAYFX.fogNight,nightK*.94);
-  skyMat.uniforms.sun.value.set(cosA,sinA,.25).normalize();skyMat.uniforms.night.value=nightK;skyMat.uniforms.warm.value=warm;skyMesh.position.copy(cam.position);
+  skyMat.uniforms.sun.value.set(cA,sA,.25).normalize();skyMat.uniforms.night.value=nightK;skyMat.uniforms.warm.value=warm;skyMesh.position.copy(cam.position);
   skyMat.uniforms.time.value=ST.t;   // dérive des nuages procéduraux (shader du ciel)
   if(gradePass){                     // éblouissement du soleil, heure dorée et nuit dans l'étalonnage final
     const u=gradePass.uniforms;cam.updateMatrixWorld();
-    DAYFX.d.set(cosA,sinA,.25).normalize();cam.getWorldDirection(DAYFX.e);
+    DAYFX.d.set(cA,sA,.25).normalize();cam.getWorldDirection(DAYFX.e);
     const facing=DAYFX.e.dot(DAYFX.d);
     DAYFX.f.copy(cam.position).addScaledVector(DAYFX.d,400).project(cam);
     u.sunUV.value.set(DAYFX.f.x*.5+.5,DAYFX.f.y*.5+.5);
-    u.glow.value=facing>0?Math.pow(facing,3)*ss(-.04,.16,sinA)*(1-nightK):0;
+    u.glow.value=facing>0?Math.pow(facing,3)*ss(-.04,.16,sA)*(1-nightK):0;
     u.night.value=nightK;u.warm.value=warm;u.aspect.value=innerWidth/innerHeight;
   }
   if(envBox){                        // reflets du plastique : la boîte à lumière suit le soleil, la carte est recalculée toutes les ~3,5 s
     envBox.position.set(sunDir.x*62,Math.max(sunDir.y,.2)*62,sunDir.z*62);envBox.lookAt(0,0,0);
-    envBox.material.color.copy(sun.color).multiplyScalar(sinA>.02?2.4*Math.pow(ss(.02,.28,sinA),.7):0);
+    envBox.material.color.copy(sun.color).multiplyScalar(sA>.02?2.4*Math.pow(ss(.02,.28,sA),.7):0);
     // La carte est régénérée (6 faces + convolution) : coûteux sur une petite machine, donc plus rare quand les images sont lentes.
     // Le soleil ne bouge que de 0,75° par seconde : l'écart reste invisible.
     const envEvery=perfEma>.030?10:perfEma>.020?6:3.5;
@@ -653,7 +746,11 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   // Rafraîchir la carte à chaque rendu : la lumière suit le joueur et les objets/chunks changent en déplacement.
   // L’ancien délai de 1 à 3 images laissait des ombres périmées, visibles comme des apparitions/disparitions.
   renderer.shadowMap.needsUpdate=true;
-  scene.updateMatrixWorld();sceneMatricesFresh=true;   // unique mise à jour des matrices pour le rendu principal (voir core.js)
+  // PERF : scene.updateMatrixWorld() visitait ~3 000 objets statiques par image pour ne rien faire (matrixAutoUpdate=false, aucun changement en attente).
+  // On ne descend que dans les objets qui peuvent changer : même résultat, sans le parcours.
+  if(scene.matrixWorldNeedsUpdate||scene.matrixAutoUpdate)scene.updateMatrixWorld();
+  else{const ch=scene.children;for(let i=0;i<ch.length;i++){const o=ch[i];if(o.matrixAutoUpdate||o.matrixWorldNeedsUpdate||o.children.length)o.updateMatrixWorld(false);}}
+  sceneMatricesFresh=true;   // unique mise à jour des matrices pour le rendu principal (voir core.js)
   if(composer&&useFX){
     try{composer.render(dt);}catch(e){composer=null;ui();renderer.render(scene,cam);}
     // Machine lente (moyenne lissée sous ~28 i/s pendant plus de 2,5 s, hors chargement) : d'abord on retire le SSAO seul, puis, si

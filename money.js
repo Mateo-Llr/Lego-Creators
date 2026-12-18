@@ -5,12 +5,12 @@
 // API : addStuds(n) pour gagner de l'argent, getStuds() pour le lire.
 // ==========================================================================
 (()=>{
-  // Couleurs de plastique LEGO ; les pièces restent mates, sans effet métallique.
+  // Teintes métalliques définies dans palette.js (mêmes que les pièces constructibles).
   const TIERS=[
-    {v:10,    css:'#c8ccd4',hex:0xA5A9B4,rough:.42,w:72},
-    {v:100,   css:'#e8b92e',hex:0xE1B22F,rough:.4,w:22},
-    {v:1000,  css:'#1e5aa8',hex:0x1E5AA8,rough:.4,w:5.5},
-    {v:10000, css:'#a23fd0',hex:0x8A2BC0,rough:.4,w:.5}
+    {v:10,    color:'Metal Silver',w:72},
+    {v:100,   color:'Metal Gold',  w:22},
+    {v:1000,  color:'Metal Blue',  w:5.5},
+    {v:10000, color:'Metal Purple',w:.5}
   ];
   // Apparition sur toute la zone visible (cf. npc.js) : avant, 14 tenons dans un rayon de 20 autour du joueur, qui réapparaissaient dès qu'on en ramassait,
   // à quelques pas devant lui. Maintenant tirage UNIFORME PAR SURFACE jusqu'à RMAX (densité identique partout, donc moins de tenons par endroit),
@@ -52,12 +52,13 @@
     return cam.position.clone().addScaledVector(direction,distance)
       .addScaledVector(right,x*halfHeight*cam.aspect).addScaledVector(up,y*halfHeight);
   }
-  function setIcon(tier){iconEl.style.setProperty('--stud',TIERS[tier].css);iconEl.classList.remove('pop');void iconEl.offsetWidth;iconEl.classList.add('pop');}
+  const tierCss=i=>Palette.metalCss(Palette.hex(TIERS[i].color));
+  function setIcon(tier){iconEl.style.setProperty('--stud',tierCss(tier));iconEl.classList.remove('pop');void iconEl.offsetWidth;iconEl.classList.add('pop');}
   const persistMoney=()=>{try{localStorage.setItem(MONEY_KEY,String(total));}catch(e){console.warn('[Sauvegarde] Argent indisponible :',e);}};
   window.addStuds=(n,tier)=>{total=Math.max(0,total+(n|0));persistMoney();if(tier!==undefined)setIcon(tier);};
   window.getStuds=()=>total;
   window.spendStuds=n=>{const amount=Math.max(0,Math.min(total,n|0));total-=amount;persistMoney();return amount;};
-  iconEl.style.setProperty('--stud',TIERS[0].css);
+  iconEl.style.setProperty('--stud',tierCss(0));
   countEl.textContent=fmt(total);
 
   // ================= Tenons dans le monde =================
@@ -82,10 +83,8 @@
   }
   const coinGeo=roundPlate1x1();
   // Forme : la vraie tuile LDraw 15570 (tiles.js). L'ancien modèle généré ne sert plus que de repli si le fichier est introuvable.
-  // Matière : METALLIC=true → encre métallique de la tuile (même couleur que l'icône du HUD) ; false → plastique mat d'origine.
-  const METALLIC=true;
-  const plain=TIERS.map(t=>new THREE.MeshStandardMaterial({color:t.hex,roughness:t.rough}));
-  const tierMat=i=>METALLIC&&window.BrickTile?BrickTile.material(TIERS[i].css):plain[i];
+  // Matière : celle de la palette (même couleur que l'icône du HUD).
+  const tierMat=i=>Palette.metalMaterial(Palette.hex(TIERS[i].color));
   let tileState=window.BrickTile?'wait':'fail';   // aucune pièce n'apparaît tant que la tuile charge : jamais le mauvais modèle à l'écran
   if(window.BrickTile)BrickTile.ready().then(()=>{tileState='ok';},()=>{tileState='fail';});
   const items=[];let t=0,spawnT=0;

@@ -16,6 +16,13 @@
   // (socket marqué `hole`, l'axe y tourne librement) ; jamais dans un creux de grille de brique. Un pion rond ne va pas dans un trou d'axe.
   // `rod` (axe / pion) et `hole` (trou traversant) portent la longueur d'emboîtement dans `depth` : la pièce peut coulisser le long du trou.
   compatibleTypes.axle='axlehole';compatibleTypes.axlehole='axle';
+  compatibleTypes.ball='bsocket';compatibleTypes.bsocket='ball';
+  // Charnière à doigts (click-lock hinge : 44567b, 44302a…) : un doigt simple (`finger`, mâle, sortant) se glisse entre les deux doigts d'une fourche (`fork`, femelle, entrante).
+  // Le point d'emboîtement est le centre de l'axe de charnière (là où les deux axes coïncident) ; `axis` = sens sortant du doigt (depuis la pièce), `hingeAxis` = axe de rotation
+  // (perpendiculaire à `axis`), recopié dans `up` pour que connect() aligne les deux axes de charnière. La pièce reste libre de tourner autour de cet axe (voir part-builder : pivot).
+  compatibleTypes.finger='fork';compatibleTypes.fork='finger';
+  // Rotule (ball joint) : une boule (sortante) ne s'emboîte que dans une coque sphérique de même rayon (entrante). Le point d'emboîtement est le CENTRE de la boule ;
+  // l'orientation autour de ce centre est libre (voir part-builder : molette = basculer, Maj + molette = tourner sur soi-même).
   function typesCompatible(first,second){
     if(compatibleTypes[first.type]===second.type)return true;
     if(first.type==='axle'&&second.type==='socket'&&second.hole)return true;
@@ -532,7 +539,14 @@
     const inside=(c,p)=>{const offset=p.clone().sub(c.position),along=offset.dot(c.axis);
       if(c.mid?Math.abs(along)>c.depth+.1:(along>PLANE_TOLERANCE+.1||along<-(c.depth+.1)))return false;
       return offset.addScaledVector(c.axis,-along).length()<=c.radius+.4;};
-    const kept=triangles.filter(tri=>!protrusions.some(c=>tri.every(i=>inside(c,vertices[i].point))));
+    // Boule d'une rotule (type 'ball', position = centre de la boule, axe = du corps vers la boule) : la boule et son col n'ont pas de volume de collision propre,
+    // sinon elles s'enfonceraient dans la coque de la pièce voisine (leurs boîtes voxelisées se chevaucheraient dès la pose). La coque (bsocket) garde ses parois.
+    const balls=connectors.filter(c=>c.type==='ball'&&c.role==='output').map(c=>({
+      center:new THREE.Vector3(...c.position),neck:new THREE.Vector3(...c.axis).negate().normalize(),radius:c.radius||8,length:c.neck||10
+    }));
+    const insideBall=(c,p)=>{const d=p.clone().sub(c.center);if(d.length()<=c.radius+.5)return true;
+      const along=d.dot(c.neck);return along>=-.1&&along<=c.length+.1&&d.addScaledVector(c.neck,-along).length()<=4.6;};
+    const kept=triangles.filter(tri=>!protrusions.some(c=>tri.every(i=>inside(c,vertices[i].point)))&&!balls.some(c=>tri.every(i=>insideBall(c,vertices[i].point))));
     if(!kept.length)return [];
     const rawMin=[Infinity,Infinity,Infinity],rawMax=[-Infinity,-Infinity,-Infinity];
     kept.forEach(tri=>tri.forEach(i=>{const p=vertices[i].point;for(let a=0;a<3;a++){rawMin[a]=Math.min(rawMin[a],p.getComponent(a));rawMax[a]=Math.max(rawMax[a],p.getComponent(a));}}));
@@ -673,10 +687,134 @@
     // Pinces (clip) et barres / poignées en pleine pièce : ajoutées APRÈS collapseLines(), qui ne garderait qu'un connecteur par droite\n    // (deux pinces alignées sur une même droite doivent rester deux pinces).
     const grips=barClipFeatures(data,final);
     if(grips.connectors.length)final=final.filter(c=>!grips.covers(c)).concat(grips.connectors);
+    // Trou des tenons creux (3062b…) : reçoit le petit pion plein de rayon 4 du dessous des briques / plaques 1×N (voir hollowStudHoles()).
+    // Posés APRÈS collapseLines() / barClipFeatures() : ils remplacent le `clip` grossier de detect() et les faux « trous de roue » qui occupent le même trou.
+    const holes=hollowStudHoles(data,final);
+    if(holes.length)final=final.filter(c=>!((c.type==='clip'||c.type==='whole')&&holes.some(h=>onHoleLine(h,c)))).concat(holes);
+    final.forEach(c=>{if(c.type==='bar'&&c.role==='output'&&!c.mid)c.flush=isFlushPin(data,c);});
     // Un pneu n'a aucun autre point d'accroche : les « socket » issus de la bande de roulement (jusqu'à 44 sur 23798) sont des fantômes.
     if(final.some(c=>c.type==='tyre'))final=final.filter(c=>c.type==='tyre');
     if(!final.length)final=fallbackSockets(data);   // dernier recours : rien détecté du tout
     return {connectors:final,boxes:bodyBoxes(data,final),bounds:{min:data.minimum,max:data.maximum}};
+  }
+
+  // ---------- Trou d'un tenon creux ↔ pion du dessous ----------
+  // Un tenon creux (3062b, tenons « open stud ») est percé d'un trou de rayon 4. Il reçoit le petit pion plein de rayon 4 qu'on trouve sous les briques et
+  // plaques 1×N (3023b : stud3.dat, qui affleure le plan du dessous). Côté pion, c'est un `bar` (sortant) ; côté trou, un `clip` (entrant) : les deux sont déjà
+  // compatibles (typesCompatible). Ce qui manquait :
+  //  - reconnaître le trou sur TOUT tenon, pas seulement sur le plan extrême de la boîte englobante (detect()), et sans le prendre pour un trou de roue ;
+  //  - la profondeur de pose. Le trou descend sous le tenon (8 LDU pour le 3062b, il traverse la brique) et un pion de brique mesure 20 LDU (hauteur de la cavité) :
+  //    connect() s'enfonçait de min(8, 20) = 8 LDU, alors que le pion AFFLEURE le dessous de la pièce : c'est le plan du dessous qui vient reposer sur le corps, soit
+  //    la hauteur du tenon. Sur une plaque (pion de 4 LDU) les deux valeurs coïncidaient ; sous une brique (3004, 3010, 3622) la pièce entrait de 4 LDU dans le corps.
+  //    Le trou porte donc `seat` (hauteur du tenon) et le pion `flush` (affleure son plan d'appui) ; connect() plafonne l'enfoncement à `seat` pour ce couple.
+  //    Un pion qui dépasse réellement (antenne, tige : pas de face autour de son bout) n'est pas `flush` et s'enfonce comme avant, jusqu'au fond du trou.
+  const HOLE_RADIUS=4,HOLE_TOLERANCE=.35;
+  try{console.info('[connecteurs] hollowStudHoles v3 chargé (3 passes : stricte / tolérante / sommets)');}catch(e){}
+  // Deux passes : une STRICTE (géométrie LDraw récente, parois propres) puis une TOLÉRANTE pour les modèles plus détaillés ou anciens
+  // (3062b avec plusieurs sous-fichiers : couronne partiellement recouverte, normales inversées, paroi du trou facettée, plancher du trou à < 3,5 LDU…).
+  // Un trou n'est accepté que si le trou de rayon 4 est PROUVÉ par au moins 3 directions sur 4 à rayon 4 ± tolérance ET un axe central dégagé :
+  // un tenon plein (3023, 3001…) n'a ni l'un ni l'autre, donc aucun faux trou n'apparaît.
+  const HOLE_PASSES=[
+    {name:'strict',minClear:CAVITY_MIN_DEPTH,ringMiss:0,crownMin:7,crownT:.3,wallMin:4,wallTol:HOLE_TOLERANCE,needFront:true},
+    {name:'tolerant',minClear:2,ringMiss:2,crownMin:4,crownT:.8,wallMin:3,wallTol:.7,needFront:false}
+  ];
+  function hollowStudHoles(data,connectors){
+    const {vertices,triangles}=data,out=[];
+    const debug=!!window.BRICK_HOLE_DEBUG;
+    connectors.forEach(stud=>{
+      if(stud.type!=='stud'||stud.role!=='output'||stud.rod||Math.abs(stud.radius-STUD_RADIUS)>.25)return;
+      const axis=stud.axis.findIndex(v=>v);
+      if(axis<0||stud.axis.some((v,i)=>i!==axis&&v))return;
+      const sign=stud.axis[axis],inward=-sign,ra=[(axis+1)%3,(axis+2)%3],u=stud.position[ra[0]],v=stud.position[ra[1]],top=stud.position[axis];
+      const start=top+sign*.1,height=Number(stud.depth)||4;
+      // Un vrai tenon fait au plus STUD_MAX_STEP de haut ; la paroi extérieure d'un anneau long (pince du 4081b : rayon 6 sur 16 LDU, rayon 4 à l'intérieur) n'en est pas un.
+      if(measureDepth(vertices,stud.position,stud.axis,ra,STUD_RADIUS,'output')>STUD_MAX_STEP)return;
+      let accepted=null,lastWhy='';
+      for(const pass of HOLE_PASSES){
+        const why=testHollowStud(data,pass,axis,sign,inward,ra,u,v,start,top,height);
+        if(why===true){accepted=pass;break;}
+        lastWhy+=pass.name+': '+why+' · ';
+      }
+      // 3e passe, purement par sommets (insensible au sens des normales, à la facettisation et aux sous-fichiers du modèle).
+      if(!accepted){
+        const why=hollowByVertices(vertices,axis,sign,ra,u,v,top);
+        if(why===true)accepted={name:'sommets'};else lastWhy+='sommets: '+why;
+      }
+      if(!accepted){if(debug)console.info('[tenon creux] refusé ('+stud.position.map(x=>+x.toFixed(1))+') '+lastWhy);return;}
+      const position=stud.position.slice(),direction=stud.axis.slice();
+      let depth=measureDepth(vertices,position,direction,ra,HOLE_RADIUS,'input');
+      // Mesure impossible (paroi du trou en facettes / normales inversées) : on prend la profondeur dégagée sur l'axe, sinon la hauteur du tenon.
+      if(!(depth>=1)){const hit=firstHit(vertices,triangles,axis,u,v,start,inward);depth=hit?Math.max(hit.t,height):Math.max(height,CAVITY_MIN_DEPTH*2);}
+      console.info('[tenon creux] accepté ('+accepted.name+') en '+position.map(x=>+x.toFixed(1))+' profondeur '+depth);
+      out.push({name:'hollow-'+axisNames[axis]+'-'+(sign<0?'min':'max'),face:axis+':'+sign,type:'clip',role:'input',hollow:true,position,axis:direction,up:stud.up.slice(),
+        radius:HOLE_RADIUS,diameter:HOLE_RADIUS*2,depth,seat:Math.min(height,depth),confidence:1.2});
+    });
+    return out;
+  }
+  // Preuve par les sommets : un tenon creux a des sommets sur un cercle de rayon 4 (paroi du trou) dans les 10 premiers LDU sous son sommet, répartis sur tout le tour,
+  // et AUCUN sommet à moins de 3,2 LDU de l'axe sur les 3,5 premiers LDU (un tenon plein a le centre de son disque au sommet).
+  function hollowByVertices(vertices,axis,sign,ra,u,v,top){
+    const bins=new Set();let plug=0;
+    for(const {point} of vertices){
+      const depth=(top-point.getComponent(axis))*sign;     // >0 : sous le sommet du tenon
+      if(depth<-.2||depth>10)continue;
+      const du=point.getComponent(ra[0])-u,dv=point.getComponent(ra[1])-v,r=Math.hypot(du,dv);
+      if(depth<=3.5&&r<3.2)plug++;
+      if(depth>=.5&&Math.abs(r-HOLE_RADIUS)<=.3)bins.add(Math.floor((Math.atan2(dv,du)+Math.PI)*8/(2*Math.PI)));
+    }
+    if(plug)return 'axe plein ('+plug+' sommets)';
+    if(bins.size<6)return 'paroi r=4 absente ('+bins.size+'/8 secteurs)';
+    return true;
+  }
+  // true si le tenon est creux, sinon le motif du refus.
+  function testHollowStud(data,pass,axis,sign,inward,ra,u,v,start,top,height){
+    const {vertices,triangles}=data;
+    // 1. L'axe du tenon est dégagé (un tenon plein bute aussitôt sur son sommet) ; de même sur un cercle de rayon 3 (au plus `ringMiss` écarts).
+    const clearAt=(du,dv)=>{const hit=firstHit(vertices,triangles,axis,u+du,v+dv,start,inward);return !hit||((hit.front||!pass.needFront)&&hit.t>=pass.minClear);};
+    if(!clearAt(0,0))return 'axe central bouché';
+    let miss=0;
+    for(let k=0;k<8;k++)if(!clearAt(Math.cos(k*Math.PI/4)*3,Math.sin(k*Math.PI/4)*3))miss++;
+    if(miss>pass.ringMiss)return 'anneau r=3 bouché ('+miss+'/8)';
+    // 2. Couronne pleine entre le trou et la paroi du tenon (rayon 5) : sommet du tenon à ras du plan.
+    let crown=0;
+    for(let k=0;k<8;k++){
+      const hit=firstHit(vertices,triangles,axis,u+Math.cos(k*Math.PI/4)*5,v+Math.sin(k*Math.PI/4)*5,start,inward);
+      if(hit&&(hit.front||!pass.needFront)&&hit.t<=pass.crownT)crown++;
+    }
+    if(crown<pass.crownMin)return 'couronne r=5 absente ('+crown+'/8)';
+    // 3. Paroi du trou à rayon 4, mesurée à mi-hauteur du tenon, dans les 4 directions.
+    const mid=[0,0,0];mid[axis]=top+inward*Math.min(2,height/2);mid[ra[0]]=u;mid[ra[1]]=v;
+    let walls=0;
+    for(const lateral of ra)for(const direction of [-1,1]){
+      const wall=firstHit(vertices,triangles,lateral,mid[(lateral+1)%3],mid[(lateral+2)%3],mid[lateral],direction);
+      if(wall&&(wall.front||!pass.needFront)&&Math.abs(wall.t-HOLE_RADIUS)<=pass.wallTol)walls++;
+    }
+    if(walls<pass.wallMin)return 'paroi r=4 absente ('+walls+'/4)';
+    return true;
+  }
+  // Le connecteur `other` est-il sur la droite du trou `hole`, dans sa longueur (± 0,5 LDU) ? (même axe, même position transversale à 0,6 LDU près)
+  function onHoleLine(hole,other){
+    const axis=hole.axis.findIndex(v=>v);
+    if(axis<0||other.axis[axis]===0||other.axis.some((x,i)=>i!==axis&&x))return false;
+    if([0,1,2].some(i=>i!==axis&&Math.abs(other.position[i]-hole.position[i])>=.6))return false;
+    const far=hole.position[axis]-hole.axis[axis]*hole.depth,lo=Math.min(hole.position[axis],far)-.5,hi=Math.max(hole.position[axis],far)+.5;
+    return other.position[axis]>=lo&&other.position[axis]<=hi;
+  }
+  // Pion qui affleure son plan d'appui : le rebord du dessous (parois d'une brique, d'une plaque) est à ras du bout du pion. Des rayons partis de l'extérieur, à
+  // FLUSH_RINGS LDU de l'axe du pion dans les 4 directions de la grille, butent aussitôt sur une face tournée vers l'extérieur ; au moins 2 sur 8 (un pion 1×N est
+  // flanqué de deux parois seulement, de part et d'autre). Les sommets seuls ne suffisent pas : le rebord d'une plaque est fait de grands quadrilatères dont les
+  // coins sont à 17–22 LDU du pion. Une tige qui dépasse d'un socle (antenne) n'a rien à ras de son bout : le socle est plus loin sur l'axe.
+  const FLUSH_RINGS=[8,9];
+  function isFlushPin(data,connector){
+    const {vertices,triangles}=data,axis=connector.axis.findIndex(v=>v);
+    if(axis<0||connector.axis.some((x,i)=>i!==axis&&x))return false;
+    const sign=connector.axis[axis],ra=[(axis+1)%3,(axis+2)%3],start=connector.position[axis]+sign*.1;
+    let n=0;
+    for(const r of FLUSH_RINGS)for(const [du,dv] of [[1,0],[0,1],[-1,0],[0,-1]]){
+      const hit=firstHit(vertices,triangles,axis,connector.position[ra[0]]+du*r,connector.position[ra[1]]+dv*r,start,-sign);
+      if(hit&&hit.front&&hit.t<=.25)n++;
+    }
+    return n>=2;
   }
 
   // ---------- Croix Technic : axes et trous d'axe ----------
@@ -788,9 +926,24 @@
             return tip;
           };
           const tips={'-1':tipOf(-1),'1':tipOf(1)};
-          [-1,1].filter(sign=>freeEnd(sign,tips[sign])).forEach(sign=>out.push({
+          // Butée (axe « with Stop ») : un disque ou une collerette plus large que le trou (rayon > 6,8) collé contre la dernière paroi en croix. Ce bout ne peut
+          // pas entrer dans un trou : ce n'est pas un connecteur insérable (avant, il en donnait un faux, jumeau du vrai, de profondeur différente). Le bout opposé
+          // est marqué `stopped` : l'axe y est arrêté par la butée, qui reste contre l'entrée du trou (voir planSlide).
+          const hasStop=sign=>{
+            const wall=sign<0?lo:hi;let n=0;
+            for(const {point} of vertices){
+              if(Math.abs(point.getComponent(axis)-wall)>.6)continue;
+              const d=Math.hypot(point.getComponent(ra[0])-cu,point.getComponent(ra[1])-cv);
+              if(d>6.8&&d<=16)n++;
+            }
+            return n>=6;
+          };
+          const stop={'-1':hasStop(-1),'1':hasStop(1)};
+          if(stop['-1']&&stop['1']){stop['-1']=false;stop['1']=false;}   // butée aux deux bouts : cas ambigu, comportement d'origine
+          [-1,1].filter(sign=>!stop[sign]&&freeEnd(sign,tips[sign])).forEach(sign=>out.push({
             name:'axle-'+axisNames[axis]+'-'+(sign<0?'min':'max')+'-'+index,type:'axle',role:'output',rod:true,
-            position:position(tips[sign]),axis:direction(sign),up,radius:6,diameter:12,depth:Math.abs(tips[sign]-(sign<0?hi:lo)),confidence:1.3
+            position:position(tips[sign]),axis:direction(sign),up,radius:6,diameter:12,depth:Math.abs(tips[sign]-(sign<0?hi:lo)),confidence:1.3,
+            ...(stop[-sign]?{stopped:true}:{})
           }));
         });
       });
@@ -972,20 +1125,29 @@
         // alignés (un à chaque bout de la pièce) étaient fusionnés en un seul trou de la longueur de la pièce.
         const spans=[];
         for(const [ia,ib,ic] of triangles){
-          let lo=Infinity,hi=-Infinity,on=true;
+          let lo=Infinity,hi=-Infinity,on=true,mu=0,mv=0;
           for(const i of [ia,ib,ic]){
             const point=vertices[i].point,along=point.getComponent(axis);
             if(Math.abs(Math.hypot(point.getComponent(ra[0])-group.u,point.getComponent(ra[1])-group.v)-R)>TOL){on=false;break;}
-            lo=Math.min(lo,along);hi=Math.max(hi,along);
+            lo=Math.min(lo,along);hi=Math.max(hi,along);mu+=point.getComponent(ra[0])-group.u;mv+=point.getComponent(ra[1])-group.v;
           }
-          if(on&&hi-lo>.1)spans.push([lo,hi]);
+          if(!on||hi-lo<=.1)continue;
+          // Sens de la paroi (vers l'extérieur > 0, vers l'axe < 0), pondéré plus bas par la longueur du triangle : voir le vote par tronçon.
+          const len=Math.hypot(mu,mv)||1,nrm=vertices[ia].normal;
+          spans.push([lo,hi,(nrm.getComponent(ra[0])*mu+nrm.getComponent(ra[1])*mv)/len]);
         }
         spans.sort((x,y)=>x[0]-y[0]);
-        const runs=[];
-        spans.forEach(([lo,hi])=>{
-          const last=runs[runs.length-1];
-          if(last&&lo<=last[1]+.2)last[1]=Math.max(last[1],hi);else runs.push([lo,hi]);
+        // Tronçons : fusion des intervalles qui se touchent, avec la somme (sens × longueur) et la longueur cumulée de leurs triangles.
+        const allRuns=[];
+        spans.forEach(([lo,hi,facing])=>{
+          const last=allRuns[allRuns.length-1],weight=hi-lo;
+          if(last&&lo<=last[1]+.2){last[1]=Math.max(last[1],hi);last[2]+=facing*weight;last[3]+=weight;}else allRuns.push([lo,hi,facing*weight,weight]);
         });
+        // Un tronçon dont la paroi est, en moyenne, NETTEMENT de sens opposé à celui du groupe n'en fait pas partie. Les groupes sont classés par niveau, or une paroi de même
+        // rayon et de sens contraire peut se trouver sur la même droite (3062b : tige du tenon creux, y −4…0, puis logement du dessous, y 4…24 ; 3957a, 4073, 6141, 85861 :
+        // même profil) : le logement du dessous devenait un « pion » de 20 LDU qui gagnait dans findCompatible(), et la tige un faux « trou ». Le vote se fait par TRONÇON
+        // et non par triangle : les nervures de friction d'un pion (32054) mêlent des normales obliques dans un même tronçon, qui doit rester entier.
+        const runs=allRuns.filter(run=>{const mean=run[2]/run[3];return group.kind==='pin'?mean>=-.3:mean<=.3;});
         runs.forEach(([lo0,hi0],runIndex)=>{
           let lo=lo0,hi=hi0;let length=hi-lo;
           if(length<(group.kind==='pin'?family.minPin:family.minHole))return;
@@ -1424,9 +1586,72 @@
     return reasons;
   }
 
+  // Un connecteur rond peut aussi s'emboîter dans l'interstice au centre
+  // d'un carré de quatre tenons LEGO (pas de 20 LDU). Ces points virtuels
+  // sont calculés depuis la géométrie des tenons : aucune pièce à référencer.
+  const GAP_PITCH=20,GAP_TOLERANCE=.35;
+  function interstitialStuds(connectors){
+    const studs=connectors.filter(c=>c.type==='stud'&&c.role==='output'&&c.axis&&c.position);
+    const virtual=[],seen=new Set();
+    for(let i=0;i<studs.length;i++){
+      const a=studs[i];
+      for(let j=0;j<studs.length;j++){
+        if(j===i)continue;
+        const b=studs[j];
+        if(!a.axis.every((v,k)=>Math.abs(v-b.axis[k])<.01))continue;
+        const axis=a.axis.findIndex(v=>Math.abs(v)>.99);
+        if(axis<0||Math.abs(a.position[axis]-b.position[axis])>GAP_TOLERANCE)continue;
+        const radial=[0,1,2].filter(k=>k!==axis);
+        if(Math.abs(b.position[radial[0]]-a.position[radial[0]]-GAP_PITCH)>GAP_TOLERANCE||
+           Math.abs(b.position[radial[1]]-a.position[radial[1]])>GAP_TOLERANCE)continue;
+        const c=studs.find(d=>d!==a&&d!==b&&d.axis.every((v,k)=>Math.abs(v-a.axis[k])<.01)&&
+          Math.abs(d.position[axis]-a.position[axis])<=GAP_TOLERANCE&&
+          Math.abs(d.position[radial[0]]-a.position[radial[0]])<=GAP_TOLERANCE&&
+          Math.abs(d.position[radial[1]]-a.position[radial[1]]-GAP_PITCH)<=GAP_TOLERANCE);
+        if(!c)continue;
+        const d=studs.find(e=>e!==a&&e!==b&&e!==c&&e.axis.every((v,k)=>Math.abs(v-a.axis[k])<.01)&&
+          Math.abs(e.position[axis]-a.position[axis])<=GAP_TOLERANCE&&
+          Math.abs(e.position[radial[0]]-a.position[radial[0]]-GAP_PITCH)<=GAP_TOLERANCE&&
+          Math.abs(e.position[radial[1]]-a.position[radial[1]]-GAP_PITCH)<=GAP_TOLERANCE);
+        if(!d)continue;
+        const position=a.position.slice();
+        position[radial[0]]+=GAP_PITCH/2;position[radial[1]]+=GAP_PITCH/2;
+        const key=[axis,...position.map(v=>Math.round(v*10))].join(':');
+        if(seen.has(key))continue;seen.add(key);
+        virtual.push({name:'stud-interstice-'+key,type:'stud',role:'output',position,axis:a.axis.slice(),
+          up:a.up?a.up.slice():(axis===1?[0,0,1]:[0,1,0]),radius:6,diameter:12,
+          depth:Math.min(a.depth||0,b.depth||0,c.depth||0,d.depth||0),confidence:0,interstice:true});
+      }
+    }
+    // Interstices à partir de paires de tenons adjacents (pas seulement des carrés complets de 4).
+    // Couvre les pièces dont la surface n'expose que 2 tenons (ex. équerres, brackets) : le
+    // point médian entre deux tenons écartés d'un pas constitue un logement valide pour un
+    // creux rond (plaque 1x1 round, etc.) qui vient se poser entre eux.
+    for(let i=0;i<studs.length;i++){
+      const a=studs[i];
+      for(let j=i+1;j<studs.length;j++){
+        const b=studs[j];
+        if(!a.axis.every((v,k)=>Math.abs(v-b.axis[k])<.01))continue;
+        const axis=a.axis.findIndex(v=>Math.abs(v)>.99);
+        if(axis<0||Math.abs(a.position[axis]-b.position[axis])>GAP_TOLERANCE)continue;
+        const radial=[0,1,2].filter(k=>k!==axis);
+        const d0=Math.abs(b.position[radial[0]]-a.position[radial[0]]);
+        const d1=Math.abs(b.position[radial[1]]-a.position[radial[1]]);
+        if(!(Math.abs(d0-GAP_PITCH)<=GAP_TOLERANCE&&d1<=GAP_TOLERANCE)&&
+           !(Math.abs(d1-GAP_PITCH)<=GAP_TOLERANCE&&d0<=GAP_TOLERANCE))continue;
+        const position=[(a.position[0]+b.position[0])/2,(a.position[1]+b.position[1])/2,(a.position[2]+b.position[2])/2];
+        const key=[axis,...position.map(v=>Math.round(v*10))].join(':');
+        if(seen.has(key))continue;seen.add(key);
+        virtual.push({name:'stud-interstice-pair-'+key,type:'stud',role:'output',position,axis:a.axis.slice(),
+          up:a.up?a.up.slice():(axis===1?[0,0,1]:[0,1,0]),radius:6,diameter:12,
+          depth:Math.min(a.depth||0,b.depth||0),confidence:0,interstice:true});
+      }
+    }
+    return virtual;
+  }
   function findCompatible(parentConnectors,childConnectors){
     const matches=[];
-    parentConnectors.forEach(parent=>{
+    parentConnectors.concat(interstitialStuds(parentConnectors)).forEach(parent=>{
       childConnectors.forEach(child=>{
         if(canConnect(parent,child))matches.push({parent,child,score:Math.abs(parent.radius-child.radius)-parent.confidence-child.confidence});
       });
@@ -1461,7 +1686,9 @@
     parent.updateWorldMatrix(true,false);
     child.parent.updateWorldMatrix(true,false);
     const parentFrame=parent.matrixWorld.clone().multiply(connectorFrame(parentConnector));
-    const insertionDepth=Math.min(parentConnector.depth||0,childConnector.depth||0);
+    // Trou de tenon creux ↔ pion qui affleure le dessous : la pièce repose sur le corps, l'enfoncement est la hauteur du tenon (`seat`), pas la longueur du pion.
+    const seatCap=(hole,pin)=>hole.hollow&&pin.flush&&Number.isFinite(hole.seat)?hole.seat:Infinity;
+    const insertionDepth=Math.min(parentConnector.depth||0,childConnector.depth||0,seatCap(parentConnector,childConnector),seatCap(childConnector,parentConnector));
     const insertion=new THREE.Matrix4().makeTranslation(0,0,-insertionDepth);
     const roll=new THREE.Matrix4().makeRotationZ(((quarterTurns|0)%4)*Math.PI/2);
     // Demi-tour longitudinal autour de X, perpendiculaire à l'axe Z de la barre.
@@ -1476,5 +1703,5 @@
     return child;
   }
 
-  window.BrickConnectors=Object.freeze({detect,analyze,analyzeData,rebuildBoxes,canConnect,explain,findCompatible,connect});
+  window.BrickConnectors=Object.freeze({detect,analyze,analyzeData,rebuildBoxes,canConnect,explain,findCompatible,connect,interstitialStuds});
 })();

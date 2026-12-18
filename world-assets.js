@@ -3,8 +3,11 @@
   'use strict';
   const ASSET_URL='assets/world-assets/catalog.json';
   const LOCAL_KEY='brickworld.worldAssets.catalog.v1';
-  const __DEFAULT_CATALOG__={"version":1,"assets":[{"id":"street_lamp","name":"Lampadaire","tags":["ville"],"zones":["trottoir"],"foot":[2,2],"parts":[{"w":2,"d":2,"h":0.4,"x":0,"y":0,"z":0,"color":"Dark Bluish Gray"},{"w":1,"d":1,"h":1.2,"x":0,"y":0.4,"z":0,"color":"Black","repeat":3},{"w":1,"d":4,"h":0.4,"x":0,"y":4.0,"z":1.0,"color":"Black"},{"w":1,"d":1,"h":0.4,"x":0,"y":4.0,"z":2.5,"color":"Yellow"}],"specs":[],"weight":1,"kind":"assembly","created":0},{"id":"trash_bin","name":"Poubelle","tags":["ville"],"zones":["trottoir"],"foot":[2,2],"parts":[{"model":"92926.dat","x":0,"y":0,"z":0,"color":"Dark Green"}],"specs":[],"weight":1,"kind":"assembly","created":0},{"id":"tree","name":"Arbre feuillu","tags":["forêt"],"zones":["sol naturel"],"foot":[6,6],"parts":[{"w":1,"d":1,"h":1.2,"x":0,"y":0,"z":0,"color":"Dark Brown","role":"trunk"},{"w":6,"d":6,"h":0.4,"x":0,"y":0,"z":0,"color":"Bright Green","role":"canopy","level":0},{"w":4,"d":4,"h":0.4,"x":0,"y":0,"z":0,"color":"Green","role":"canopy","level":1},{"w":2,"d":2,"h":0.4,"x":0,"y":0,"z":0,"color":"Bright Green","role":"canopy","level":2}],"specs":[],"weight":6,"kind":"assembly","created":0},{"id":"pine","name":"Conifère","tags":["forêt"],"zones":["sol naturel"],"foot":[6,6],"parts":[{"w":1,"d":1,"h":1.2,"x":0,"y":0,"z":0,"color":"Dark Brown","role":"trunk"},{"w":6,"d":6,"h":0.4,"x":0,"y":0,"z":0,"color":"Dark Green","role":"canopy","level":0},{"w":4,"d":4,"h":0.4,"x":0,"y":0,"z":0,"color":"Dark Green","role":"canopy","level":1},{"w":2,"d":2,"h":0.4,"x":0,"y":0,"z":0,"color":"Dark Green","role":"canopy","level":2}],"specs":[],"weight":2,"kind":"assembly","created":0},{"id":"bush","name":"Buisson","tags":["forêt"],"zones":["sol naturel"],"foot":[4,4],"parts":[{"w":4,"d":4,"h":1.2,"x":0,"y":0,"z":0,"color":"Green"},{"w":2,"d":2,"h":1.2,"x":0,"y":1.2,"z":0,"color":"Bright Green"}],"specs":[],"weight":1,"kind":"assembly","created":0}]};
-  let catalog=__DEFAULT_CATALOG__,loading=null,lastSignature='',mounted=false,root=null,localDirty=false,hasLocalOverride=false,captureAssetId=null,statusText='Choisis un asset à éditer ou à capturer.';
+  const __DEFAULT_CATALOG__={"version":1,"assets":[{"id":"street_lamp","name":"Lampadaire","tags":["ville"],"zones":["trottoir"],"foot":[2,2],"parts":[{"w":2,"d":2,"h":0.4,"x":0,"y":0,"z":0,"color":"Dark Bluish Gray"},{"w":1,"d":1,"h":1.2,"x":0,"y":0.4,"z":0,"color":"Black","repeat":3},{"w":1,"d":4,"h":0.4,"x":0,"y":4.0,"z":1.0,"color":"Black"},{"w":1,"d":1,"h":0.4,"x":0,"y":4.0,"z":2.5,"color":"Yellow"}],"specs":[],"weight":1,"kind":"assembly","created":0},{"id":"trash_bin","name":"Poubelle","tags":["ville"],"zones":["trottoir"],"foot":[2,2],"parts":[{"model":"92926.dat","x":0,"y":0,"z":0,"color":"Dark Green"}],"specs":[],"weight":1,"kind":"assembly","created":0},{"id":"tree","name":"Arbre feuillu","tags":["forêt"],"zones":["sol naturel"],"foot":[6,6],"parts":[{"w":1,"d":1,"h":1.2,"x":0,"y":0,"z":0,"color":"Dark Brown","role":"trunk"},{"w":6,"d":6,"h":0.4,"x":0,"y":0,"z":0,"color":"Bright Green","role":"canopy","level":0},{"w":4,"d":4,"h":0.4,"x":0,"y":0,"z":0,"color":"Green","role":"canopy","level":1},{"w":2,"d":2,"h":0.4,"x":0,"y":0,"z":0,"color":"Bright Green","role":"canopy","level":2}],"specs":[],"weight":6,"kind":"assembly","created":0},{"id":"pine","name":"Conifère","tags":["forêt"],"zones":["sol naturel"],"foot":[6,6],"parts":[{"w":1,"d":1,"h":1.2,"x":0,"y":0,"z":0,"color":"Dark Brown","role":"trunk"},{"w":6,"d":6,"h":0.4,"x":0,"y":0,"z":0,"color":"Dark Green","role":"canopy","level":0},{"w":4,"d":4,"h":0.4,"x":0,"y":0,"z":0,"color":"Dark Green","role":"canopy","level":1},{"w":2,"d":2,"h":0.4,"x":0,"y":0,"z":0,"color":"Dark Green","role":"canopy","level":2}],"specs":[],"weight":2,"kind":"assembly","created":0},{"id":"bush","name":"Buisson","tags":["forêt"],"zones":["sol naturel"],"foot":[4,4],"parts":[{"w":4,"d":4,"h":1.2,"x":0,"y":0,"z":0,"color":"Green"},{"w":2,"d":2,"h":1.2,"x":0,"y":1.2,"z":0,"color":"Bright Green"}],"specs":[],"weight":1,"kind":"assembly","created":0},{"id":"furniture_bed","name":"Lit","tags":["meuble"],"zones":["intérieur"],"foot":[4,6],"parts":[{"w":4,"d":6,"h":1.2,"x":0.0,"y":0,"z":0.0,"color":"@wood"},{"w":4,"d":1,"h":1.2,"x":0.0,"y":1.2,"z":-2.5,"color":"@wood","repeat":2},{"w":4,"d":5,"h":0.4,"x":0.0,"y":1.2,"z":0.5,"color":"@fabric"},{"w":4,"d":1,"h":0.4,"x":0.0,"y":1.6,"z":-1.5,"color":"White"}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":true,"free":false,"rooms":{"bedroom":[1]}}},{"id":"furniture_wardrobe","name":"Armoire","tags":["meuble"],"zones":["intérieur"],"foot":[4,2],"parts":[{"w":4,"d":2,"h":1.2,"x":0.0,"y":0,"z":0.0,"color":"@wood","repeat":5}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":true,"free":false,"rooms":{"bedroom":[2]}}},{"id":"furniture_sofa","name":"Canapé","tags":["meuble"],"zones":["intérieur"],"foot":[6,2],"parts":[{"w":6,"d":2,"h":1.2,"x":0.0,"y":0,"z":0.0,"color":"@fabric"},{"w":6,"d":1,"h":1.2,"x":0.0,"y":1.2,"z":-0.5,"color":"@fabric"},{"w":1,"d":1,"h":1.2,"x":-2.5,"y":1.2,"z":0.5,"color":"@fabric"},{"w":1,"d":1,"h":1.2,"x":2.5,"y":1.2,"z":0.5,"color":"@fabric"}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":false,"free":false,"rooms":{"living":[1],"study":[4]}}},{"id":"furniture_tv","name":"Meuble TV","tags":["meuble"],"zones":["intérieur"],"foot":[4,1],"parts":[{"w":4,"d":1,"h":1.2,"x":0.0,"y":0,"z":0.0,"color":"@wood"},{"w":4,"d":1,"h":1.2,"x":0.0,"y":1.2,"z":0.0,"color":"Black","repeat":2}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":true,"free":false,"rooms":{"living":[3]}}},{"id":"furniture_bookcase","name":"Bibliothèque","tags":["meuble"],"zones":["intérieur"],"foot":[6,1],"parts":[{"w":2,"d":1,"h":1.2,"x":-2.0,"y":0.0,"z":0.0,"color":"@books"},{"w":1,"d":1,"h":1.2,"x":-0.5,"y":0.0,"z":0.0,"color":"@books"},{"w":3,"d":1,"h":1.2,"x":1.5,"y":0.0,"z":0.0,"color":"@books"},{"w":1,"d":1,"h":1.2,"x":-2.5,"y":1.2,"z":0.0,"color":"@books"},{"w":2,"d":1,"h":1.2,"x":-1.0,"y":1.2,"z":0.0,"color":"@books"},{"w":1,"d":1,"h":1.2,"x":0.5,"y":1.2,"z":0.0,"color":"@books"},{"w":2,"d":1,"h":1.2,"x":2.0,"y":1.2,"z":0.0,"color":"@books"},{"w":3,"d":1,"h":1.2,"x":-1.5,"y":2.4,"z":0.0,"color":"@books"},{"w":1,"d":1,"h":1.2,"x":0.5,"y":2.4,"z":0.0,"color":"@books"},{"w":2,"d":1,"h":1.2,"x":2.0,"y":2.4,"z":0.0,"color":"@books"},{"w":1,"d":1,"h":1.2,"x":-2.5,"y":3.6,"z":0.0,"color":"@books"},{"w":1,"d":1,"h":1.2,"x":-1.5,"y":3.6,"z":0.0,"color":"@books"},{"w":2,"d":1,"h":1.2,"x":0.0,"y":3.6,"z":0.0,"color":"@books"},{"w":2,"d":1,"h":1.2,"x":2.0,"y":3.6,"z":0.0,"color":"@books"},{"w":2,"d":1,"h":1.2,"x":-2.0,"y":4.8,"z":0.0,"color":"@books"},{"w":2,"d":1,"h":1.2,"x":0.0,"y":4.8,"z":0.0,"color":"@books"},{"w":2,"d":1,"h":1.2,"x":2.0,"y":4.8,"z":0.0,"color":"@books"}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":true,"free":false,"rooms":{"living":[4],"bedroom":[5],"study":[2,3]}}},{"id":"furniture_plant","name":"Plante d’intérieur","tags":["meuble"],"zones":["intérieur"],"foot":[1,1],"parts":[{"w":1,"d":1,"h":1.2,"x":0.0,"y":0,"z":0.0,"color":"@wood"},{"w":1,"d":1,"h":1.2,"x":0.0,"y":1.2,"z":0.0,"color":"Green","repeat":2}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":true,"free":false,"rooms":{"living":[5,6],"kitchen":[5],"bedroom":[4],"study":[5],"bath":[4]}}},{"id":"furniture_desk","name":"Bureau et chaise","tags":["meuble"],"zones":["intérieur"],"foot":[4,4],"parts":[{"w":1,"d":1,"h":1.2,"x":-1.5,"y":0,"z":-1.5,"color":"@wood","repeat":2},{"w":1,"d":1,"h":1.2,"x":1.5,"y":0,"z":-1.5,"color":"@wood","repeat":2},{"w":1,"d":1,"h":1.2,"x":-1.5,"y":0,"z":-0.5,"color":"@wood","repeat":2},{"w":1,"d":1,"h":1.2,"x":1.5,"y":0,"z":-0.5,"color":"@wood","repeat":2},{"w":4,"d":2,"h":0.4,"x":0.0,"y":2.4,"z":-1.0,"color":"@wood"},{"w":2,"d":1,"h":1.2,"x":0.0,"y":0,"z":0.5,"color":"@fabric"},{"w":2,"d":1,"h":1.2,"x":0.0,"y":0,"z":1.5,"color":"@fabric","repeat":2}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":false,"free":false,"rooms":{"bedroom":[3],"study":[1]}}},{"id":"furniture_rug","name":"Tapis et table basse","tags":["meuble"],"zones":["intérieur"],"foot":[6,4],"parts":[{"w":6,"d":4,"h":0.4,"x":0.0,"y":0,"z":0.0,"color":"@fabric","tile":true},{"w":2,"d":2,"h":1.2,"x":0.0,"y":0.4,"z":0.0,"color":"@wood"},{"w":2,"d":2,"h":0.4,"x":0.0,"y":1.6,"z":0.0,"color":"White","tile":true}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":false,"free":true,"rooms":{"living":[2]}}},{"id":"furniture_dining","name":"Table à manger","tags":["meuble"],"zones":["intérieur"],"foot":[6,4],"parts":[{"w":1,"d":1,"h":1.2,"x":-1.5,"y":0,"z":-0.5,"color":"@wood","repeat":2},{"w":1,"d":1,"h":1.2,"x":1.5,"y":0,"z":-0.5,"color":"@wood","repeat":2},{"w":1,"d":1,"h":1.2,"x":-1.5,"y":0,"z":0.5,"color":"@wood","repeat":2},{"w":1,"d":1,"h":1.2,"x":1.5,"y":0,"z":0.5,"color":"@wood","repeat":2},{"w":4,"d":2,"h":0.4,"x":0.0,"y":2.4,"z":0.0,"color":"@wood"},{"w":1,"d":1,"h":1.2,"x":-1.5,"y":0,"z":-1.5,"color":"@fabric"},{"w":1,"d":1,"h":1.2,"x":1.5,"y":0,"z":-1.5,"color":"@fabric"},{"w":1,"d":1,"h":1.2,"x":-1.5,"y":0,"z":1.5,"color":"@fabric"},{"w":1,"d":1,"h":1.2,"x":1.5,"y":0,"z":1.5,"color":"@fabric"}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":false,"free":true,"rooms":{"kitchen":[3]}}},{"id":"furniture_counter","name":"Plan de travail","tags":["meuble"],"zones":["intérieur"],"foot":[8,2],"parts":[{"w":8,"d":2,"h":1.2,"x":0.0,"y":0,"z":0.0,"color":"@cabinet","repeat":2},{"w":8,"d":2,"h":0.4,"x":0.0,"y":2.4,"z":0.0,"color":"White","tile":true},{"w":2,"d":2,"h":0.4,"x":2.0,"y":2.8,"z":0.0,"color":"Black","tile":true}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":false,"free":false,"rooms":{"kitchen":[1,4]}}},{"id":"furniture_fridge","name":"Réfrigérateur","tags":["meuble"],"zones":["intérieur"],"foot":[2,2],"parts":[{"w":2,"d":2,"h":1.2,"x":0.0,"y":0,"z":0.0,"color":"White","repeat":2},{"w":2,"d":2,"h":1.2,"x":0.0,"y":2.4,"z":0.0,"color":"Light Bluish Gray"},{"w":2,"d":2,"h":1.2,"x":0.0,"y":3.6,"z":0.0,"color":"White","repeat":2}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":true,"free":false,"rooms":{"kitchen":[2]}}},{"id":"furniture_tub","name":"Baignoire","tags":["meuble"],"zones":["intérieur"],"foot":[6,3],"parts":[{"w":6,"d":3,"h":1.2,"x":0.0,"y":0,"z":0.0,"color":"White"},{"w":4,"d":1,"h":0.4,"x":0.0,"y":1.2,"z":0.0,"color":"Medium Azure"}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":false,"free":false,"rooms":{"bath":[1]}}},{"id":"furniture_toilet","name":"Toilettes","tags":["meuble"],"zones":["intérieur"],"foot":[2,2],"parts":[{"w":2,"d":2,"h":1.2,"x":0.0,"y":0,"z":0.0,"color":"White"},{"w":2,"d":1,"h":1.2,"x":0.0,"y":1.2,"z":-0.5,"color":"White","repeat":2}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":false,"free":false,"rooms":{"bath":[2]}}},{"id":"furniture_sink","name":"Lavabo","tags":["meuble"],"zones":["intérieur"],"foot":[2,2],"parts":[{"w":2,"d":2,"h":1.2,"x":0.0,"y":0,"z":0.0,"color":"White","repeat":2},{"w":2,"d":2,"h":0.4,"x":0.0,"y":2.4,"z":0.0,"color":"Light Bluish Gray","tile":true}],"specs":[],"weight":1,"kind":"assembly","created":0,"interior":{"tall":false,"free":false,"rooms":{"bath":[3]}}}]};
+  // Meubles des maisons : vivent dans le catalogue (tag « meuble », champ « interior »). Ceux du catalogue du projet / du navigateur qui manquent sont ajoutés automatiquement (par id), sans toucher aux assets existants.
+  const BUILTIN_FURNITURE=__DEFAULT_CATALOG__.assets.filter(a=>a.tags.includes('meuble'));
+  function withDefaults(cat){const ids=new Set(cat.assets.map(a=>a.id));for(const f of BUILTIN_FURNITURE)if(!ids.has(f.id))cat.assets.push(JSON.parse(JSON.stringify(f)));return cat;}
+  let catalog=__DEFAULT_CATALOG__,loading=null,lastSignature='',mounted=false,root=null,localDirty=false,hasLocalOverride=false,statusText='Choisis un asset à éditer ou à capturer.';
   const modelGeometries=new Map(),modelLoading=new Map(),failedModels=new Set();
   const BASE_KEY='brickworld.worldAssets.base.v1';   // empreinte du catalog.json du projet au moment où le catalogue local a été créé
   let projectSig='',refreshTimer=null;
@@ -13,17 +16,25 @@
   function cleanSpecs(input){if(!Array.isArray(input))return[];const specs=input.map(q=>{if(!q||typeof q.id!=='string'||!/^\d+[a-z0-9]*$/i.test(q.id)||!Number.isInteger(Number(q.color))||Number(q.color)<0||Number(q.color)>0xffffff||!Array.isArray(q.matrix)||q.matrix.length!==16||!q.matrix.every(v=>Number.isFinite(Number(v))))throw new Error('Chaque pièce doit avoir id, couleur RGB et une matrice de 16 nombres.');return{kind:'part',id:String(q.id),color:Number(q.color),matrix:q.matrix.map(cleanNumber)};});if(!specs.length)return specs;const base=new THREE.Matrix4().fromArray(specs[0].matrix),det=base.determinant();if(!Number.isFinite(det)||Math.abs(det)<1e-12)throw new Error('La matrice de la première pièce est invalide.');const inverse=base.clone().invert();for(const q of specs){const m=inverse.clone().multiply(new THREE.Matrix4().fromArray(q.matrix));q.matrix=m.toArray().map(cleanNumber);}return specs;}
   const validAsset=a=>a&&/^[a-z0-9_-]{1,48}$/i.test(a.id||'')&&typeof a.name==='string'&&Array.isArray(a.tags)&&Array.isArray(a.parts)&&a.parts.every(p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)&&Number.isFinite(p.z)&&typeof p.color==='string'&&(typeof p.model==='string'&&/^[a-z0-9_.-]+\.dat$/i.test(p.model)||['w','d','h'].every(k=>Number.isFinite(p[k]))))&&(!a.specs||Array.isArray(a.specs)&&a.specs.every(q=>q&&typeof q.id==='string'&&Number.isInteger(q.color)&&Array.isArray(q.matrix)&&q.matrix.length===16&&q.matrix.every(Number.isFinite)));
   function slug(name){return String(name||'asset_importe').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9_-]+/g,'_').replace(/^_|_$/g,'').slice(0,48)||'asset_importe';}
-  function assemblyToAsset(parsed,template,tags){const name=String(parsed.name||template&&template.name||'Asset importé').slice(0,64),specs=cleanSpecs(parsed.specs||(parsed.spec?[parsed.spec]:[]));if(!specs.length)throw new Error('Cet assemblage ne contient aucune pièce dans specs.');const id=template&&template.id||slug(name);return{...(template||{}),kind:'assembly',id,name,created:Number(parsed.created)||Date.now(),tags:[...(tags||template&&template.tags||['ville'])],zones:[...(template&&template.zones||['trottoir'])],foot:[...(template&&template.foot||[2,2])],parts:[],specs,weight:Number(template&&template.weight)||1};}
-  function normalize(data){if(!data||!Array.isArray(data.assets))throw new Error('Le catalogue doit contenir un tableau assets.');const ids=new Set(),assets=[];for(const raw of data.assets){let a=raw;if(a&&a.kind==='assembly'&&(!Array.isArray(a.parts)||!a.id||!Array.isArray(a.tags)))try{a=assemblyToAsset(a,null,a.tags);}catch(e){console.warn('[Assets] assemblage ignoré :',e.message);continue;}if(!validAsset(a)||ids.has(a.id))continue;ids.add(a.id);assets.push({...a,tags:[...new Set(a.tags.map(String))],parts:a.parts.slice(0,600).map(p=>({...p})),specs:a.specs?cleanSpecs(a.specs):[]});}return{version:Number(data.version)||1,assets};}
-  function restoreLocalCatalog(){try{const raw=localStorage.getItem(LOCAL_KEY);if(!raw)return false;const restored=normalize(JSON.parse(raw));if(!restored.assets.length)throw new Error('Catalogue local vide ou invalide');catalog=restored;hasLocalOverride=true;localDirty=true;statusText='Catalogue personnel restauré depuis ce navigateur ('+catalog.assets.length+' assets).';console.info('[Assets du monde] catalogue personnel restauré :',catalog.assets.length);return true;}catch(e){console.warn('[Assets du monde] sauvegarde locale illisible :',e.message);statusText='La sauvegarde locale est illisible ; chargement du catalogue du projet.';return false;}}
-  function saveCatalog(){try{const raw=JSON.stringify(catalog);localStorage.setItem(LOCAL_KEY,raw);if(projectSig)localStorage.setItem(BASE_KEY,projectSig);hasLocalOverride=true;localDirty=true;statusText='Catalogue sauvegardé dans ce navigateur ('+catalog.assets.length+' assets). Il sera restauré après actualisation.';return true;}catch(e){console.error('[Assets du monde] sauvegarde impossible :',e);statusText='ÉCHEC de sauvegarde : stockage du navigateur indisponible ou saturé. Exporte le catalogue pour ne pas perdre tes modifications.';return false;}}
+  // Un export du builder ({kind:'assembly', name, specs}) ne porte NI id, NI tags, NI zones, NI « interior », NI empreinte. Collé tel quel dans le catalogue, il devenait un asset « ville » de
+  // trottoir à empreinte 2 x 2 (les toilettes ne sortaient plus comme meuble de maison, et leur volume réel dépassait l'empreinte réservée). On retrouve donc l'asset du catalogue par défaut
+  // du même nom (ou du même id) pour en reprendre les métadonnées : seules les pièces (specs) sont remplacées.
+  const metaKey=t=>String(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,'');
+  function templateFor(raw){
+    if(!raw)return null;const byName=metaKey(raw.name),byId=metaKey(raw.id);if(!byName&&!byId)return null;
+    return __DEFAULT_CATALOG__.assets.find(a=>(byId&&metaKey(a.id)===byId)||(byName&&metaKey(a.name)===byName)||(byName&&metaKey(a.id.replace(/^furniture_/,''))===byName))||null;
+  }
+  function assemblyToAsset(parsed,template,tags){const name=String(parsed.name||template&&template.name||'Asset importé').slice(0,64),specs=cleanSpecs(parsed.specs||(parsed.spec?[parsed.spec]:[]));if(!specs.length)throw new Error('Cet assemblage ne contient aucune pièce dans specs.');const id=template&&template.id||slug(name);return{...(template||{}),kind:'assembly',id,name,created:Number(parsed.created)||Date.now(),tags:[...(tags||template&&template.tags||['ville'])],zones:[...(template&&template.zones||['trottoir'])],foot:[...(template&&template.foot||[2,2])],footAuto:true,parts:[],specs,weight:Number(template&&template.weight)||1};}
+  function normalize(data){if(!data||!Array.isArray(data.assets))throw new Error('Le catalogue doit contenir un tableau assets.');const ids=new Set(),assets=[];for(const raw of data.assets){let a=raw;if(a&&a.kind==='assembly'&&(!Array.isArray(a.parts)||!a.id||!Array.isArray(a.tags)))try{const tpl=templateFor(a);a=assemblyToAsset(a,tpl,a.tags);console.info('[Assets] assemblage « '+a.name+' » sans id / tags : '+(tpl?'métadonnées reprises de « '+tpl.id+' » (tags '+tpl.tags.join(', ')+')':'aucun asset du même nom, posé comme asset de ville (tags « ville », zone « trottoir »)')+' ; empreinte recalculée d\u2019après les pièces.');}catch(e){console.warn('[Assets] assemblage ignoré :',e.message);continue;}if(!validAsset(a)||ids.has(a.id))continue;ids.add(a.id);assets.push({...a,tags:[...new Set(a.tags.map(String))],parts:a.parts.slice(0,600).map(p=>({...p})),specs:a.specs?cleanSpecs(a.specs):[]});}return{version:Number(data.version)||1,assets};}
+  function restoreLocalCatalog(){try{const raw=localStorage.getItem(LOCAL_KEY);if(!raw)return false;const restored=normalize(JSON.parse(raw));if(!restored.assets.length)throw new Error('Catalogue local vide ou invalide');catalog=withDefaults(restored);touch();hasLocalOverride=true;localDirty=true;statusText='Catalogue personnel restauré depuis ce navigateur ('+catalog.assets.length+' assets).';console.info('[Assets du monde] catalogue personnel restauré :',catalog.assets.length);return true;}catch(e){console.warn('[Assets du monde] sauvegarde locale illisible :',e.message);statusText='La sauvegarde locale est illisible ; chargement du catalogue du projet.';return false;}}
+  function saveCatalog(){touch();try{const raw=JSON.stringify(catalog);localStorage.setItem(LOCAL_KEY,raw);if(projectSig)localStorage.setItem(BASE_KEY,projectSig);hasLocalOverride=true;localDirty=true;statusText='Catalogue sauvegardé dans ce navigateur ('+catalog.assets.length+' assets). Il sera restauré après actualisation.';return true;}catch(e){console.error('[Assets du monde] sauvegarde impossible :',e);statusText='ÉCHEC de sauvegarde : stockage du navigateur indisponible ou saturé. Exporte le catalogue pour ne pas perdre tes modifications.';return false;}}
   const modelKey=(file,library='official',url)=>String(library||'official')+'|'+String(url||('assets/tiles/'+file));
   async function loadModel(file,library='official',url,raw=false){const key=(raw?'raw|':'')+modelKey(file,library,url);if(modelGeometries.has(key))return modelGeometries.get(key);if(modelLoading.has(key))return modelLoading.get(key);const task=(async()=>{if(typeof loadDatModel!=='function'||typeof mergeGeos!=='function')throw new Error('Chargeur LDraw indisponible');const model=await loadDatModel({url:url||'assets/tiles/'+file,file,library});model.rotation.x=Math.PI;model.scale.setScalar(LDRAW_SCALE);model.updateMatrixWorld(true);const parts=[];model.traverse(n=>{if(n.isMesh){const g=n.geometry.clone();g.applyMatrix4(n.matrixWorld);parts.push(g);}});if(!parts.length)throw new Error('Géométrie vide : '+file);const geo=mergeGeos(parts);parts.forEach(g=>g.dispose());geo.computeBoundingBox();if(!raw){const center=geo.boundingBox.getCenter(new THREE.Vector3());geo.translate(-center.x,-geo.boundingBox.min.y,-center.z);geo.computeBoundingBox();}geo.computeBoundingSphere();modelGeometries.set(key,geo);return geo;})();modelLoading.set(key,task);try{return await task;}finally{modelLoading.delete(key);}}
   async function prepareModels(){
     const jobs=[],add=(file,library,url,raw=false)=>{const key=(raw?'raw|':'')+modelKey(file,library,url);if(modelGeometries.has(key)||failedModels.has(key))return;jobs.push(loadModel(file,library,url,raw).catch(e=>{failedModels.add(key);console.warn('[Assets LDraw]',e.message);}));};
     const withFacade=catalog.assets.some(isFacadeAsset)?catalog.assets:[...catalog.assets,builtinFacade()].filter(Boolean);
     for(const a of withFacade){for(const p of a.parts)if(p.model)add(p.model,'official');if(a.specs&&window.BrickBuilder)for(const spec of a.specs){const entry=BrickBuilder.getCatalogEntry(spec.id);if(entry)add(entry.file,entry.library,entry.url,true);}}   // pièces d'assemblage : origine LDraw native, comme le builder
-    await Promise.all(jobs);return jobs.length;
+    await Promise.all(jobs);try{refreshFoots();}catch(e){console.warn('[Assets du monde] empreintes non recalculées :',e.message);}return jobs.length;
   }
   // Un asset de ville dont un modèle n'était pas encore chargé n'apparaissait JAMAIS (le chunk était déjà construit) : on reconstruit le décor une fois les modèles prêts.
   function scheduleRefresh(){if(refreshTimer)return;refreshTimer=setTimeout(async()=>{refreshTimer=null;try{await prepareModels();}catch(_){}if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();},250);}
@@ -36,13 +47,90 @@
         try{const old=localStorage.getItem(LOCAL_KEY);if(old)localStorage.setItem(LOCAL_KEY+'.backup',old);localStorage.removeItem(LOCAL_KEY);localStorage.removeItem(BASE_KEY);}catch(_){}
         hasLocalOverride=false;localDirty=false;statusText='catalog.json a changé : le catalogue du projet remplace la sauvegarde du navigateur (copie conservée sous '+LOCAL_KEY+'.backup).';console.warn('[Assets du monde] '+statusText);
       }else if(raw===lastSignature&&!force)return false;
-      catalog=normalize(JSON.parse(raw));lastSignature=raw;localDirty=false;failedModels.clear();if(force){try{localStorage.removeItem(LOCAL_KEY);localStorage.removeItem(BASE_KEY);}catch(_){}hasLocalOverride=false;}await prepareModels();if(!silent)console.info('[Assets du monde] catalogue actualisé :',catalog.assets.length);if(mounted)render();if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();return true;}catch(e){if(!silent)console.warn('[Assets du monde]',e.message);return false;}})();try{return await loading;}finally{loading=null;}}
+      catalog=withDefaults(normalize(JSON.parse(raw)));touch();lastSignature=raw;localDirty=false;failedModels.clear();if(force){try{localStorage.removeItem(LOCAL_KEY);localStorage.removeItem(BASE_KEY);}catch(_){}hasLocalOverride=false;}await prepareModels();if(!silent)console.info('[Assets du monde] catalogue actualisé :',catalog.assets.length);if(mounted)render();if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();return true;}catch(e){if(!silent)console.warn('[Assets du monde]',e.message);return false;}})();try{return await loading;}finally{loading=null;}}
   const byId=id=>catalog.assets.find(a=>a.id===id)||null;
-  const colorOf=name=>{if(name==='LIGHT'&&typeof LAMP_ID!=='undefined')return LAMP_ID;if(name==='GLASS'&&typeof GLASS_ID!=='undefined')return GLASS_ID;try{return Palette.hex(name);}catch(_){return 0x777777;}};
+  const NAMED_FALLBACK={'White':0xF2F3F2,'Light Bluish Gray':0xA0A5A9,'Black':0x1B2A34,'Medium Azure':0x36AEBF,'Green':0x237841};
+  const colorOf=name=>{if(typeof name==='string'&&/^#[0-9a-f]{6}$/i.test(name))return parseInt(name.slice(1),16);if(name==='LIGHT'&&typeof LAMP_ID!=='undefined')return LAMP_ID;if(name==='GLASS'&&typeof GLASS_ID!=='undefined')return GLASS_ID;try{const v=Palette.hex(name);if(v!=null&&!Number.isNaN(v))return v;}catch(_){}return NAMED_FALLBACK[name]!=null?NAMED_FALLBACK[name]:0x777777;};
   function worldParts(id,x,y,z){const a=byId(id);if(!a)return null;const out=[];for(const p of a.parts){const count=Math.max(1,Math.min(16,Number(p.repeat)||1));for(let k=0;k<count;k++)out.push([p.w,p.d,p.h,x+p.x,y+p.y+k*p.h,z+p.z,colorOf(p.color)]);}return out;}
-  function assetParts(a,x,y,z,height,leaf,trunk){if(!a)return null;const out=[],n=Math.max(3,Math.min(14,height||7));for(const p of a.parts){if(p.role==='trunk'){for(let k=0;k<n;k++)out.push([p.w,p.d,p.h,x+p.x,y+p.y+k*p.h,z+p.z,trunk||colorOf(p.color)]);}else if(p.role==='canopy'){const level=Number(p.level)||0;out.push([p.w,p.d,p.h,x+p.x,y+(n+level)*H,z+p.z,leaf&&a.id==='tree'?leaf:colorOf(p.color)]);}else{const count=Math.max(1,Math.min(16,Number(p.repeat)||1));for(let k=0;k<count;k++)out.push([p.w,p.d,p.h,x+p.x,y+p.y+k*p.h,z+p.z,colorOf(p.color)]);}}return out;}
+  // ---------- Constructions du builder (specs) posées comme des pièces du monde ----------
+  // Un asset peut porter une construction (specs : pièces LDraw + matrices relatives, comme les builds du joueur). Chaque pièce devient une
+  // « forme » de geoCache (origine au centre-dessous de sa boîte) posée par put(w,d,h,x,y,z,couleur,clé) : elle passe donc par le même circuit que
+  // les briques du décor (instanciation, collisions, LOD, reconstruction du chunk). L'avant du build est son côté +z.
+  let specRev=0;const specCache=new Map();
+  function touch(){specRev++;specCache.clear();}
+  const snapH=h=>Math.abs(h-H)<1e-6?H:Math.abs(h-P)<1e-6?P:h;
+  const r4=n=>Math.round(n*1e4)/1e4;
+  function specRaw(a){
+    if(!window.BrickBuilder||!a.specs||!a.specs.length)return null;
+    // Pièce inconnue du builder ou modèle en échec : ignorée (avertissement unique) au lieu de faire tomber TOUT l'asset sur ses anciens blocs ; pièce encore en chargement : on attend.
+    const out=[],missing=[];
+    for(const q of a.specs){
+      const e=BrickBuilder.getCatalogEntry(q.id),key=e&&('raw|'+modelKey(e.file,e.library,e.url));
+      if(!e||failedModels.has(key)){missing.push(q.id);continue;}
+      const g=modelGeometries.get(key);if(!g)return null;out.push([g,q]);
+    }
+    if(missing.length)warnMissingSpecs(a,missing);
+    return out.length?out:null;
+  }
+  const warnedSpecs=new Set();
+  function warnMissingSpecs(a,missing){const k=a.id+'|'+[...new Set(missing)].sort().join(',');if(warnedSpecs.has(k))return;warnedSpecs.add(k);console.warn('[Assets du monde] « '+a.name+' » : pièce(s) ignorée(s) car absente(s) du catalogue du builder ou en échec de chargement : '+[...new Set(missing)].join(', ')+' (le reste de la construction est posé).');}
+  function specPending(a){   // des modèles sont encore en cours de chargement (et aucun n'a échoué)
+    if(!window.BrickBuilder||!a.specs)return false;
+    let pending=false;
+    for(const q of a.specs){const e=BrickBuilder.getCatalogEntry(q.id);if(!e)continue;const key='raw|'+modelKey(e.file,e.library,e.url);if(failedModels.has(key))continue;if(!modelGeometries.has(key))pending=true;}
+    return pending;
+  }
+  function buildSpecPlan(a,k,register){
+    const raw=specRaw(a);if(!raw)return null;
+    const rot=new THREE.Matrix4().makeRotationY(k*Math.PI/2),box=new THREE.Box3(),tmp=[];
+    for(const [g,q] of raw){const geo=g.clone();geo.applyMatrix4(new THREE.Matrix4().fromArray(q.matrix).premultiply(rot));geo.computeBoundingBox();box.union(geo.boundingBox);tmp.push([geo,q]);}
+    if(box.isEmpty())return null;
+    const items=[];
+    if(register){
+      // Une seule géométrie par couleur (au lieu d'une par pièce) : un meuble de 10 pièces de 2 couleurs coûte 2 appels de dessin / 2 briques du monde
+      // au lieu de 10, dans le rendu comme dans les ombres. L'aspect est identique ; seule la boîte de collision devient celle du groupe de couleur.
+      const byColor=new Map();
+      for(const [geo,q] of tmp){let l=byColor.get(q.color);if(!l)byColor.set(q.color,l=[]);l.push(geo);}
+      let i=0;
+      byColor.forEach((list,color)=>{
+        const gb=new THREE.Box3();for(const g of list)gb.union(g.boundingBox);
+        const cx=(gb.min.x+gb.max.x)/2,cz=(gb.min.z+gb.max.z)/2,minY=gb.min.y,sz=gb.getSize(new THREE.Vector3());
+        for(const g of list)g.translate(-cx,-minY,-cz);
+        let geo=list[0];
+        if(list.length>1){geo=mergeGeos(list);list.forEach(g=>g.dispose());}   // mergeGeos : fonction globale de core.js (déjà requise par loadModel)
+        geo.computeBoundingBox();geo.computeBoundingSphere();
+        const key='SPEC:'+a.id+':'+specRev+':'+k+':'+(i++);geoCache[key]=geo;
+        items.push({w:r4(sz.x),d:r4(sz.z),h:r4(sz.y),dx:r4(cx-box.min.x),dy:r4(minY-box.min.y),dz:r4(cz-box.min.z),color,key});
+      });
+    }else tmp.forEach(([geo])=>geo.dispose());
+    const size=box.getSize(new THREE.Vector3());
+    return{sx:size.x,sz:size.z,items};
+  }
+  // Pièces à poser pour l'asset a, tourné de k quarts de tour, centré en (cx,cz), posé sur y : [[w,d,h,x,y,z,couleur,null,clé]] ou null si les modèles ne sont pas prêts.
+  function specEntries(a,cx,y,cz,k=0){
+    k=((Math.round(k)%4)+4)%4;
+    const ck=a.id+'|'+k;let plan=specCache.get(ck);
+    if(!plan){plan=buildSpecPlan(a,k,true);if(!plan)return null;specCache.set(ck,plan);}
+    const x0=Math.round(cx-plan.sx/2),z0=Math.round(cz-plan.sz/2);   // coin du volume recalé sur la grille des tenons
+    return plan.items.map(it=>[it.w,it.d,it.h,x0+it.dx,y+it.dy,z0+it.dz,it.color,null,it.key]);
+  }
+  function specFoot(a){const plan=buildSpecPlan(a,0,false);return plan?[Math.max(1,Math.ceil(plan.sx-FOOT_OVERHANG)),Math.max(1,Math.ceil(plan.sz-FOOT_OVERHANG))]:null;}   // un dépassement d'au plus 0,25 tenon (tige, bord de cuvette) ne réserve pas une case de plus
+  const FOOT_OVERHANG=.25;
+  // Empreinte réelle des constructions : celle du JSON (2 x 2 par défaut) ne correspond presque jamais au volume importé.
+  function refreshFoots(){
+    for(const a of catalog.assets){
+      if(!(a.specs&&a.specs.length))continue;
+      const real=specFoot(a);if(!real)continue;
+      const cur=footOf(a);
+      if(a.footAuto){if(cur[0]!==real[0]||cur[1]!==real[1]){a.foot=real;console.info('[Assets du monde] « '+a.name+' » : empreinte recalculée '+cur.join(' x ')+' → '+real.join(' x ')+' d\u2019après les pièces.');}}
+      else if(real[0]>cur[0]||real[1]>cur[1])console.warn('[Assets du monde] « '+a.name+' » : la construction mesure '+real.join(' x ')+' tenons mais l\u2019empreinte déclarée est '+cur.join(' x ')+' : elle déborde sur les murs / voisins. Corrige « foot » dans le catalogue ou importe via l\u2019outil (empreinte automatique).');
+    }
+  }
+  function assetParts(a,x,y,z,height,leaf,trunk){if(!a)return null;
+    if(a.specs&&a.specs.length){const e=specEntries(a,x,y,z,0);if(e)return e;if(specPending(a))scheduleRefresh();if(!a.parts.length)return null;}   // construction importée du builder, sinon briques simples
+    const out=[],n=Math.max(3,Math.min(14,height||7));for(const p of a.parts){if(p.role==='trunk'){for(let k=0;k<n;k++)out.push([p.w,p.d,p.h,x+p.x,y+p.y+k*p.h,z+p.z,trunk||colorOf(p.color)]);}else if(p.role==='canopy'){const level=Number(p.level)||0;out.push([p.w,p.d,p.h,x+p.x,y+(n+level)*H,z+p.z,leaf&&a.id==='tree'?leaf:colorOf(p.color)]);}else{const count=Math.max(1,Math.min(16,Number(p.repeat)||1));for(let k=0;k<count;k++)out.push([p.w,p.d,p.h,x+p.x,y+p.y+k*p.h,z+p.z,colorOf(p.color)]);}}return out;}
   function treeParts(x,y,z,height,leaf,trunk,id='tree'){return assetParts(byId(id),x,y,z,height,leaf,trunk);}
-  function forestParts(x,y,z,height,leaf,trunk,roll){const choices=catalog.assets.filter(a=>a.tags.includes('forêt')&&a.parts.length);if(!choices.length)return null;const total=choices.reduce((n,a)=>n+Math.max(.01,Number(a.weight)||1),0);let pick=Math.max(0,Math.min(.999999,roll||0))*total,a=choices[0];for(const item of choices){pick-=Math.max(.01,Number(item.weight)||1);if(pick<0){a=item;break;}}return assetParts(a,x,y,z,height,leaf,trunk);}
+  function forestParts(x,y,z,height,leaf,trunk,roll){const choices=catalog.assets.filter(a=>a.tags.includes('forêt')&&(a.parts.length||a.specs&&a.specs.length));if(!choices.length)return null;const total=choices.reduce((n,a)=>n+Math.max(.01,Number(a.weight)||1),0);let pick=Math.max(0,Math.min(.999999,roll||0))*total,a=choices[0];for(const item of choices){pick-=Math.max(.01,Number(item.weight)||1);if(pick<0){a=item;break;}}return assetParts(a,x,y,z,height,leaf,trunk);}
   // ---- Assets de ville : le PLACEMENT est fait par props.js (rues, trottoirs, emplacements alignés sur la trame, sans chevauchement) ----
   // Ici : seulement la définition (cityAsset / cityAssets) et l'émission d'un asset à un emplacement donné (emitCity).
   const facadeWarned=new Set();   // messages déjà affichés (une fois chacun)
@@ -74,6 +162,34 @@
       try{emitCityInner(view,ix-env.HALF,iz-env.HALF,f,baseY,tier,put,env);}catch(e){console.error('[Mobilier de trottoir]',view.id,e);}
     }
   }
+  // ---- Meubles des maisons ----
+  // Un meuble = asset « meuble » avec foot [U,V] (U : largeur le long du mur, V : profondeur depuis le mur) et « interior » : {tall, free, rooms:{pièce:[rangs]}}.
+  //  · parts : mêmes champs que les autres assets (w, d, h, x, y, z, color, repeat) ; x / z = décalage du CENTRE de la pièce par rapport au centre de l'empreinte, z croissant = en s'éloignant du mur ;
+  //    « tile »: true pose une tuile lisse ; couleur « @wood » / « @fabric » / « @cabinet » / « @books » = teinte propre à la pièce de la maison (bois, tissu, façades de placard, livres variés), sinon nom de la palette ou « #RRGGBB ».
+  //  · interior.tall : meuble haut (jamais devant une vitre) · interior.free : se pose au milieu de la pièce (tapis, table) au lieu d'être contre un mur.
+  //  · interior.rooms : pièces où il apparaît (living, kitchen, bedroom, study, bath) et rang(s) dans la liste de la pièce (rang 1 = placé en premier ; plusieurs rangs = plusieurs exemplaires).
+  const BOOK_FALLBACK=[0xC91A09,0x0A3464,0x184632,0xF2CD37,0x582A12,0xA95500];
+  function interiorItems(){
+    const snap=h=>typeof H!=='undefined'&&Math.abs(h-H)<1e-6?H:typeof P!=='undefined'&&Math.abs(h-P)<1e-6?P:h;
+    return catalog.assets.filter(a=>a.interior&&a.tags.includes('meuble')&&(a.parts.length||a.specs&&a.specs.length)).map(a=>{
+      const [U,V]=footOf(a),it=a.interior,rooms={};
+      for(const r of Object.keys(it.rooms||{})){const s=[].concat(it.rooms[r]).map(Number).filter(Number.isFinite);if(s.length)rooms[r]=s;}
+      return{id:a.id,name:a.name,U,V,tall:!!it.tall,free:!!it.free,rooms,
+        entries(cx,cz,y,k){if(!(a.specs&&a.specs.length))return null;const e=specEntries(a,cx,y,cz,k);if(!e&&specPending(a))scheduleRefresh();return e;},   // construction importée : pièces prêtes à poser (null → repli sur draw)
+        draw(f,c,rng){
+          a.parts.forEach((p,i)=>{
+            if(p.model)return;
+            let col;
+            if(typeof p.color==='string'&&p.color[0]==='@'){
+              const role=p.color.slice(1);
+              if(role==='books'){const list=c.books||BOOK_FALLBACK;col=list[Math.floor(rng(i*13+5)*list.length)%list.length];}
+              else col=c[role]!=null?c[role]:colorOf('Dark Brown');
+            }else col=colorOf(p.color);
+            f(Math.round(p.x-p.w/2+U/2),Math.round(p.z-p.d/2+V/2),p.w,p.d,p.y,snap(p.h),col,Math.max(1,Math.min(16,Number(p.repeat)||1)),!!p.tile);
+          });
+        }};
+    });
+  }
   const footOf=a=>{const f=Array.isArray(a.foot)?a.foot:[2,2];return[Math.max(1,Math.round(Number(f[0])||2)),Math.max(1,Math.round(Number(f[1])||2))];};
   const cityView=a=>({id:a.id,name:a.name,foot:footOf(a),weight:Math.max(.05,Number(a.weight)||1),asset:a});
   function cityAsset(id){const a=byId(id);return isCityAsset(a)?cityView(a):null;}
@@ -90,25 +206,27 @@
     let pending=false;
     if(asset.specs&&asset.specs.length&&window.BrickBuilder&&window.BrickWorldAddMesh){
       if(tier>0)return;   // assemblages LDraw : seulement autour du joueur
-      const geos=[];let ok=true;
+      const geos=[],missing=[];let ok=true;
       for(const q of asset.specs){
         const e=BrickBuilder.getCatalogEntry(q.id),key=e&&('raw|'+modelKey(e.file,e.library,e.url));
-        if(!e||failedModels.has(key)){ok=false;break;}
+        if(!e||failedModels.has(key)){missing.push(q.id);continue;}
         const g=modelGeometries.get(key);if(!g){ok=false;pending=true;break;}
         geos.push([g,q]);
       }
+      if(missing.length)warnMissingSpecs(asset,missing);
+      if(ok&&!geos.length)ok=false;
       if(ok){
         // Les pièces gardent l'origine LDraw native et les matrices relatives du builder (aucun recentrage par pièce) : les coordonnées
         // sont donc exactement celles de la construction. Seul l'ensemble est posé : sa pièce la plus basse touche le sol (baseY).
         const rot=new THREE.Matrix4().makeRotationY(-k*Math.PI/2),box=new THREE.Box3(),meshes=[];
         for(const [g,q] of geos){const geo=g.clone();geo.applyMatrix4(new THREE.Matrix4().fromArray(q.matrix).premultiply(rot));geo.computeBoundingBox();geo.computeBoundingSphere();box.union(geo.boundingBox);meshes.push([geo,q]);}
-        const lift=box.isEmpty()?0:-box.min.y;
+        const lift=box.isEmpty()?0:-box.min.y,bcx=box.isEmpty()?0:(box.min.x+box.max.x)/2,bcz=box.isEmpty()?0:(box.min.z+box.max.z)/2;   // l'ensemble est centré (boîte englobante) sur l'empreinte, et non son ancre = origine de la 1re pièce
         for(const [geo,q] of meshes){
           const mesh=new THREE.Mesh(geo,richChunkMat(q.color));mesh.castShadow=mesh.receiveShadow=tier===0;
           // même étiquetage que les pièces posées par le builder : pipette et outils de sélection y lisent id et couleur
           mesh.userData.partPlacement=true;mesh.userData.partId=q.id;mesh.userData.partColor=q.color;mesh.userData.worldAsset=asset.id;
-          BrickWorldAddMesh(mesh,cx,baseY+lift,cz);
-          if(window.BrickWorldAddCollider){const b=geo.boundingBox,sz=b.getSize(new THREE.Vector3()),ce=b.getCenter(new THREE.Vector3());if(sz.x>.05&&sz.z>.05)BrickWorldAddCollider(sz.x,sz.z,sz.y,cx+ce.x,baseY+lift+b.min.y,cz+ce.z,q.color);}   // une boîte par pièce (couleur incluse)
+          BrickWorldAddMesh(mesh,cx-bcx,baseY+lift,cz-bcz);
+          if(window.BrickWorldAddCollider){const b=geo.boundingBox,sz=b.getSize(new THREE.Vector3()),ce=b.getCenter(new THREE.Vector3());if(sz.x>.05&&sz.z>.05)BrickWorldAddCollider(sz.x,sz.z,sz.y,cx-bcx+ce.x,baseY+lift+b.min.y,cz-bcz+ce.z,q.color);}   // une boîte par pièce (couleur incluse)
         }
         return;
       }
@@ -229,12 +347,145 @@
     catch(e){const id=view&&(view.id||view.asset&&view.asset.id);if(!facadeWarned.has('emit'+id)){facadeWarned.add('emit'+id);console.error('[Assets de ville] pose impossible :',id,e);}}   // une erreur d'un asset ne doit plus faire perdre tout le décor du chunk
   }
   function exportJSON(data,name){const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(name||'world-assets')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}
-  function importJSON(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>{try{const parsed=JSON.parse(r.result);let source=parsed;if(parsed&&parsed.kind==='assembly'){const defaultTags=(prompt('Tags de spawn (ville, forêt, ou autre) :','ville')||'ville').split(',').map(x=>x.trim()).filter(Boolean);source={version:1,assets:[assemblyToAsset(parsed,null,defaultTags)]};}else if(parsed&&parsed.id&&Array.isArray(parsed.parts))source={version:1,assets:[parsed]};const next=normalize(source);if(!next.assets.length)throw new Error('Aucun asset valide trouvé.');const previous=catalog;catalog=next;lastSignature='';if(!saveCatalog()){catalog=previous;throw new Error(statusText);}prepareModels().then(()=>{render();if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();});resolve(next);}catch(e){reject(e);}};r.onerror=()=>reject(r.error||new Error('Lecture impossible'));r.readAsText(file);});}
-  function useAssembly(asset){if(!asset.specs||!asset.specs.length){statusText='Aucune construction enregistrée dans '+asset.name+'.';render();return;}if(typeof window.setBuildMode==='function')window.setBuildMode(true);BrickBuilder.prepareAssembly(asset.specs).then(ok=>{statusText=ok?'Assemblage prêt : déplace le curseur puis clique pour le poser.':'Import impossible : vérifie les pièces et matrices de cet asset.';render();}).catch(e=>{statusText='Erreur d’import : '+e.message;render();});}
-  function captureAssembly(asset){captureAssetId=asset.id;statusText='Clique sur une pièce construite dans le monde pour enregistrer son assemblage dans « '+asset.name+' ».';render();}
-  function onCapturePick(e){if(!captureAssetId||!renderer||e.button!==0||e.target!==renderer.domElement)return;e.preventDefault();e.stopPropagation();const rc=new THREE.Raycaster(),mouse=new THREE.Vector2(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);rc.setFromCamera(mouse,cam);const roots=BrickBuilder.getPlacedObjects(),hit=rc.intersectObjects(roots,true)[0];if(!hit){statusText='Aucune construction détectée. Réessaie sur une brique posée.';render();return;}let object=hit.object;while(object&&!object.userData.partPlacement)object=object.parent;if(!object){statusText='Cette pièce ne fait pas partie d’un assemblage éditable.';render();return;}const members=BrickBuilder.getConnectedParts(object),unique=[...new Set((members&&members.length?members:[object]).filter(o=>o&&o.userData&&o.userData.partId))];if(!unique.length){statusText='Aucune pièce valide dans cet assemblage.';render();return;}scene.updateMatrixWorld(true);const specs=unique.map(o=>{o.updateWorldMatrix(true,false);return{kind:'part',id:o.userData.partId,color:o.userData.partColor==null?0xffffff:o.userData.partColor,matrix:o.matrixWorld.toArray()};});const base=new THREE.Matrix4().fromArray(specs[0].matrix).invert();specs.forEach(q=>{q.matrix=base.clone().multiply(new THREE.Matrix4().fromArray(q.matrix)).toArray();});const asset=byId(captureAssetId);if(asset){const previous=asset.specs;asset.specs=specs;if(!saveCatalog()){asset.specs=previous;}}captureAssetId=null;prepareModels().then(()=>{render();if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();});}
-  function render(){if(!root)return;root.textContent='';const title=document.createElement('h3');title.textContent='Assets du monde';root.append(title);const note=document.createElement('p');note.textContent='Les modifications sont sauvegardées dans ce navigateur et restaurées après actualisation. Pour les transférer dans le projet ou sur un autre appareil, exporte le catalogue puis remplace assets/world-assets/catalog.json.';root.append(note);const status=document.createElement('p');status.className='library-status';status.textContent=statusText;root.append(status);const actions=document.createElement('div');actions.className='library-actions';root.append(actions);const btn=(label,fn)=>{const b=document.createElement('button');b.type='button';b.className='library-button secondary';b.textContent=label;b.onclick=fn;actions.append(b);};btn('Exporter le catalogue',()=>exportJSON(catalog,'world-assets-catalog'));btn('Importer un catalogue',()=>{const i=document.createElement('input');i.type='file';i.accept='.json,application/json';i.onchange=()=>i.files[0]&&importJSON(i.files[0]).catch(e=>alert('Catalogue invalide : '+e.message));i.click();});btn('Recharger le catalogue du projet',()=>{if(confirm('Remplacer le catalogue personnel de ce navigateur par le fichier catalog.json du projet ? Cette action effacera la sauvegarde locale.'))reload(false,true);});btn('Nouvel asset',()=>editAsset({id:'nouvel_asset',name:'Nouvel asset',tags:['ville'],zones:['trottoir'],foot:[2,2],parts:[{w:2,d:2,h:0.4,x:0,y:0,z:0,color:'Dark Bluish Gray'}],specs:[]}));const list=document.createElement('div');list.className='library-list';root.append(list);catalog.assets.forEach(a=>{const row=document.createElement('article');row.className='library-row';const info=document.createElement('div');info.className='library-info';const name=document.createElement('strong');name.textContent=a.name;const meta=document.createElement('small');meta.textContent='Tags : '+a.tags.join(', ')+' · '+a.parts.length+' éléments simples · '+(a.specs||[]).length+' briques LDraw';info.append(name,meta);row.append(info);const exp=document.createElement('button');exp.className='library-button secondary';exp.textContent='Exporter';exp.onclick=()=>exportJSON({version:1,assets:[a]},a.id);row.append(exp);const edit=document.createElement('button');edit.className='library-button primary';edit.textContent='Éditer JSON';edit.onclick=()=>editAsset(a);row.append(edit);const capture=document.createElement('button');capture.className='library-button secondary';capture.textContent='Capturer une construction';capture.onclick=()=>captureAssembly(a);row.append(capture);if(a.specs&&a.specs.length){const use=document.createElement('button');use.className='library-button primary';use.textContent='Utiliser';use.onclick=()=>useAssembly(a);row.append(use);}list.append(row);});}
-  function editAsset(asset){const editor=document.createElement('div');editor.className='world-asset-editor';const ta=document.createElement('textarea');ta.value=JSON.stringify(asset,null,2);ta.rows=22;ta.spellcheck=false;ta.placeholder='Colle ici un asset ou un export de construction (kind: assembly, specs: [...]).';editor.append(ta);const actions=document.createElement('div');actions.className='library-actions';const rewrite=document.createElement('button');rewrite.className='library-button secondary';rewrite.textContent='Lire et réécrire proprement';rewrite.onclick=()=>{try{const parsed=JSON.parse(ta.value);let a;if(parsed&&parsed.kind==='assembly')a=assemblyToAsset(parsed,asset,asset.tags);else if(parsed&&parsed.id&&Array.isArray(parsed.parts))a={...parsed,specs:parsed.specs?cleanSpecs(parsed.specs):[]};else if(parsed&&Array.isArray(parsed.specs))a=assemblyToAsset({...parsed,kind:'assembly'},asset,asset.tags);else throw new Error('Format non reconnu : colle un export assembly avec specs, ou un asset complet.');if(!validAsset(a))throw new Error('Asset invalide : vérifie id, name, tags, parts et specs.');ta.value=JSON.stringify(a,null,2);statusText='Format reconnu : '+(a.specs||[]).length+' briques LDraw. Les matrices ont été recentrées et nettoyées. Clique sur « Appliquer » pour enregistrer.';const status=root.querySelector('.library-status');if(status)status.textContent=statusText;}catch(e){alert('Lecture impossible : '+e.message);}};actions.append(rewrite);const save=document.createElement('button');save.className='library-button primary';save.textContent='Appliquer les modifications';save.onclick=()=>{try{let a=JSON.parse(ta.value);if(a&&a.kind==='assembly')a=assemblyToAsset(a,asset,asset.tags);else if(a&&Array.isArray(a.specs))a={...a,specs:cleanSpecs(a.specs)};if(!validAsset(a))throw new Error('id, name, tags et parts sont requis. Pour un export brut, utilise « Lire et réécrire proprement ».');ta.value=JSON.stringify(a,null,2);const i=catalog.assets.findIndex(x=>x.id===asset.id),previous=i<0?null:catalog.assets[i];if(i<0)catalog.assets.push(a);else catalog.assets[i]=a;if(!saveCatalog()){if(i<0)catalog.assets.pop();else catalog.assets[i]=previous;throw new Error(statusText);}statusText='Asset « '+a.name+' » enregistré durablement avec '+(a.specs||[]).length+' briques LDraw.';prepareModels().then(()=>{render();if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();});}catch(e){alert('Asset invalide : '+e.message);}};actions.append(save);editor.append(actions);root.append(editor);}
-  function mount(host){if(!host||mounted)return;mounted=true;root=document.createElement('section');root.className='world-assets-tools';host.append(root);render();if(renderer&&renderer.domElement)renderer.domElement.addEventListener('pointerup',onCapturePick,true);}
-  window.BrickWorldAssets=Object.freeze({reload,worldParts,treeParts,forestParts,cityDecor,cityAsset,cityAssets,emitCity,emitFacades,mount,get catalog(){return catalog;},exportJSON});restoreLocalCatalog();prepareModels();reload(true);setInterval(()=>reload(true),4000);
+  // ---------- Import / export : mêmes fichiers que les constructions du joueur ----------
+  // Export : { kind:'assembly', version:1, name, created, specs:[{kind:'part', id, color, matrix}] } (matrices relatives à la première pièce).
+  // Import sur un asset : le fichier de construction remplace le modèle de l'asset (son empreinte est recalculée) ; le monde est reconstruit.
+  const readFileText=file=>new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result));r.onerror=()=>reject(r.error||new Error('lecture du fichier impossible'));r.readAsText(file);});
+  async function parseJSONFile(file){
+    const text=(await readFileText(file)).replace(/^\uFEFF/,'');
+    try{return JSON.parse(text);}catch(e){throw new Error('« '+file.name+' » n’est pas un fichier JSON valide ('+e.message+').');}
+  }
+  function parseBuild(parsed){   // construction du builder → {name, specs} ; erreur claire si le fichier n'en est pas une
+    let src=parsed;
+    if(Array.isArray(parsed))src={specs:parsed};
+    else if(parsed&&Array.isArray(parsed.assets)&&parsed.assets.length===1)src=parsed.assets[0];
+    if(!src||typeof src!=='object')throw new Error('format non reconnu : ce fichier n’est pas une construction.');
+    const specs=cleanSpecs(src.specs||(src.spec?[src.spec]:[]));
+    if(!specs.length)throw new Error('ce fichier ne contient aucune pièce (champ « specs » vide ou absent).');
+    if(!window.BrickBuilder)throw new Error('le constructeur de pièces n’est pas disponible.');
+    const unknown=[...new Set(specs.filter(q=>!BrickBuilder.getCatalogEntry(q.id)).map(q=>q.id))];
+    if(unknown.length)throw new Error('pièces inconnues du constructeur : '+unknown.join(', ')+'.');
+    return{name:typeof src.name==='string'?src.name:'',specs};
+  }
+  // Asset fait de briques simples (parts) → pièces LDraw du builder : chaque boîte est pavée avec les plaques / briques / tuiles chargées.
+  async function partsToSpecs(a){
+    if(!window.BrickBuilder)throw new Error('le constructeur de pièces n’est pas disponible.');
+    const WP=window.WorldParts;if(WP&&WP.ready){try{await WP.ready();}catch(_){}}
+    const shapes=(WP&&WP.shapes?WP.shapes():[]).filter(s=>BrickBuilder.getCatalogEntry(s.id));
+    const rolePal={wood:0x582A12,fabric:0x6074A1,cabinet:0x184632,books:0xC91A09};
+    const colorFor=name=>typeof name==='string'&&name[0]==='@'?(rolePal[name.slice(1)]!=null?rolePal[name.slice(1)]:colorOf('Dark Brown')):colorOf(name);
+    const trunkN=7,specs=[];let skipped=0;
+    const add=(id,color,rotated,x,yTop,z)=>{const m=new THREE.Matrix4().makeRotationY(rotated?Math.PI/2:0);m.setPosition(x,yTop,z);specs.push({kind:'part',id,color,matrix:m.toArray()});};
+    for(const p of a.parts){
+      const role=p.role,count=role==='trunk'?trunkN:role==='canopy'?1:Math.max(1,Math.min(16,Number(p.repeat)||1));
+      const y0=role==='canopy'?(trunkN+(Number(p.level)||0))*H:Number(p.y)||0,color=colorFor(p.color);
+      if(p.model){
+        const id=p.model.replace(/\.dat$/i,'');
+        try{
+          if(!BrickBuilder.getCatalogEntry(id))throw new Error('absente du constructeur');
+          const g=await loadModel(p.model,'official',undefined,true),bb=g.boundingBox,c=bb.getCenter(new THREE.Vector3());
+          const m=new THREE.Matrix4().makeTranslation(p.x-c.x,p.y-bb.min.y,p.z-c.z);specs.push({kind:'part',id,color,matrix:m.toArray()});
+        }catch(e){skipped++;console.warn('[Assets du monde] export : '+p.model+' ignorée :',e.message);}
+        continue;
+      }
+      const w=Math.round(p.w),d=Math.round(p.d),h=snapH(Number(p.h)),tile=!!p.tile,opts=[];
+      for(const s of shapes){if(s.tile!==tile||Math.abs(s.h-h)>1e-6)continue;opts.push([s.w,s.d,false,s.id]);if(s.w!==s.d)opts.push([s.d,s.w,true,s.id]);}
+      opts.sort((u,v)=>v[0]*v[1]-u[0]*u[1]||v[0]-u[0]);
+      if(!(w>=1&&d>=1)||!opts.length){skipped++;continue;}
+      const mask=new Uint8Array(w*d).fill(1),cells=[];
+      for(let j=0;j<d;j++)for(let i=0;i<w;i++){
+        if(!mask[j*w+i])continue;
+        const o=opts.find(([sw,sd])=>{if(i+sw>w||j+sd>d)return false;for(let b=0;b<sd;b++)for(let c=0;c<sw;c++)if(!mask[(j+b)*w+i+c])return false;return true;});
+        if(!o){mask[j*w+i]=0;skipped++;continue;}
+        for(let b=0;b<o[1];b++)for(let c=0;c<o[0];c++)mask[(j+b)*w+i+c]=0;
+        cells.push([i,j,o]);
+      }
+      for(let r=0;r<count;r++)for(const [i,j,o] of cells)add(o[3],color,o[2],p.x-p.w/2+i+o[0]/2,y0+r*h+h,p.z-p.d/2+j+o[1]/2);   // l'origine d'une pièce LDraw est sur sa face supérieure
+    }
+    return{specs,skipped};
+  }
+  async function exportAsset(a){
+    try{
+      let specs=a.specs&&a.specs.length?a.specs:null,skipped=0;
+      if(!specs){const r=await partsToSpecs(a);specs=r.specs;skipped=r.skipped;}
+      if(!specs.length)throw new Error('aucune pièce exportable dans cet asset.');
+      exportJSON({kind:'assembly',version:1,name:a.name,created:Date.now(),specs:cleanSpecs(specs)},a.id);
+      statusText='« '+a.name+' » exporté ('+specs.length+' pièces) : '+a.id+'.json, importable dans le constructeur ou sur un autre asset.'+(skipped?' Attention : '+skipped+' élément(s) sans pièce équivalente ont été ignorés.':'');
+    }catch(e){statusText='Export impossible : '+e.message;}
+    render();
+  }
+  async function importIntoAsset(asset,file){
+    const previous={specs:asset.specs,foot:asset.foot};
+    try{
+      const build=parseBuild(await parseJSONFile(file));
+      asset.specs=build.specs;touch();
+      statusText='Chargement des pièces de « '+file.name+' »…';render();
+      await prepareModels();
+      if(!specRaw(asset))throw new Error('certaines pièces n’ont pas pu être chargées (voir la console).');
+      const foot=specFoot(asset);if(foot)asset.foot=foot;
+      if(!saveCatalog())throw new Error(statusText);
+      statusText='« '+asset.name+' » : construction importée depuis '+file.name+' ('+build.specs.length+' pièces, empreinte '+asset.foot[0]+' x '+asset.foot[1]+').';
+      render();if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();
+    }catch(e){asset.specs=previous.specs;asset.foot=previous.foot;touch();statusText='Import impossible sur « '+asset.name+' » : '+e.message;render();}
+  }
+  async function importCatalogFile(file){   // catalogue complet (remplace), asset isolé ou construction (ajoutés / remplacés par id)
+    try{
+      const parsed=await parseJSONFile(file);
+      let next,newAsset=null;
+      const isCatalog=parsed&&Array.isArray(parsed.assets)&&!(parsed.assets.length===1&&parsed.assets[0]&&parsed.assets[0].kind==='assembly');
+      if(isCatalog){
+        next=normalize(parsed);if(!next.assets.length)throw new Error('aucun asset valide dans ce catalogue.');
+        if(!confirm('Remplacer le catalogue actuel ('+catalog.assets.length+' assets) par celui de « '+file.name+' » ('+next.assets.length+' assets) ?'))return;
+      }else{
+        if(parsed&&parsed.id&&Array.isArray(parsed.parts)){newAsset=normalize({version:1,assets:[parsed]}).assets[0];if(!newAsset)throw new Error('asset invalide (id, name, tags et parts requis).');}
+        else{
+          const build=parseBuild(parsed);
+          const tags=(prompt('Tags de spawn pour ce nouvel asset (ville, forêt, meuble…) :','ville')||'').split(',').map(t=>t.trim()).filter(Boolean);
+          if(!tags.length)return;
+          newAsset=assemblyToAsset({name:build.name||file.name.replace(/\.json$/i,''),specs:build.specs,created:Date.now()},null,tags);
+        }
+        next={version:catalog.version,assets:catalog.assets.filter(x=>x.id!==newAsset.id).concat([newAsset])};
+      }
+      const previous=catalog;catalog=withDefaults(next);lastSignature='';touch();
+      if(!saveCatalog()){catalog=previous;touch();throw new Error(statusText);}
+      await prepareModels();
+      if(newAsset&&newAsset.specs&&newAsset.specs.length){const foot=specFoot(newAsset);if(foot){newAsset.foot=foot;saveCatalog();}}
+      statusText=newAsset?'Asset « '+newAsset.name+' » ajouté au catalogue.':'Catalogue importé : '+catalog.assets.length+' assets.';
+      render();if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();
+    }catch(e){statusText='Import impossible : '+e.message;render();}
+  }
+  async function useAssembly(asset){
+    try{
+      const specs=asset.specs&&asset.specs.length?asset.specs:(await partsToSpecs(asset)).specs;
+      if(!specs.length)throw new Error('aucune pièce à poser.');
+      if(typeof window.setBuildMode==='function')window.setBuildMode(true);
+      const ok=await BrickBuilder.prepareAssembly(cleanSpecs(specs));
+      statusText=ok?'Assemblage prêt : déplace le curseur puis clique pour le poser.':'Import impossible : vérifie les pièces de cet asset.';
+    }catch(e){statusText='Erreur : '+e.message;}
+    render();
+  }
+  const pickFile=cb=>{const i=document.createElement('input');i.type='file';i.accept='.json,application/json';i.onchange=()=>{if(i.files[0])cb(i.files[0]);};i.click();};
+  function render(){
+    if(!root)return;root.textContent='';
+    const mk=(tag,cls,text,parent)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;if(parent)parent.append(e);return e;};
+    const btn=(parent,label,cls,fn)=>{const b=mk('button','library-button '+cls,label,parent);b.type='button';b.onclick=fn;return b;};
+    mk('h3','','Assets du monde',root);
+    mk('p','','Même fonctionnement que les constructions : « Exporter » crée un fichier de construction que le constructeur sait relire ; « Importer » charge un fichier de construction sur cet asset (il remplace son modèle et ajuste son empreinte). Les modifications sont sauvegardées dans ce navigateur ; pour les transférer dans le projet, exporte le catalogue puis remplace assets/world-assets/catalog.json.',root);
+    mk('p','library-status',statusText,root);
+    const actions=mk('div','library-actions',null,root);
+    btn(actions,'Exporter le catalogue','secondary',()=>exportJSON(catalog,'world-assets-catalog'));
+    btn(actions,'Importer un catalogue ou une construction','secondary',()=>pickFile(importCatalogFile));
+    btn(actions,'Recharger le catalogue du projet','secondary',()=>{if(confirm('Remplacer le catalogue personnel de ce navigateur par le fichier catalog.json du projet ? Cette action effacera la sauvegarde locale.'))reload(false,true);});
+    const list=mk('div','library-list',null,root);
+    catalog.assets.forEach(a=>{
+      const row=mk('article','library-row',null,list),info=mk('div','library-info',null,row);
+      mk('strong','',a.name,info);
+      mk('small','','Tags : '+a.tags.join(', ')+' · '+(a.specs&&a.specs.length?'construction : '+a.specs.length+' pièces':a.parts.length+' éléments simples')+' · empreinte '+footOf(a).join(' x '),info);
+      btn(row,'Exporter','secondary',()=>exportAsset(a));
+      btn(row,'Importer','primary',()=>pickFile(f=>importIntoAsset(a,f)));
+      btn(row,'Utiliser','secondary',()=>useAssembly(a));
+    });
+  }
+  function mount(host){if(!host||mounted)return;mounted=true;root=document.createElement('section');root.className='world-assets-tools';host.append(root);render();}
+  window.BrickWorldAssets=Object.freeze({reload,worldParts,interiorItems,treeParts,forestParts,cityDecor,cityAsset,cityAssets,emitCity,emitFacades,mount,get catalog(){return catalog;},exportJSON});restoreLocalCatalog();prepareModels();reload(true);setInterval(()=>reload(true),4000);
 })();

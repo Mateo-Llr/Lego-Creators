@@ -1,0 +1,42 @@
+0 Minifig Torso with SW Clone Trooper Armour (Clone Wars 2008) Pattern
+0 Name: 973psu.dat
+0 Author: Chris Böhnke [KnightOfTarenta]
+0 !LDRAW_ORG Unofficial_Part
+0 !LICENSE Licensed under CC BY 4.0 : see CAreadme.txt
+
+0 BFC CERTIFY CCW
+
+0 !CATEGORY Minifig
+0 !KEYWORDS ARF Trooper, Armor, belt, Bricklink pb0510, BrickOwl 381200
+0 !KEYWORDS Captain Rex, Jet Trooper, Razor, republic army, set 10195, Set 30006
+0 !KEYWORDS set 7675, Set 7676, Set 7679, Set 7681, Set 7748, set 7869, Set 7913
+0 !KEYWORDS Set 8014, Set 8018, Set 8019, set 8098, set 9488, soldier, Star Wars
+
+0 !HISTORY 2011-07-25 [BlackBrick89] repaired pattern
+0 !HISTORY 2018-12-22 [MagFors] added missing pattern
+0 !HISTORY 2021-11-14 [Holly-Wood] Changed to bluish grey, streamlined pattern, added set ref
+0 !HISTORY 2022-03-06 [PTadmin] Official Update 2022-02
+0 !HISTORY 2025-08-29 [KnightOfTarenta] Complete Rework, Original by El'dar Ismagilov [Eldar]
+
+0 // Base Part
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\973s01.dat
+1 0 0 -4 0 4.243 0 -4.243 0 -8 0 -4.243 0 -4.243 1-4cyli.dat
+
+0 // Front Pattern
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\973psus01.dat
+1 16 0 0 0 -1 0 0 0 1 0 0 0 1 s\973psus01.dat
+1 71 0 0 0 1 0 0 0 1 0 0 0 1 s\973psus03.dat
+1 71 0 0 0 -1 0 0 0 1 0 0 0 1 s\973psus03.dat
+1 72 0 0 0 1 0 0 0 1 0 0 0 1 s\973psus04.dat
+1 72 0 0 0 -1 0 0 0 1 0 0 0 1 s\973psus04.dat
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\973psus09.dat
+
+0 // Back Pattern
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\973psus02.dat
+1 16 0 0 0 -1 0 0 0 1 0 0 0 1 s\973psus02.dat
+1 71 0 0 0 1 0 0 0 1 0 0 0 1 s\973psus05.dat
+1 71 0 0 0 -1 0 0 0 1 0 0 0 1 s\973psus05.dat
+1 72 0 0 0 1 0 0 0 1 0 0 0 1 s\973psus06.dat
+1 72 0 0 0 -1 0 0 0 1 0 0 0 1 s\973psus06.dat
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\973psus07.dat
+1 72 0 0 0 1 0 0 0 1 0 0 0 1 s\973psus08.dat

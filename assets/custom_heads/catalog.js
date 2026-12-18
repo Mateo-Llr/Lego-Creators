@@ -140,6 +140,66 @@ window.BRICKWORLD_CUSTOM_HEADS = Object.freeze([
     ]
   },
   {
+    "file": "15522p02.dat",
+    "name": "Minifig Head Simpsons Marge Simpson with Wide Open Eyes Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "15523p02.dat",
+    "name": "Minifig Head Simpsons Bart Simpson with Eyes Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "15524p02.dat",
+    "name": "Minifig Head Simpsons Lisa Simpson with Eyes Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "15525p02.dat",
+    "name": "Minifig Head Simpsons Maggie Simpson with Worried Eyes Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "15527p02.dat",
+    "name": "Minifig Head Simpsons Homer Simpson with Wide Open Eyes Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "15529p01.dat",
+    "name": "Minifig Head Simpsons Ned Flanders with Glasses, Hair and Moustache Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
     "file": "15662p01.dat",
     "name": "Minifig Head Simpsons Krusty The Clown with Eyes Pattern",
     "library": "unofficial",
@@ -150,8 +210,78 @@ window.BRICKWORLD_CUSTOM_HEADS = Object.freeze([
     ]
   },
   {
+    "file": "19729p00.dat",
+    "name": "Minifig Head Cuboid with Minecraft Zombie Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      30,
+      0
+    ]
+  },
+  {
+    "file": "19729p01.dat",
+    "name": "Minifig Head Cuboid with Minecraft Pumpkin Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      30,
+      0
+    ]
+  },
+  {
     "file": "19729p02.dat",
     "name": "Minifig Head Cuboid with Minecraft Steve Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      30,
+      0
+    ]
+  },
+  {
+    "file": "19729p03.dat",
+    "name": "Minifig Head Cuboid with Minecraft Creeper Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      30,
+      0
+    ]
+  },
+  {
+    "file": "19729p04.dat",
+    "name": "Minifig Head Cuboid with Minecraft Blaze Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      30,
+      0
+    ]
+  },
+  {
+    "file": "19729p05.dat",
+    "name": "Minifig Head Cuboid with Minecraft Skeleton Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      30,
+      0
+    ]
+  },
+  {
+    "file": "19729p06.dat",
+    "name": "Minifig Head Cuboid with Minecraft Alex Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      30,
+      0
+    ]
+  },
+  {
+    "file": "19729p07.dat",
+    "name": "Minifig Head Cuboid with Minecraft Zombie Pigman Pattern",
     "library": "official",
     "connectorPosition": [
       0,
@@ -193,6 +323,26 @@ window.BRICKWORLD_CUSTOM_HEADS = Object.freeze([
     "file": "21970p01.dat",
     "name": "Minifig Head Robot Cybermen with Black Eyes and Mouth Pattern",
     "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "23766p01.dat",
+    "name": "Minifig Head Cuboid with Raised Rectangle with Minecraft Iron Golem Pattern",
+    "library": "official",
+    "connectorPosition": [
+      0,
+      33.5,
+      0
+    ]
+  },
+  {
+    "file": "24633p01.dat",
+    "name": "Minifig Head Duck with Bright Light Orange Bill and Black and Medium Blue Eyes Pattern",
+    "library": "official",
     "connectorPosition": [
       0,
       0,
@@ -473,6 +623,16 @@ window.BRICKWORLD_CUSTOM_HEADS = Object.freeze([
     "file": "87769p04.dat",
     "name": "Minifig Head Toy Story Alien with White Eyes and Black Pupils with Glare Pattern",
     "library": "unofficial",
+    "connectorPosition": [
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "file": "97457p01.dat",
+    "name": "Minifig Head Muppet Waldorf with White Hair and Moustache Pattern",
+    "library": "official",
     "connectorPosition": [
       0,
       0,

@@ -14,8 +14,10 @@ const itemGripConnectors={
   }
 };
 const localHeadSocketPositions={
-  // Cuboid minifig heads place the neck opening 30 LDU below the subpart origin.
-  '19729s01.dat':[0,30,0]
+  // Cuboid minifig heads place the neck opening on the subpart's bottom rim plane,
+  // not at its origin: 30 LDU below for 19729 (Minecraft), 33.5 for the taller 23766 (Iron Golem).
+  '19729s01.dat':[0,30,0],
+  '23766s01.dat':[0,33.5,0]
 };
 
 function getHeadConnectorPosition(contents){

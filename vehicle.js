@@ -8,6 +8,9 @@
 // Les performances ne sont plus les mêmes pour tous : à la construction, la forme du véhicule est analysée (voir analyzeShape) et
 // donne sa surface frontale, son coefficient de traînée, l'appui de ses ailerons, la taille de ses roues, la largeur de ses pneus.
 // La vitesse de pointe, l'accélération, la tenue de route à haute vitesse et le comportement en virage en découlent.
+// VAISSEAU : si l'assemblage relié au volant porte au moins un RÉACTEUR (trait « thruster », ex. la pièce 4868), il ne roule plus : il vole
+// (voir la section « VAISSEAU » plus bas). Le poste de conduite est strictement le même que pour une voiture : le pilote s'assoit devant le
+// volant, mains sur la jante, le volant tourne avec la direction. Les roues éventuelles ne sont alors que des pièces de la coque.
 (()=>{
   'use strict';
 
@@ -61,7 +64,7 @@
   const SEAT_SETBACK=.35;   // recul supplémentaire du conducteur par rapport au volant (trop dedans auparavant)
   const state={root:null,objects:[],wheels:[],seat:null,forward:new THREE.Vector3(0,0,1),heading0:0,
     body:null,comLocal:new THREE.Vector3(),world:null,fwdLocal:[0,0,1],driverSitting:false,
-    input:{forward:false,reverse:false,handbrake:false},steer:0,steerAngle:0,steerVisual:0,steerRig:null,leftLocal:new THREE.Vector3(1,0,0),qBase:new THREE.Quaternion(),supportBoxes:[],fallbackHip:new THREE.Vector3(),seatHip:null,driverRig:null,camHold:0,lastYaw:0,slide:0,wheelbase:3.2,driving:false,flipped:0,spinRate:0,spec:null};
+    input:{forward:false,reverse:false,handbrake:false},steer:0,steerAngle:0,steerVisual:0,steerRig:null,leftLocal:new THREE.Vector3(1,0,0),qBase:new THREE.Quaternion(),levelQ:null,drv:{left:new THREE.Vector3(1,0,0),up:new THREE.Vector3(0,1,0),fwd:new THREE.Vector3(0,0,1),fromWheel:false},supportBoxes:[],fallbackHip:new THREE.Vector3(),seatHip:null,driverRig:null,camHold:0,lastYaw:0,slide:0,wheelbase:3.2,driving:false,flipped:0,spinRate:0,spec:null,ship:false,flight:null,thrusterPts:[],prevDist:null};
   const hint=document.getElementById('vehicleHint');
   const boxOf=o=>{o.updateWorldMatrix(true,true);return new THREE.Box3().setFromObject(o);};
   const centerOf=o=>boxOf(o).getCenter(new THREE.Vector3());
@@ -85,6 +88,8 @@
     return connectorsOf(o).some(c=>(c.type==='whole'||c.type==='tyre')&&c.role==='input')&&isDiscShaped(o);
   }
   const isSteeringPart=o=>!!traitsOf(o).steering;
+  const isThrusterPart=o=>!!traitsOf(o).thruster;   // réacteur (4868…) : fait voler l'assemblage
+  const thrusterPower=o=>{const t=traitsOf(o).thruster;return t&&t.power>0?Number(t.power):1;};
   // Axe de rotation d'une roue, dans le repère local de la pièce (0 = X, 1 = Y, 2 = Z ; les axes du jeu sont ceux de LDraw, aux signes près).
   // 1) la fiche le déclare : {wheel:{axis:[0,0,1]}} (coordonnées LDraw de la pièce) ; 2) sinon la plus petite dimension, ce qui suppose une
   // roue plus étroite que large. Une jante « 8 x 8 » (largeur = diamètre) rend cette règle ambiguë : on le signale pour qu'elle soit déclarée.
@@ -168,8 +173,11 @@
     });
     // Une entrée par ROUE (jante + pneu = une seule), et non par pièce : « au moins deux roues » ne doit pas être satisfait par une seule jante et son pneu.
     const wheels=clusterWheels(members.filter(isWheelPart)).map(cl=>cl.objects[0]);
-    return {steering,origin,members,wheels,virtual:!isSteeringPart(steering)};
+    // Vaisseau = un volant (poste de conduite obligatoire) + au moins un réacteur relié à lui.
+    const thrusters=members.filter(isThrusterPart),virtual=!isSteeringPart(steering);
+    return {steering,origin,members,wheels,virtual,thrusters,ship:!virtual&&thrusters.length>0};
   }
+  const isUsable=c=>!!c&&(c.ship||c.wheels.length>=2);
 
   // Regroupe jante + pneu (centres quasi confondus) en une seule roue.
   function clusterWheels(objects){
@@ -539,6 +547,9 @@
       parts,
       pivot:new THREE.Vector3(o[0]+k*O[0],o[1]+sy*k*O[1],o[2]+sz*k*O[2]),   // centre du volant, repère local de la pièce
       axis:new THREE.Vector3(A[0],sy*A[1],sz*A[2]).normalize(),               // axe du volant, repère local de la pièce
+      // Repère d'origine du poste de conduite, dans le repère local de la pièce : en LDraw le haut est -Y et l'avant est -Z. Le volant
+      // est toujours posé de sorte que le conducteur soit droit : c'est lui, et non le haut du monde, qui donne l'orientation du conducteur.
+      up:new THREE.Vector3(0,-sy,0),fwd:new THREE.Vector3(0,0,-sz),
       rim:k*C.rim
     };
   }
@@ -558,8 +569,9 @@
     const bounds=new THREE.Box3();members.forEach(o=>bounds.union(boxOf(o)));
     const pivotOrigin=bounds.isEmpty()?candidate.origin.clone():bounds.getCenter(new THREE.Vector3());
     const steeringBox=boxOf(candidate.steering),steeringCenter=steeringBox.getCenter(new THREE.Vector3());
-    const wheelClusters=clusterWheels(members.filter(isWheelPart));
-    if(wheelClusters.length<2)return false;
+    const ship=!!candidate.ship;   // vaisseau : pas de roues motrices, les roues éventuelles restent de simples pièces de la coque
+    const wheelClusters=ship?[]:clusterWheels(members.filter(isWheelPart));
+    if(!ship&&wheelClusters.length<2)return false;
     if(!window.BrickBuilder||!BrickBuilder.describeBody||!BrickBuilder.getWorld||!BrickBuilder.RigidBody)return false;
 
     // Description physique AVANT de déplacer les pièces : masse, centre de masse, inertie, points de contact du châssis (sans les roues).
@@ -637,13 +649,13 @@
     const horizontal=wheelData.find(w=>Math.abs(w.axis.y)<.5);
     const axle=horizontal?horizontal.axis.clone():new THREE.Vector3(1,0,0);
     let forward=new THREE.Vector3().crossVectors(UPV,axle).normalize();
-    const wheelCentroid=wheelData.reduce((s,w)=>s.add(w.localCenter),new THREE.Vector3()).multiplyScalar(1/wheelData.length);
+    const wheelCentroid=ship?root.worldToLocal(bounds.getCenter(new THREE.Vector3())):wheelData.reduce((s,w)=>s.add(w.localCenter),new THREE.Vector3()).multiplyScalar(1/wheelData.length);
     const steerLocal=root.worldToLocal(steeringCenter.clone());
     const side=steerLocal.clone().sub(wheelCentroid).dot(forward);
     // Indice de direction donné par la colonne du volant : un volant est incliné, sa face regarde le conducteur, donc vers l'arrière ET vers le haut.
     // Le critère « le volant est devant le centre des roues » est faux quand le volant est entre les essieux ou au-dessus de l'essieu arrière
     // (le conducteur se retrouvait alors dos au volant, « à l'envers dans la voiture »). La colonne tranche quand elle est nettement inclinée.
-    let columnForward=null;
+    let columnForward=null,columnAxis=null;   // columnAxis : axe horizontal de la colonne, de sens incertain (colonne presque horizontale)
     if(!candidate.virtual){
       try{
         const so=candidate.steering;so.updateMatrixWorld(true);
@@ -657,18 +669,45 @@
             const col=la.transformDirection(toRootS).normalize();
             if(col.y<0)col.negate();                                   // la face du volant regarde vers le haut (vers le visage du conducteur)
             const hz2=Math.hypot(col.x,col.z);
+            if(hz2>.3)columnAxis=new THREE.Vector3(col.x,0,col.z).divideScalar(hz2);
             if(col.y>=.2&&col.y<=.92&&hz2>.3)columnForward=new THREE.Vector3(-col.x,0,-col.z).divideScalar(hz2);   // le conducteur est derrière : l'avant est à l'opposé
           }
         }
       }catch(_){columnForward=null;}
     }
-    if(candidate.virtual){
+    if(ship){
+      // Vaisseau : même principe que la voiture, où l'avant se déduit du POSTE DE CONDUITE (colonne du volant) et non de la forme de la caisse.
+      //  1) colonne du volant inclinée : le pilote est derrière, l'avant est à l'opposé (règle exacte des voitures) ;
+      //  2) colonne presque horizontale : son axe donne la droite sur laquelle se trouve l'avant, le sens est celui des réacteurs vers le volant ;
+      //  3) sinon : les réacteurs sont à l'arrière, le nez est du côté du volant ; la direction est alignée sur l'axe de la pièce « volant » le plus proche
+      //     (jamais une diagonale : un réacteur décalé de côté ne doit pas faire pivoter le pilote) ;
+      //  4) à défaut, le regard du joueur.
+      const tc=new THREE.Vector3();candidate.thrusters.forEach(t=>tc.add(root.worldToLocal(centerOf(t))));tc.multiplyScalar(1/candidate.thrusters.length);
+      const d=steerLocal.clone().sub(tc);d.y=0;
+      const hasD=d.length()>.9;if(hasD)d.normalize();
+      let rule='regard';
+      if(columnForward){forward.copy(columnForward);rule='colonne du volant';}
+      else if(columnAxis&&hasD){forward.copy(columnAxis);if(forward.dot(d)<0)forward.negate();rule='axe de la colonne + réacteurs';}
+      else if(hasD){
+        let best=null,bestDot=0;
+        const so=candidate.steering;so.updateMatrixWorld(true);
+        const toRootS=root.matrixWorld.clone().invert().multiply(so.matrixWorld);
+        [[1,0,0],[0,1,0],[0,0,1]].forEach(a=>{
+          const v=new THREE.Vector3(a[0],a[1],a[2]).transformDirection(toRootS);v.y=0;
+          if(v.length()<.7)return;v.normalize();
+          const dd=v.dot(d);if(Math.abs(dd)>Math.abs(bestDot)){bestDot=dd;best=v;}
+        });
+        if(best){forward.copy(best);if(bestDot<0)forward.negate();}else forward.copy(d);
+        rule='axe du volant + réacteurs';
+      }else{const view=typeof yaw==='number'?new THREE.Vector3(-Math.sin(yaw),0,-Math.cos(yaw)):new THREE.Vector3(0,0,1);forward.copy(view);}
+      try{console.info('[Vaisseau] avant déterminé par : '+rule,'· réacteurs',candidate.thrusters.length);}catch(_){}
+    }else if(candidate.virtual){
       // Pas de volant : l'avant est le sens dans lequel le joueur regarde (axe des roues ⟂ à ce sens).
       const view=typeof yaw==='number'?new THREE.Vector3(-Math.sin(yaw),0,-Math.cos(yaw)):new THREE.Vector3(0,0,1);
       if(forward.dot(view)<0)forward.negate();
     }else if(columnForward&&Math.abs(side)<.6&&Math.abs(forward.dot(columnForward))>.35){
       if(forward.dot(columnForward)<0)forward.negate();
-    }else if(side<0)forward.negate();
+    }else if(side<-.15)forward.negate();
     else if(Math.abs(side)<=.15&&forward.z<0)forward.negate();
     // Repère du conducteur strictement orthonormé et direct (gauche, haut, avant) : un « avant » légèrement penché (axe de roue pas tout à fait
     // horizontal) donnait une base oblique, donc un quaternion déformé : personnage couché ou retourné.
@@ -691,7 +730,34 @@
     // l'entrée (computeSeat) car elle dépend des proportions du personnage actif (longueur des bras, hauteur des hanches).
     const leftDir=new THREE.Vector3().crossVectors(UPV,forward).normalize();
     state.leftLocal=leftDir.clone();
-    state.qBase.setFromRotationMatrix(new THREE.Matrix4().makeBasis(leftDir,UPV.clone(),forward.clone()));
+    // Repère du CONDUCTEUR (gauche, haut, avant), dans le repère du véhicule. Par défaut : celui du véhicule (haut du monde, avant du véhicule).
+    // Si le volant est reconnu, il fait foi : la pièce est toujours posée de sorte que le conducteur soit droit devant elle, donc son
+    // orientation réelle (quelle que soit son inclinaison : voiture penchée, vaisseau cabré, sur le côté…) donne le haut et l'avant du conducteur.
+    // Les roues et la physique gardent le repère du véhicule ci-dessus.
+    let earlySplit=null;
+    const drv=state.drv;drv.left.copy(leftDir);drv.up.copy(UPV);drv.fwd.copy(forward);drv.fromWheel=false;
+    if(!candidate.virtual&&candidate.steering.parent===root){
+      try{earlySplit=splitSteeringWheel(candidate.steering);}catch(error){console.warn('[Véhicule] séparation du volant et du socle impossible, toute la pièce tournera :',error);earlySplit=null;}
+      if(earlySplit){
+        const so=candidate.steering;so.updateMatrixWorld(true);
+        const rot=new THREE.Matrix4().extractRotation(root.matrixWorld.clone().invert().multiply(so.matrixWorld));
+        const u=earlySplit.up.clone().transformDirection(rot).normalize(),f=earlySplit.fwd.clone().transformDirection(rot);
+        f.addScaledVector(u,-f.dot(u));
+        if(f.lengthSq()>1e-6&&isFinite(u.x+u.y+u.z+f.x+f.y+f.z)){
+          f.normalize();drv.up.copy(u);drv.fwd.copy(f);drv.left.crossVectors(u,f).normalize();drv.fromWheel=true;
+        }
+      }
+    }
+    state.qBase.setFromRotationMatrix(new THREE.Matrix4().makeBasis(drv.left,drv.up.clone(),drv.fwd.clone()));
+    // Vaisseau : le poste de conduite fait foi pour tout le vaisseau. Son avant est celui du volant, et levelQ est la rotation qui ramène le repère
+    // du conducteur (gauche, haut, avant) sur celui du monde : le vol remet le vaisseau d'aplomb à l'entrée, quelle que soit son inclinaison de pose.
+    state.levelQ=null;
+    if(ship&&drv.fromWheel){
+      forward.copy(drv.fwd);state.forward.copy(forward);state.fwdLocal=[forward.x,forward.y,forward.z];state.heading0=Math.atan2(forward.x,forward.z);
+      state.leftLocal=drv.left.clone();
+      const ql=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(drv.left,drv.up,drv.fwd)).invert();
+      state.levelQ=[ql.x,ql.y,ql.z,ql.w];
+    }
     const rootInv=root.matrixWorld.clone().invert();
     const toRootBox=wb=>{const r=new THREE.Box3().makeEmpty();for(let ix=0;ix<2;ix++)for(let iy=0;iy<2;iy++)for(let iz=0;iz<2;iz++)
       r.expandByPoint(new THREE.Vector3(ix?wb.max.x:wb.min.x,iy?wb.max.y:wb.min.y,iz?wb.max.z:wb.min.z).applyMatrix4(rootInv));return r;};
@@ -716,16 +782,17 @@
         const d=lb.getSize(new THREE.Vector3()),arr=[d.x,d.y,d.z],order=[0,1,2].sort((i,j)=>arr[i]-arr[j]);
         if(arr[order[0]]<.7*arr[order[1]]){          // pièce plate : sa plus petite dimension est l'axe de la colonne de direction
           const la=new THREE.Vector3();la.setComponent(order[0],1);axis=la.transformDirection(toRoot).normalize();
-          if(axis.dot(forward)>0)axis.negate();       // l'axe pointe vers le conducteur
+          if(axis.dot(drv.fwd)>0)axis.negate();       // l'axe pointe vers le conducteur
         }
       }
       // 3829c01 (socle 3829a + volant 3828) : on sépare les deux, seul le volant tournera. L'axe, le centre et le rayon du volant sont alors
       // ceux du volant lui-même (et non plus déduits de la boîte de toute la pièce).
       let split=null,rimRadius=0;
-      try{split=splitSteeringWheel(so);}catch(error){console.warn('[Véhicule] séparation du volant et du socle impossible, toute la pièce tournera :',error);split=null;}
+      split=earlySplit;
       if(split){
         axis=split.axis.clone().transformDirection(toRoot);
-        if(axis.dot(forward)>0)axis.negate();         // l'axe pointe vers le conducteur
+        if(drv.fromWheel){if(axis.dot(drv.fwd)>0)axis.negate();}   // l'axe pointe vers le conducteur (derrière le volant, dans SON repère)
+        else if(axis.dot(forward)>0)axis.negate();
         rimRadius=split.rim*new THREE.Vector3().setFromMatrixScale(toRoot).x;
       }
       let pivotPoint=steerLocal.clone();   // le volant tourne autour de sa colonne (connecteur), pas du centre de sa boîte
@@ -735,11 +802,11 @@
         if(hubW)pivotPoint=root.worldToLocal(hubW);
       }
       const size=toRootBox(steeringBox).getSize(new THREE.Vector3());
-      const ext=.5*(Math.abs(leftDir.x)*size.x+Math.abs(leftDir.y)*size.y+Math.abs(leftDir.z)*size.z);
+      const ext=.5*(Math.abs(drv.left.x)*size.x+Math.abs(drv.left.y)*size.y+Math.abs(drv.left.z)*size.z);
       const radius=split?clamp(rimRadius*.93,.25,1.1):clamp(ext*.85,.25,1.1);   // avec le volant isolé : les mains sur la jante
       const rim=[-1,1].map(sgn=>{
-        const base=leftDir.clone().multiplyScalar(sgn);
-        if(axis){base.addScaledVector(axis,-base.dot(axis));if(base.lengthSq()<.04)base.copy(new THREE.Vector3().crossVectors(axis,UPV).multiplyScalar(sgn));}
+        const base=drv.left.clone().multiplyScalar(sgn);
+        if(axis){base.addScaledVector(axis,-base.dot(axis));if(base.lengthSq()<.04)base.copy(new THREE.Vector3().crossVectors(axis,drv.up).multiplyScalar(sgn));}
         return base.normalize().multiplyScalar(radius);
       });
       const group=new THREE.Group();group.name='SteeringWheelPivot';group.position.copy(pivotPoint);root.add(group);
@@ -767,7 +834,7 @@
     // Roues à axe horizontal = roues motrices / suspendues. Elles apportent aussi quelques points de collision
     // à hauteur du moyeu (avant, arrière, côtés) : un obstacle plus haut que la roue arrête le véhicule.
     const physical=wheelData.filter(w=>Math.abs(w.axis.y)<.5);
-    if(physical.length<2){                                   // aucune suspension possible : on défait le regroupement
+    if(!ship&&physical.length<2){                            // aucune suspension possible : on défait le regroupement
       restoreSteeringSplit(state.steerRig);state.steerRig=null;
       members.forEach(o=>scene.attach(o));scene.remove(root);
       return false;
@@ -788,7 +855,7 @@
     }
     state.body=BrickBuilder.RigidBody.create({
       position:[com.x,com.y,com.z],mass:description.mass,inertia:description.inertia,points,
-      friction:.45,restitution:.1,noSleep:true
+      friction:ship?.25:.45,restitution:ship?.05:.1,gravity:ship?0:undefined,noSleep:true
     });
 
     state.root=root;state.objects=members;state.wheels=wheelData;state.steer=0;state.steerAngle=0;state.flipped=0;state.spinRate=0;
@@ -799,14 +866,29 @@
       hitBox.expandByPoint(new THREE.Vector3(ix?wb.max.x:wb.min.x,iy?wb.max.y:wb.min.y,iz?wb.max.z:wb.min.z).applyMatrix4(hitInv));});
     state.hitBox=hitBox;
     state.world=smoothWorld(BrickBuilder.getWorld());
-    state.spec=computeSpec(root,members,wheelObjects,physical,forward,leftDir,state.comLocal,hitBox);
-    state.spec.mass=state.body.mass;
+    state.ship=ship;state.flight=null;state.thrusterPts=[];
+    if(ship){
+      // Performances : plus de réacteurs = plus vite ; plus le vaisseau est grand, plus il est lent et lourd à manœuvrer.
+      const sz=bounds.getSize(new THREE.Vector3()),span=Math.hypot(sz.x,sz.z),power=candidate.thrusters.reduce((s,t)=>s+thrusterPower(t),0);
+      const top=clamp(12+8*Math.sqrt(power)-span*.2,10,45);
+      state.spec={topSpeed:top,topReverse:top*SHIP.reverseRatio,mass:state.body.mass,downK:0,ship:true};
+      state.flight=newFlight(top,span);
+      candidate.thrusters.forEach(t=>{   // point d'émission des flammes : arrière de chaque réacteur
+        const tb=toRootBox(boxOf(t)),c=tb.getCenter(new THREE.Vector3()),s=tb.getSize(new THREE.Vector3());
+        state.thrusterPts.push(c.addScaledVector(forward,-.5*(Math.abs(forward.x)*s.x+Math.abs(forward.y)*s.y+Math.abs(forward.z)*s.z)));
+      });
+    }else{
+      state.spec=computeSpec(root,members,wheelObjects,physical,forward,leftDir,state.comLocal,hitBox);
+      state.spec.mass=state.body.mass;
+    }
     return true;
   }
 
   // Le volant n'est plus obligatoire : s'il y en a un à portée, il sert de poste de conduite (comportement d'origine) ; sinon
   // on prend le groupe de pièces reliées le plus proche du joueur, du moment qu'il porte au moins deux roues.
-  function findVehicle(){
+  // locateVehicle() ne modifie rien et n'affiche rien : {candidate} si un véhicule est utilisable, sinon {message} (raison à montrer au joueur).
+  // findVehicle() l'utilise pour construire le véhicule ; canEnter() permet à interaction.js de savoir, SANS effet de bord, si E peut monter.
+  function locateVehicle(){
     const all=getPlaced();
     const here=new THREE.Vector3(pl.x,pl.y,pl.z);
     let best=null,bestDistance=Infinity;
@@ -816,7 +898,7 @@
     });
     let candidate=null;
     if(best&&bestDistance<=5)candidate=makeCandidate(best,all);
-    if(!candidate||candidate.wheels.length<2){
+    if(!isUsable(candidate)){
       // Sans volant (ou volant sans roues) : pièces à portée, la plus proche d'abord ; on retient la première dont le groupe a 2 roues.
       const near=all.filter(o=>o.parent===scene).map(o=>({o,d:boxOf(o).distanceToPoint(here)})).filter(e=>e.d<=4).sort((x,y)=>x.d-y.d);
       const tried=new Set();let found=null;
@@ -829,35 +911,63 @@
         const wheelOfGroup=c.members.find(isSteeringPart);
         if(wheelOfGroup){
           const c2=makeCandidate(wheelOfGroup,all);
-          if(c2.wheels.length>=2){found=c2;break;}
+          if(isUsable(c2)){found=c2;break;}
         }
         c.virtual=true;
-        if(c.wheels.length>=2){found=c;break;}
+        if(isUsable(c)){found=c;break;}
       }
       if(found)candidate=found;
-      else if(!near.length&&!best){message('Approche-toi du véhicule pour prendre le contrôle (E).');return null;}
-      else if(best&&bestDistance>5&&!near.length){message('Approche-toi du véhicule pour prendre le contrôle (E).');return null;}
+      else if(!near.length&&!best)return {message:'Approche-toi du véhicule pour prendre le contrôle (E).'};
+      else if(best&&bestDistance>5&&!near.length)return {message:'Approche-toi du véhicule pour prendre le contrôle (E).'};
     }
-    if(!candidate||candidate.wheels.length<2){message('Le véhicule doit avoir au moins deux roues reliées entre elles (jante à trou de roue + pion de roue, ou 30285.dat + pneu 30391.dat).');return null;}
-    if(!buildVehicle(candidate)){message('Impossible de regrouper les pièces du véhicule. Vérifie leurs connexions.');return null;}
+    if(!isUsable(candidate))return {message:'Le véhicule doit avoir au moins deux roues reliées entre elles (jante à trou de roue + pion de roue, ou 30285.dat + pneu 30391.dat), ou un volant relié à un réacteur (4868) pour voler.'};
+    return {candidate};
+  }
+  function findVehicle(){
+    const found=locateVehicle();
+    if(!found.candidate){message(found.message);return null;}
+    if(!buildVehicle(found.candidate)){message('Impossible de regrouper les pièces du véhicule. Vérifie leurs connexions.');return null;}
     return state.root;
+  }
+  // Un véhicule est-il utilisable depuis la position du joueur ? (aucun message, aucune construction : sert à choisir entre « monter » et une autre interaction)
+  function canEnter(){
+    if(state.driving||state.root)return true;
+    try{return !!locateVehicle().candidate;}catch(_){return false;}
   }
 
   const worldForward=()=>BrickBuilder.RigidBody.mulMV(state.body.R,state.fwdLocal);
 
+  // Cap (angle autour de la verticale) du nez du vaisseau tel qu'il est posé à l'entrée. Nez presque vertical : le cap est donné par le haut du pilote.
+  function shipEntryHeading(){
+    if(!state.levelQ||!state.root)return 0;
+    const root=state.root;root.updateMatrixWorld(true);
+    const nose=state.drv.fwd.clone().transformDirection(root.matrixWorld),up=state.drv.up.clone().transformDirection(root.matrixWorld);
+    let hx=nose.x,hz=nose.z;
+    if(Math.hypot(hx,hz)<.25){const sg=nose.y>0?-1:1;hx=sg*up.x;hz=sg*up.z;}
+    return Math.hypot(hx,hz)>1e-3?Math.atan2(hx,hz):0;
+  }
   function enter(){
     if(state.driving)return true;
     if(!state.root&&!findVehicle())return false;
     state.driving=true;state.steer=0;state.steerAngle=0;state.steerVisual=0;state.camHold=0;state.lastYaw=typeof yaw==='number'?yaw:0;
     computeSeat();
     // L'entrée en conduite ne doit pas écraser le cap de caméra du joueur.
-    dist=Math.min(dist,13);
-    message('Conduite : Z avancer · S reculer · Q/D tourner · Espace frein à main (drift) · E descendre');
+    if(state.ship){
+      if(state.flight)state.flight.heading=shipEntryHeading();   // le vaisseau se redresse sur place : seul son inclinaison change, pas son cap
+      state.prevDist=typeof dist==='number'?dist:null;
+      if(typeof dist==='number'){const sz=state.hitBox.getSize(new THREE.Vector3());dist=Math.max(dist,Math.min(30,9+Math.hypot(sz.x,sz.z)*.9));}
+      state.lastYaw=typeof yaw==='number'?yaw:0;
+      message(SHIP_CONTROLS);
+    }else{
+      dist=Math.min(dist,13);
+      message('Conduite : Z avancer · S reculer · Q/D tourner · Espace frein à main (drift) · E descendre');
+    }
     return true;
   }
 
-  function exit(){
+  function exit(force){
     if(!state.driving)return false;
+    if(state.ship&&!shipPrepareExit(force===true))return false;   // vaisseau : doit être (presque) posé ; remis à plat
     const root=state.root,objects=state.objects,body=state.body;
     state.driving=false;state.steer=0;
     syncRoot();
@@ -891,6 +1001,8 @@
     });
     objects.forEach(o=>scene.attach(o));
     if(root&&root.parent)root.parent.remove(root);
+    if(state.ship&&state.prevDist!==null&&typeof dist==='number')dist=state.prevDist;
+    state.ship=false;state.flight=null;state.levelQ=null;state.thrusterPts=[];state.prevDist=null;
     state.spec=null;state.root=null;state.objects=[];state.wheels=[];state.physical=[];state.seatHip=null;state.steerRig=null;state.body=null;state.world=null;state.driverRig=null;
     vel.x=vel.z=0;pl.vy=0;
     // Le conducteur avait la matrice de la voiture (penchée, roulée, retournée) : on le remet debout en gardant seulement son cap, et on
@@ -1113,8 +1225,9 @@
 
   const angDiff=(a,b)=>Math.atan2(Math.sin(a-b),Math.cos(a-b));
   function update(dt){
-    updateSmoke(dt);
+    updateSmoke(dt);updateExhaust(dt);
     if(!state.driving||!state.root||!state.body)return;
+    if(state.ship){updateShip(dt);return;}
     const b=state.body,RB=BrickBuilder.RigidBody;
     state.input.forward=!!(k.z||k.w||k.arrowup);state.input.reverse=!!(k.s||k.arrowdown);state.input.handbrake=!!k[' '];
     const steerInput=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0);
@@ -1185,6 +1298,159 @@
     }
   }
 
+  // ======================================================================================================
+  //  VAISSEAU : un assemblage relié au volant ET à un réacteur (trait « thruster », ex. 4868) vole au lieu de rouler.
+  //  Z/S avancer · Q/D pivoter · Espace monter · Maj descendre. Pas de gravité : il flotte, garde son altitude, se tient un peu
+  //  au-dessus du sol, s'incline dans les virages. C'est le même corps rigide que la voiture (collisions avec le relief, les briques et
+  //  les pièces posées) ; seules les forces changent : le hook ci-dessous remplace wheelForces.
+  // ======================================================================================================
+  const SHIP={hover:.9,exitAlt:3.5,ceiling:170,reverseRatio:.4,climbRatio:.5,glide:.5,lateralDamp:2.4,vertAccel:22,attitudeGain:7,attitudeRate:14,maxSpin:3.2};
+  const SHIP_CONTROLS='Vaisseau : Z/S avancer · Q/D pivoter · Espace monter · Maj descendre · E descendre';
+  const qMul=(a,b)=>[a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];
+  const qAxis=(ax,ang)=>{const s=Math.sin(ang/2);return [ax[0]*s,ax[1]*s,ax[2]*s,Math.cos(ang/2)];};
+  function newFlight(top,span){
+    return {heading:0,fwdS:0,yawS:0,vS:0,alt:99,t:0,msgT:0,exitMsg:0,turn:clamp(2-span*.04,.9,1.9),
+      ctl:{fwdIn:0,vIn:0,fh:[0,0,1],lh:[1,0,0],qT:[0,0,0,1],top,rev:top*SHIP.reverseRatio,accel:top*.9,climb:Math.max(6,top*SHIP.climbRatio),alt:99}};
+  }
+  function groundAt(world,x,y,z){
+    try{if(world&&typeof world.floor==='function'){const f=world.floor(x,y,z);if(Number.isFinite(f))return f;}}catch(_){}
+    if(typeof cellL==='function'&&typeof HALF!=='undefined'&&typeof P!=='undefined'){const L=cellL(Math.floor(x+HALF),Math.floor(z+HALF));return L>=1?L*P:0;}
+    return 0;
+  }
+  const _sp=new THREE.Vector3();
+  // Garde au sol : point le plus bas de la boîte du vaisseau (4 coins + centre du dessous) au-dessus du sol qui lui fait face.
+  function shipAltitude(){
+    const root=state.root,hb=state.hitBox;if(!root||!hb)return 99;
+    const world=BrickBuilder.getWorld();root.updateMatrixWorld(true);
+    const cx=(hb.min.x+hb.max.x)/2,cy=(hb.min.y+hb.max.y)/2,cz=(hb.min.z+hb.max.z)/2;let alt=Infinity;
+    // 8 coins + centre de chaque face : le vaisseau peut être incliné (redressement à l'entrée), son « dessous » n'est plus forcément le bas de la boîte
+    const pts=[];
+    [hb.min.x,hb.max.x].forEach(x=>[hb.min.y,hb.max.y].forEach(y=>[hb.min.z,hb.max.z].forEach(z=>pts.push([x,y,z]))));
+    pts.push([hb.min.x,cy,cz],[hb.max.x,cy,cz],[cx,hb.min.y,cz],[cx,hb.max.y,cz],[cx,cy,hb.min.z],[cx,cy,hb.max.z]);
+    pts.forEach(([x,y,z])=>{_sp.set(x,y,z);root.localToWorld(_sp);alt=Math.min(alt,_sp.y-groundAt(world,_sp.x,_sp.y+.3,_sp.z));});
+    return Number.isFinite(alt)?alt:99;
+  }
+  // Appelé à chaque sous-pas par RigidBody.step (avant la gravité, nulle ici) : modifie directement les vitesses.
+  function shipHook(b,h){
+    const fl=state.flight,c=fl.ctl,q=b.q;
+    // 1) assiette : rappel vers l'orientation voulue (cap + inclinaison), le vaisseau ne bascule jamais
+    let e=qMul(c.qT,[-q[0],-q[1],-q[2],q[3]]);if(e[3]<0)e=[-e[0],-e[1],-e[2],-e[3]];
+    let wx=2*SHIP.attitudeGain*e[0],wy=2*SHIP.attitudeGain*e[1],wz=2*SHIP.attitudeGain*e[2];
+    const m=Math.hypot(wx,wy,wz);if(m>SHIP.maxSpin){const s=SHIP.maxSpin/m;wx*=s;wy*=s;wz*=s;}
+    const kk=1-Math.exp(-h*SHIP.attitudeRate);
+    b.w[0]+=(wx-b.w[0])*kk;b.w[1]+=(wy-b.w[1])*kk;b.w[2]+=(wz-b.w[2])*kk;
+    // 2) horizontal : poussée le long du cap, glissement latéral vite amorti, glissade douce quand on lâche tout
+    const fh=c.fh,lh=c.lh;
+    let vF=b.v[0]*fh[0]+b.v[2]*fh[2],vL=b.v[0]*lh[0]+b.v[2]*lh[2];
+    if(c.fwdIn!==0){const target=c.fwdIn>0?c.top:-c.rev,a=c.accel*h;vF+=clamp(target-vF,-a*1.4,a);}
+    else vF*=Math.exp(-SHIP.glide*h);
+    vL*=Math.exp(-SHIP.lateralDamp*h);
+    b.v[0]=fh[0]*vF+lh[0]*vL;b.v[2]=fh[2]*vF+lh[2]*vL;
+    // 3) vertical : montée / descente (ralentie près du sol), sinon vol stationnaire avec une très légère ondulation
+    let vyT;
+    if(c.vIn>.05)vyT=c.vIn*c.climb;
+    else if(c.vIn<-.05)vyT=Math.max(c.vIn*c.climb,-(.7+Math.max(0,c.alt)*1.6));
+    else vyT=c.alt<SHIP.hover?(SHIP.hover-c.alt)*2.5:Math.sin(fl.t*1.6)*.07;
+    if(b.pos[1]>SHIP.ceiling&&vyT>0)vyT=0;
+    const ay=SHIP.vertAccel*h;b.v[1]+=clamp(vyT-b.v[1],-ay,ay);
+  }
+  function updateShip(dt){
+    const b=state.body,RB=BrickBuilder.RigidBody,fl=state.flight,c=fl.ctl;
+    fl.t+=dt;
+    const fwdIn=(k.z||k.w||k.arrowup?1:0)-(k.s||k.arrowdown?1:0);
+    const yawIn=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0);
+    const vIn=(k[' ']?1:0)-(k.shift?1:0);
+    c.fwdIn=fwdIn;c.vIn=vIn;
+    fl.fwdS+=(fwdIn-fl.fwdS)*Math.min(1,dt*6);fl.yawS+=(yawIn-fl.yawS)*Math.min(1,dt*5);fl.vS+=(vIn-fl.vS)*Math.min(1,dt*6);
+    fl.alt=shipAltitude();c.alt=fl.alt;
+    // cap : tourner à droite (D) fait décroître l'angle (sens trigonométrique autour de Y), comme pour la direction de la voiture
+    fl.heading-=fl.yawS*fl.turn*dt;
+    const f0=state.levelQ?[0,0,1]:state.fwdLocal,cs=Math.cos(fl.heading),sn=Math.sin(fl.heading);   // levelQ : l'avant du pilote, une fois le vaisseau redressé, est +Z
+    c.fh=[f0[0]*cs+f0[2]*sn,0,-f0[0]*sn+f0[2]*cs];c.lh=[c.fh[2],0,-c.fh[0]];
+    // inclinaison : nez vers le bas en accélérant, vers le haut en montant, penché dans les virages ; effacée près du sol (la coque ne racle pas)
+    const speedH=Math.hypot(b.v[0],b.v[2]),frac=clamp(speedH/c.top,0,1),ground=clamp((fl.alt-.3)/1.5,0,1);
+    const pitchA=clamp(.13*fl.fwdS-.018*b.v[1],-.35,.3)*ground,rollA=clamp(.5*fl.yawS*(.35+.65*frac),-.5,.5)*ground;
+    c.qT=qMul(qAxis([0,1,0],fl.heading),qMul(qAxis([f0[2],0,-f0[0]],pitchA),qAxis(f0,rollA)));
+    if(state.levelQ)c.qT=qMul(c.qT,state.levelQ);   // d'abord redresser le vaisseau (repère du pilote → repère du monde)
+    // volant : il tourne avec la direction, exactement comme en voiture
+    state.steer+=(yawIn-state.steer)*Math.min(1,dt*9);
+    state.steerVisual+=(-state.steer-state.steerVisual)*Math.min(1,dt*14);
+    state.input.forward=fwdIn>0;state.input.reverse=fwdIn<0;state.input.handbrake=false;
+
+    state.world=BrickBuilder.getWorld();
+    const total=Math.min(.05,Math.max(0,dt)),steps=Math.min(8,Math.max(1,Math.ceil(total*120),Math.ceil(speedH*total/.12))),h=total/steps;
+    for(let i=0;i<steps;i++)RB.step(b,h,state.world,shipHook);
+    if(!Number.isFinite(b.pos[0]+b.pos[1]+b.pos[2]+b.q[0]+b.q[3])){exit(true);return;}   // garde-fou : jamais de NaN dans la scène
+    if(b.pos[1]<-30){b.pos[1]=20;b.v=[0,0,0];b.w=[0,0,0];}
+    if(b.pos[1]>SHIP.ceiling+4){b.pos[1]=SHIP.ceiling+4;if(b.v[1]>0)b.v[1]=0;}
+    syncRoot();
+    if(state.steerRig&&state.steerRig.group&&state.steerRig.axis)state.steerRig.group.quaternion.setFromAxisAngle(state.steerRig.axis,state.steerVisual);
+
+    // caméra de poursuite : derrière le vaisseau ; elle s'efface un instant si le joueur la manipule
+    if(typeof yaw==='number'){
+      if(Math.abs(angDiff(yaw,state.lastYaw))>1e-4)state.camHold=1.4;
+      state.camHold=Math.max(0,state.camHold-dt);
+      if(!state.camHold){
+        const nose=RB.mulMV(b.R,state.fwdLocal);
+        if(Math.hypot(nose[0],nose[2])>.2)yaw+=angDiff(Math.atan2(-nose[0],-nose[2]),yaw)*(1-Math.exp(-1.6*dt));
+      }
+      state.lastYaw=yaw;
+    }
+    emitExhaust(dt,b,fwdIn,vIn);
+    fl.exitMsg=Math.max(0,fl.exitMsg-dt);fl.msgT-=dt;
+    if(fl.msgT<=0&&!fl.exitMsg){fl.msgT=.25;message(SHIP_CONTROLS+'  —  alt. '+Math.max(0,fl.alt).toFixed(0)+' · vitesse '+speedH.toFixed(0));}
+  }
+  // Sortie : le vaisseau doit être (presque) posé ; il est remis à plat (seul le cap est gardé) et se pose exactement sur le sol, pour que ses pièces
+  // redeviennent des pièces posées. `force` (changement de monde, garde-fou) : on sort quoi qu'il arrive.
+  function shipPrepareExit(force){
+    const RB=BrickBuilder.RigidBody,b=state.body,fl=state.flight;
+    if(!force&&fl&&fl.alt>SHIP.exitAlt){message('Pose le vaisseau pour en descendre (Maj : descendre).');fl.exitMsg=2.2;return false;}
+    if(Number.isFinite(b.q[0]+b.q[1]+b.q[2]+b.q[3])){
+      const nose=RB.mulMV(RB.toMatrix(b.q),state.fwdLocal);
+      if(state.levelQ){   // posé d'aplomb pour le pilote (volant droit), cap conservé
+        const a=Math.hypot(nose[0],nose[2])>.05?Math.atan2(nose[0],nose[2]):(fl?fl.heading:0);
+        b.q=qMul(qAxis([0,1,0],a),state.levelQ);RB.updateFrame(b);
+      }else{
+        const a=Math.atan2(nose[0],nose[2])-Math.atan2(state.fwdLocal[0],state.fwdLocal[2]);
+        b.q=[0,Math.sin(a/2),0,Math.cos(a/2)];RB.updateFrame(b);
+      }
+    }
+    b.v=[0,0,0];b.w=[0,0,0];syncRoot();
+    const gap=shipAltitude();if(gap>.02&&gap<SHIP.exitAlt+1){b.pos[1]-=gap-.02;syncRoot();}
+    return true;
+  }
+  // Flammes des réacteurs (une gerbe à l'arrière de chaque pièce « thruster »).
+  const FX=[];let fxGeo=null,emitT=0;
+  function emitParticle(pos,v,life,size){
+    if(!fxGeo){
+      fxGeo=new THREE.BoxGeometry(1,1,1);
+      for(let i=0;i<64;i++){
+        const m=new THREE.Mesh(fxGeo,new THREE.MeshBasicMaterial({color:0xa8e4ff,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
+        m.visible=false;m.frustumCulled=false;m.raycast=()=>{};scene.add(m);FX.push({m,life:0,max:1,v:new THREE.Vector3(),size:.3});
+      }
+    }
+    const p=FX.find(q=>q.life<=0);if(!p)return;
+    p.life=p.max=life;p.size=size;p.v.copy(v);p.m.position.copy(pos);p.m.visible=true;p.m.scale.setScalar(size);
+  }
+  function emitExhaust(dt,b,fwdIn,vIn){
+    emitT-=dt;if(emitT>0||!state.thrusterPts.length)return;
+    const thrust=fwdIn>0||vIn>0;emitT=thrust?.03:.12;
+    const nose=BrickBuilder.RigidBody.mulMV(b.R,state.fwdLocal),push=thrust?7:2;
+    state.thrusterPts.slice(0,6).forEach(pt=>{
+      _sp.copy(pt);state.root.localToWorld(_sp);
+      const v=new THREE.Vector3(b.v[0]*.4-nose[0]*push+(Math.random()-.5)*1.2,b.v[1]*.4-nose[1]*push-(vIn>0?3:0)+(Math.random()-.5)*1.2,b.v[2]*.4-nose[2]*push+(Math.random()-.5)*1.2);
+      emitParticle(_sp,v,thrust?.4:.28,thrust?.42:.22);
+    });
+  }
+  function updateExhaust(dt){
+    FX.forEach(p=>{
+      if(p.life<=0)return;p.life-=dt;
+      if(p.life<=0){p.m.visible=false;return;}
+      const a=p.life/p.max;p.m.position.addScaledVector(p.v,dt);
+      p.m.scale.setScalar(p.size*(.4+a*.9));p.m.material.opacity=a*.85;p.m.material.color.setHex(a>.55?0xa8e4ff:0xffa24d);
+    });
+  }
+
   // Pour la caméra (app.js) : anticipation selon la vitesse et ouverture du champ de vision.
   function cameraLead(){
     const b=state.body;
@@ -1240,10 +1506,14 @@
   // de chaque face orientée vers le haut (assise, plancher, tableau de bord, toit…), de la plus haute à la plus basse. Les boîtes englobantes
   // (state.supportBoxes) ne servent plus que de secours : une grande pièce de carrosserie a une boîte qui monte jusqu'au toit, et le conducteur
   // s'asseyait alors DESSUS, à l'extérieur, pendant que le volant restait dans l'habitacle.
+  const _FWD=new THREE.Vector3(0,0,1);   // avant du conducteur dans son propre repère
   const _rc=new THREE.Raycaster(),_ro=new THREE.Vector3(),_rd=new THREE.Vector3(),_rn=new THREE.Vector3(),_rp=new THREE.Vector3();
+  // Tout ce qui suit (boxColumn, rayColumn, columnAt, seatTopAt, cabinHip, fitSeatToLegs, computeSeat) travaille dans le repère du CONDUCTEUR :
+  // x = sa gauche, y = son haut, z = son avant (origine = celle du véhicule). Pour un véhicule posé droit et sans volant reconnu, c'est le repère du véhicule.
+  const seatM=new THREE.Matrix4(),seatMinv=new THREE.Matrix4();let seatBoxes=[],seatHit=null;
   function boxColumn(x,z){
     const out=[];
-    for(const bx of state.supportBoxes){
+    for(const bx of seatBoxes){
       if(x<bx.min.x-.05||x>bx.max.x+.05||z<bx.min.z-.05||z>bx.max.z+.05)continue;
       if(!out.some(v=>Math.abs(v-bx.max.y)<.02))out.push(bx.max.y);
     }
@@ -1251,18 +1521,18 @@
   }
   function rayColumn(x,z){
     const root=state.root,list=state.supportObjects;
-    if(!root||!list||!list.length||!state.hitBox)return null;
-    const top=state.hitBox.max.y+1.5,depth=top-state.hitBox.min.y+1.5;
+    if(!root||!list||!list.length||!seatHit)return null;
+    const top=seatHit.max.y+1.5,depth=top-seatHit.min.y+1.5;
     root.updateMatrixWorld(true);
-    _ro.set(x,top,z);root.localToWorld(_ro);_rd.set(0,-1,0).transformDirection(root.matrixWorld);
-    const upW=_rn.set(0,1,0).transformDirection(root.matrixWorld).clone();
+    _ro.set(x,top,z).applyMatrix4(seatM);root.localToWorld(_ro);_rd.set(0,-1,0).transformDirection(seatM).transformDirection(root.matrixWorld);
+    const upW=_rn.set(0,1,0).transformDirection(seatM).transformDirection(root.matrixWorld).clone();
     _rc.set(_ro,_rd);_rc.near=0;_rc.far=depth;
     const out=[];
     for(const h of _rc.intersectObjects(list,true)){
       if(!h.face)continue;   // lignes, points : pas des surfaces
       const n=_rp.copy(h.face.normal).transformDirection(h.object.matrixWorld);
       if(n.dot(upW)<.5)continue;   // seulement les faces tournées vers le haut
-      const y=root.worldToLocal(h.point.clone()).y;
+      const y=root.worldToLocal(h.point.clone()).applyMatrix4(seatMinv).y;
       if(isFinite(y)&&!out.some(v=>Math.abs(v-y)<.02))out.push(y);
     }
     return out.sort((p,q)=>q-p);
@@ -1291,7 +1561,7 @@
   // Repli quand aucune surface n'est trouvée au poste prévu : la plus haute surface SOUS le centre du volant, à quelques distances derrière lui
   // (jamais le toit, qui est au-dessus du volant). Renvoie des hanches ou null.
   function cabinHip(sr){
-    const fwd=state.forward;
+    const fwd=_FWD;
     for(const back of [1.5,1.2,1.9,.95,2.4]){
       const x=sr.center.x-fwd.x*back,z=sr.center.z-fwd.z*back;
       for(const top of columnAt(x,z)){
@@ -1378,21 +1648,29 @@
     const out=hip.clone().addScaledVector(fwd,-best[0]);out.y=best[1]+SIT_LIFT;return out;
   }
   function computeSeat(){
-    const rig=measureDriver(),dims=characterDimensions(),hipH=dims.hip!==undefined?dims.hip:1.45,sr=state.steerRig;
+    const rig=measureDriver(),dims=characterDimensions(),hipH=dims.hip!==undefined?dims.hip:1.45,sr0=state.steerRig;
     state.driverRig=rig;colCache=new Map();colRays=true;
-    if(!sr){state.seatHip=state.fallbackHip.clone();return;}
+    // Repère du conducteur : root ← conducteur = base (gauche, haut, avant) déduite du volant.
+    const drv=state.drv;
+    seatM.makeBasis(drv.left,drv.up,drv.fwd);seatMinv.copy(seatM).invert();
+    const toSeatBox=bx=>{const r=new THREE.Box3().makeEmpty();for(let ix=0;ix<2;ix++)for(let iy=0;iy<2;iy++)for(let iz=0;iz<2;iz++)
+      r.expandByPoint(new THREE.Vector3(ix?bx.max.x:bx.min.x,iy?bx.max.y:bx.min.y,iz?bx.max.z:bx.min.z).applyMatrix4(seatMinv));return r;};
+    seatBoxes=state.supportBoxes.map(toSeatBox);seatHit=state.hitBox?toSeatBox(state.hitBox):null;
+    const fallbackD=state.fallbackHip.clone().applyMatrix4(seatMinv);
+    const sr=sr0?{center:sr0.center.clone().applyMatrix4(seatMinv),axis:sr0.axis?sr0.axis.clone().transformDirection(seatMinv):null,radius:sr0.radius}:null;
+    if(!sr0){state.seatHip=state.fallbackHip.clone();return;}
     if(!rig){
       // Si les bras ne sont pas encore disponibles (chargement du personnage / preset),
       // ne pas placer le conducteur au centre du toit : utiliser le poste de conduite.
-      const hip=sr.center.clone().addScaledVector(state.forward,-(SEAT_MIN_BACK+sr.radius+.85)).addScaledVector(UPV,-.15);
+      const hip=sr.center.clone().addScaledVector(_FWD,-(SEAT_MIN_BACK+sr.radius+.85)).addScaledVector(UPV,-.15);
       const top=seatTopAt(hip.x,hip.z,hip.y,3,.65,sr.center.y-.3);
       if(top!==null)hip.y=top+SIT_LIFT;
       else{const c=cabinHip(sr);if(c)hip.copy(c);}
-      state.seatHip=hip;
+      state.seatHip=hip.applyMatrix4(seatM);
       return;
     }
-    const L=Math.max(.8,rig.length*.97),shRoot=rig.shoulderMid.clone().sub(new THREE.Vector3(0,hipH,0)).applyQuaternion(state.qBase);
-    const lat=Math.abs(rig.halfSpan-sr.radius),fwd=state.forward;
+    const L=Math.max(.8,rig.length*.97),shRoot=rig.shoulderMid.clone().sub(new THREE.Vector3(0,hipH,0));   // dans le repère du conducteur : pas de rotation
+    const lat=Math.abs(rig.halfSpan-sr.radius),fwd=_FWD;
     let b=.5*L,a=.75*L;const hip=new THREE.Vector3();
     for(let it=0;it<3;it++){
       hip.copy(sr.center).addScaledVector(fwd,-a).addScaledVector(UPV,b).sub(shRoot);
@@ -1412,32 +1690,32 @@
     if(top!==null){hip.y=top+SIT_LIFT;}
     else if(isFinite(hip.x+hip.y+hip.z)&&(top=null,cabinHipTmp=cabinHip(sr))){hip.copy(cabinHipTmp);}   // pas de surface au poste prévu : la plus haute surface SOUS le volant, jamais le toit
     else{
-      const box=state.hitBox;
+      const box=seatHit;
       const inside=box&&hip.x>=box.min.x-.6&&hip.x<=box.max.x+.6&&hip.z>=box.min.z-.6&&hip.z<=box.max.z+.6&&hip.y>=box.min.y-.6&&hip.y<=box.max.y+1.2;
-      if(!state.supportBoxes.length||!inside||!isFinite(hip.x+hip.y+hip.z)){
-        hip.copy(state.fallbackHip);
+      if(!seatBoxes.length||!inside||!isFinite(hip.x+hip.y+hip.z)){
+        hip.copy(fallbackD);
       }else{
         // Dessus le plus proche, même un peu à côté : on glisse les hanches dessus plutôt que de rester en l'air.
         let near=null,bestD=Infinity;
-        state.supportBoxes.forEach(bx=>{
+        seatBoxes.forEach(bx=>{
           const cx=clamp(hip.x,bx.min.x,bx.max.x),cz=clamp(hip.z,bx.min.z,bx.max.z),d=Math.hypot(cx-hip.x,cz-hip.z)+Math.abs(bx.max.y+SIT_LIFT-hip.y)*.5;
           if(d<bestD&&bx.max.y<=hip.y+.9){bestD=d;near={cx,cz,top:bx.max.y};}
         });
-        if(near&&bestD<2.5){hip.x=near.cx;hip.z=near.cz;hip.y=near.top+SIT_LIFT;}else hip.copy(state.fallbackHip);
+        if(near&&bestD<2.5){hip.x=near.cx;hip.z=near.cz;hip.y=near.top+SIT_LIFT;}else hip.copy(fallbackD);
       }
     }
     // Jambes : on vérifie que les cuisses ne traversent pas le volant et reposent sur un plancher ; sinon on recule / on change de surface d'assise.
-    if((state.supportBoxes.length||colRays)&&!hip.equals(state.fallbackHip)){
+    if((seatBoxes.length||colRays)&&!hip.equals(fallbackD)){
       try{
-        const fitted=fitSeatToLegs({hip,shRoot,center:sr.center,axis:sr.axis,radius:sr.radius,fwd,left:state.leftLocal,col:columnAt,
+        const fitted=fitSeatToLegs({hip,shRoot,center:sr.center,axis:sr.axis,radius:sr.radius,fwd,left:new THREE.Vector3(1,0,0),col:columnAt,
           leg:legVolume(rig.legBox,hipH),armL:L});
         if(fitted)hip.copy(fitted);
       }catch(error){console.warn('[Véhicule] ajustement des jambes impossible :',error);}
     }
-    state.seatHip=hip;
+    state.seatHip=hip.clone().applyMatrix4(seatM);   // retour dans le repère du véhicule
     try{   // diagnostic : à joindre si le conducteur est encore mal placé
       const sh=hip.clone().add(shRoot),g=sr.center,reach=Math.hypot(sh.x-g.x,sh.y-g.y,sh.z-g.z);
-      console.info('[Véhicule] siège : hanches',hip.toArray().map(v=>+v.toFixed(2)),'volant',g.toArray().map(v=>+v.toFixed(2)),'rayon',+sr.radius.toFixed(2),'bras',+L.toFixed(2),'distance épaule-volant',+reach.toFixed(2),'avant',fwd.toArray().map(v=>+v.toFixed(2)),state.virtualMode?'(sans volant)':'');
+      console.info('[Véhicule] siège : hanches',hip.toArray().map(v=>+v.toFixed(2)),'volant',g.toArray().map(v=>+v.toFixed(2)),'rayon',+sr.radius.toFixed(2),'bras',+L.toFixed(2),'distance épaule-volant',+reach.toFixed(2),'avant (conducteur)',drv.fwd.toArray().map(v=>+v.toFixed(2)),state.virtualMode?'(sans volant)':'');
     }catch(_){}
   }
   function applyDriverPose(){
@@ -1469,10 +1747,10 @@
       // Les mains prennent la jante vers 4 h / 8 h, pas sur les points latéraux hauts.
       // Le décalage vertical est projeté dans le plan du volant (important pour une colonne inclinée),
       // puis tourne avec le volant : la cible reste réellement sur la jante pendant le braquage.
-      const down=new THREE.Vector3(0,-1,0);
+      const down=state.drv.up.clone().negate();
       if(sr.axis){
         down.addScaledVector(sr.axis,-down.dot(sr.axis));
-        if(down.lengthSq()<1e-5)down.set(0,-1,0);
+        if(down.lengthSq()<1e-5)down.copy(state.drv.up).negate();
         else down.normalize();
         g.applyAxisAngle(sr.axis,state.steerVisual);
         down.applyAxisAngle(sr.axis,state.steerVisual);
@@ -1490,7 +1768,7 @@
       return root.localToWorld(g.add(sr.center));
     });
     let shoulderW=arms.slice(0,2).map(a=>a.getWorldPosition(new THREE.Vector3()));
-    const leftW=state.leftLocal.clone().transformDirection(root.matrixWorld);
+    const leftW=state.drv.left.clone().transformDirection(root.matrixWorld);
     // La main de gauche va sur le côté gauche du volant : si l'ordre des points de prise est inversé par rapport à celui des épaules
     // (volant retourné, figurine mesurée dans l'autre sens), les bras se croisaient et l'un partait en arrière.
     if((shoulderW[0].clone().sub(shoulderW[1]).dot(leftW))*(grips[0].clone().sub(grips[1]).dot(leftW))<0)grips.reverse();
@@ -1582,6 +1860,7 @@
   function getHazards(){
     const b=state.body,root=state.root;
     if(!state.driving||!b||!root||!state.hitBox)return [];
+    if(state.ship&&state.flight&&state.flight.alt>2.5)return [];   // en vol, le vaisseau ne renverse personne
     root.updateMatrixWorld(true);
     hz.inv.copy(root.matrixWorld).invert();
     hz.box=state.hitBox;
@@ -1591,5 +1870,5 @@
     hz.speed=Math.hypot(b.v[0],b.v[2]);
     return [hz];
   }
-  window.VehicleSystem=Object.freeze({toggle,enter,exit,update,applyDriverPose,getHazards,cameraLead,isDriving:()=>state.driving,getSpec:()=>state.spec});
+  window.VehicleSystem=Object.freeze({toggle,enter,exit:()=>exit(true),isFlying:()=>state.driving&&state.ship,canEnter,update,applyDriverPose,getHazards,cameraLead,isDriving:()=>state.driving,getSpec:()=>state.spec});
 })();
