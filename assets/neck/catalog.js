@@ -32,6 +32,11 @@ window.BRICKWORLD_NECKWEAR = Object.freeze([
     "library": "official"
   },
   {
+    "file": "2524.dat",
+    "name": "Minifig Backpack Non-Opening",
+    "library": "official"
+  },
+  {
     "file": "2526.dat",
     "name": "Minifig Epaulette",
     "library": "official"

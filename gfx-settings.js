@@ -13,11 +13,11 @@
     console.warn('[Performances] dépendances manquantes : charger gfx-settings.js après app.js.');return;
   }
   const KEY='brickworld.gfx.v1';
-  const DEFAULTS={res:'high',ssao:true,bloom:true,coat:true,shadows:'high',env:true,auto:true};
+  const DEFAULTS={res:'high',ssao:true,bloom:true,coat:true,shadows:'high',env:true,auto:true,aa:false};
   const PRESETS={
     high:{...DEFAULTS},
-    balanced:{res:'normal',ssao:true,bloom:true,coat:false,shadows:'normal',env:true,auto:true},
-    eco:{res:'normal',ssao:false,bloom:false,coat:false,shadows:'normal',env:false,auto:true}
+    balanced:{res:'normal',ssao:true,bloom:true,coat:false,shadows:'normal',env:true,auto:true,aa:false},
+    eco:{res:'normal',ssao:false,bloom:false,coat:false,shadows:'normal',env:false,auto:true,aa:false}
   };
   const RES={high:1.2,normal:1,low:.75};          // plafond du ratio de pixels (jamais au-dessus de celui de l'écran)
   const SHADOW_SIZE={high:2048,normal:1024};
@@ -52,6 +52,8 @@
     }else{
       sun.castShadow=true;setShadowSize(SHADOW_SIZE[s.shadows]);renderer.shadowMap.needsUpdate=true;
     }
+    // anti-aliasing : option du contexte WebGL, figée à la création du renderer. La valeur est stockée et prise en compte au prochain chargement (ou immédiatement via window.recreateRenderer() depuis la console).
+    if(typeof window.__brickAA!=='undefined')window.__brickAA=s.aa===true;
     gfxEnv=s.env;gfxAuto=s.auto;
   }
 
@@ -64,7 +66,7 @@
     if(ui.preset)ui.preset.value=presetOf(s);
     if(ui.res)ui.res.value=s.res;
     if(ui.shadows)ui.shadows.value=s.shadows;
-    ['ssao','bloom','coat','env','auto'].forEach(k=>{if(ui[k])ui[k].checked=!!s[k];});
+    ['ssao','bloom','coat','env','auto','aa'].forEach(k=>{if(ui[k])ui[k].checked=!!s[k];});
   }
   function set(partial){
     state={...state,...partial};
@@ -82,7 +84,7 @@
   if(ui.preset)ui.preset.onchange=()=>{const p=PRESETS[ui.preset.value];if(p)set({...p});};
   if(ui.res)ui.res.onchange=()=>set({res:ui.res.value});
   if(ui.shadows)ui.shadows.onchange=()=>set({shadows:ui.shadows.value});
-  [['ssao','gfxSSAO'],['bloom','gfxBloom'],['coat','gfxCoat'],['env','gfxEnv'],['auto','gfxAuto']].forEach(([k])=>{
+  [['ssao','gfxSSAO'],['bloom','gfxBloom'],['coat','gfxCoat'],['env','gfxEnv'],['auto','gfxAuto'],['aa','gfxAA']].forEach(([k])=>{
     if(ui[k])ui[k].onchange=()=>set({[k]:ui[k].checked});
   });
   // Sans pile d'effets (SSAO / lueur indisponibles sur ce navigateur), ces deux options n'ont aucun effet : on les grise.

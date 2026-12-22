@@ -16873,6 +16873,195 @@
       "category": "Briques",
       "file": "87620.dat",
       "library": "official"
+    },
+    {
+      "id": "15533",
+      "name": "Brick  1 x  4 with Embossed Bricks",
+      "category": "Briques",
+      "file": "15533.dat",
+      "library": "official"
+    },
+    {
+      "id": "32013",
+      "name": "Technic Angle Connector #1",
+      "category": "Pièces spéciales",
+      "file": "32013.dat",
+      "library": "official"
+    },
+    {
+      "id": "105162p05",
+      "name": "Wheel 13.4 x 24 with Rubber Black Integral Smooth Racing Tyre with White \"LIGHTYEAR\" Pattern",
+      "category": "Pièces spéciales",
+      "file": "105162p05.dat",
+      "library": "unofficial"
+    },
+    {
+      "id": "15068p0o",
+      "name": "Slope Brick Curved  2 x  2 x  0.667 with Dress with Dark Bluish Grey Folds Pattern",
+      "category": "Briques",
+      "file": "15068p0o.dat",
+      "library": "official"
+    },
+    {
+      "id": "2431pk0",
+      "name": "Tile  1 x  4 with Teeth Pattern",
+      "category": "Tuiles",
+      "file": "2431pk0.dat",
+      "library": "official"
+    },
+    {
+      "id": "2431pk1",
+      "name": "Tile  1 x  4 with Black and Yellow Diagonal Stripes and Tow Rings Pattern",
+      "category": "Tuiles",
+      "file": "2431pk1.dat",
+      "library": "official"
+    },
+    {
+      "id": "3001pk1",
+      "name": "Brick  2 x  4 with \"TOW MATER\" on Sand Green Background Pattern",
+      "category": "Briques",
+      "file": "3001pk1.dat",
+      "library": "official"
+    },
+    {
+      "id": "30841",
+      "name": "Windscreen  2 x  4 x  1.333",
+      "category": "Pièces spéciales",
+      "file": "30841.dat",
+      "library": "official"
+    },
+    {
+      "id": "3678bpk0",
+      "name": "Slope Brick 65  2 x  2 x  2 with Centre Tube with Red Eyes on White Background Pattern",
+      "category": "Briques",
+      "file": "3678bpk0.dat",
+      "library": "official"
+    },
+    {
+      "id": "6143d01",
+      "name": "Brick  2 x  2 Round Reinforced with \"POWERED BY allinol\" on Black Background Sticker",
+      "category": "Briques",
+      "file": "6143d01.dat",
+      "library": "official"
+    },
+    {
+      "id": "93273pk1",
+      "name": "Slope Brick Curved  4 x  1 Double with Smiling Mouth and Metallic Silver Bumper Pattern",
+      "category": "Briques",
+      "file": "93273pk1.dat",
+      "library": "official"
+    },
+    {
+      "id": "93587",
+      "name": "Car Mudguard  3 x  4 x  1.667 Curved",
+      "category": "Pièces spéciales",
+      "file": "93587.dat",
+      "library": "official"
+    },
+    {
+      "id": "93597",
+      "name": "Car Mudguard  3 x  4 x  1.333 Curved with Headlights",
+      "category": "Pièces spéciales",
+      "file": "93597.dat",
+      "library": "official"
+    },
+    {
+      "id": "93598pk0",
+      "name": "Windscreen  2 x  3 x  2 with  2 x  4 Base with Green Eyes on White Background Pattern",
+      "category": "Pièces spéciales",
+      "file": "93598pk0.dat",
+      "library": "official"
+    },
+    {
+      "id": "93598pk1",
+      "name": "Windscreen  2 x  3 x  2 with  2 x  4 Base with Brown Eyes on White Background Pattern",
+      "category": "Pièces spéciales",
+      "file": "93598pk1.dat",
+      "library": "official"
+    },
+    {
+      "id": "93604pk0",
+      "name": "Slope Brick Curved  3 x  4 x  0.667 Rounded with Eyes and Headlight Pattern",
+      "category": "Briques",
+      "file": "93604pk0.dat",
+      "library": "official"
+    },
+    {
+      "id": "73587p01",
+      "name": "Hinge Control Stick Base with Black Control Stick",
+      "category": "Pièces spéciales",
+      "file": "73587p01.dat",
+      "library": "official"
+    },
+    {
+      "id": "2524",
+      "name": "Minifig Backpack Non-Opening",
+      "category": "Pièces spéciales",
+      "file": "2524.dat",
+      "library": "official"
+    },
+    {
+      "id": "4345bp03",
+      "name": "Container Box  2 x  2 x  2 Hollow Studs with Mailbox Pattern",
+      "category": "Pièces spéciales",
+      "file": "4345bp03.dat",
+      "library": "official"
+    },
+    {
+      "id": "4346",
+      "name": "Container Box  2 x  2 x  2 Door with Slot",
+      "category": "Pièces spéciales",
+      "file": "4346.dat",
+      "library": "official"
+    },
+    {
+      "id": "4345b",
+      "name": "Container Box  2 x  2 x  2 with Hollow Studs",
+      "category": "Pièces spéciales",
+      "file": "4345b.dat",
+      "library": "official"
+    },
+    {
+      "id": "33286",
+      "name": "Brick  1 x  1 x   2/3 Round with Scala Base",
+      "category": "Briques",
+      "file": "33286.dat",
+      "library": "official"
+    },
+    {
+      "id": "34732",
+      "name": "Panel  1 x  4 x  6 Wavy",
+      "category": "Pièces spéciales",
+      "file": "34732.dat",
+      "library": "official"
+    },
+    {
+      "id": "5032",
+      "name": "Door  1 x  4 x  6 Fence",
+      "category": "Pièces spéciales",
+      "file": "5032.dat",
+      "library": "official"
+    },
+    {
+      "id": "60621",
+      "name": "Door  1 x  4 x  6 Barred",
+      "category": "Pièces spéciales",
+      "file": "60621.dat",
+      "library": "official"
+    },
+    {
+      "id": "71075a",
+      "name": "Brick  1 x  1 x  1.667 Round",
+      "category": "Briques",
+      "file": "71075a.dat",
+      "library": "official"
+    },
+    {
+      "id": "48092",
+      "name": "Brick  4 x  4 Corner Round",
+      "category": "Briques",
+      "file": "48092.dat",
+      "library": "official"
     }
   ]
 }

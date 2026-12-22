@@ -190,7 +190,7 @@ const RigidBody=(()=>{
   let manualSlide={key:'',offset:0,angle:0},ghostAxis=null;
   let manualHinge={key:'',angle:0,revision:-1},ghostHinge=null;   // charnière : angle manuel du fantôme autour de l'axe de charnière ; ghostHinge = charnière courante du fantôme
   let manualBall={key:'',quat:null,revision:-1},ghostBall=null;   // rotule : réglage manuel du fantôme (quaternion monde autour du centre de la boule) ; ghostBall : rotule courante du fantôme   // réglage manuel du fantôme sur une barre / un axe (molette, Maj + molette) ; ghostAxis : accroche courante du fantôme
-  let assemblyCtx=null,assemblyMembersCache=null,assemblyDiag='',assemblyInfo='',assemblyInfoLogged='',assemblySmartTime=0,assemblySmartOn=false,assemblyGripCache=null;   // accroche intelligente d'un assemblage : voir chooseAssemblyCandidate()
+  let assemblyCtx=null,assemblyMembersCache=null,assemblyDiag='',assemblyInfo='',assemblyInfoLogged='',assemblySmartOn=false,assemblyGripCache=null;   // accroche intelligente d'un assemblage : voir chooseAssemblyCandidate()
   let slideDrag=null,ballDrag=null;
   let aimRay=null,aimHitDistance=Infinity;           // rayon de visée du dernier pickTarget() : sert à poser une pièce n'importe où le long d'un axe                              // glissement Technic en cours (clic molette) : voir beginSlide()
   const fallingAssemblies=new Set();
@@ -244,7 +244,6 @@ const RigidBody=(()=>{
     return d(x,c[2])>0;
   }
 
-  const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
   const EPS=.025;
   const tyreClearance=()=>2*LDRAW_SCALE;   // marge de collision d'un pneu (voir collides), en unités du jeu (2 LDU)
   const COLLISION_CELL_SIZE=2;
@@ -748,6 +747,25 @@ const RigidBody=(()=>{
   // depuis le dossier de part-builder.js (ou quelques emplacements usuels) pour que le scan exact ne soit jamais silencieusement ignoré.
   const SCAN_BASE=(()=>{try{return (document.currentScript&&document.currentScript.src||'').replace(/[^/]*$/,'');}catch(_){return '';}})();
   let scanLoading=null;
+  let seatLoading=null;
+  function ensureSeatSolver(){
+    if(window.SeatSolver)return Promise.resolve(true);
+    if(seatLoading)return seatLoading;
+    const candidates=[SCAN_BASE+'seat-solver.js','seat-solver.js','js/seat-solver.js','tools/seat-solver.js'].filter((v,i,a)=>a.indexOf(v)===i);
+    seatLoading=(async()=>{
+      for(const url of candidates){
+        const ok=await new Promise(resolve=>{
+          const tag=document.createElement('script');
+          tag.src=url+(url.includes('?')?'&':'?')+'v=20261221';
+          tag.onload=()=>resolve(!!window.SeatSolver);tag.onerror=()=>{tag.remove();resolve(false);};
+          document.head.appendChild(tag);
+        });
+        if(ok)return true;
+      }
+      return false;
+    })();
+    return seatLoading;
+  }
   function ensureLDrawScan(){
     if(window.LDrawScan)return Promise.resolve(true);
     if(scanLoading)return scanLoading;
@@ -842,6 +860,13 @@ const RigidBody=(()=>{
         else if(/stud2|stud3|stud4/i.test(sourceText)||/hollow/i.test(entry.name||''))console.info('[Construction] '+entry.name+' : aucun trou de tenon creux vu dans le maillage (BrickConnectors.analyze n\u2019en a pas produit)');
       }catch(error){console.warn('[Construction] trous de tenons creux : ',error&&error.message||error);}
       applyCatalogConnectors(entry,analysis);
+      // Emboîtements vérifiés (seat-solver.js : vitre / volets dans une fenêtre…) : repères confondus, pose unique.
+      try{
+        await ensureSeatSolver();
+        if(window.SeatSolver&&typeof SeatSolver.applyKnownSeats!=='function'){
+          if(!window.__seatWarned){window.__seatWarned=true;console.warn('[Construction] seat-solver.js sans applyKnownSeats : aucun emboîtement connu (vitres, volets) n\u2019est ajouté.');}
+        }else if(window.SeatSolver){const n=SeatSolver.applyKnownSeats([entry.id,entry.name,entry.file],analysis);if(n)console.info('[Construction] '+entry.name+' : '+n+' connecteur(s) d\u2019emboîtement ajouté(s)');}
+      }catch(error){console.warn('[Construction] emboîtements indisponibles pour '+entry.name+' :',error&&error.message||error);}
       fixAxlesFromSource(entry,analysis,sourceText);
       ensureBoxPocket(analysis,sourceText,entry.name);
       addTurntable(analysis,sourceText);
@@ -1615,8 +1640,6 @@ const RigidBody=(()=>{
   const BALL_WHEEL_STEP=Math.PI/18;             // un cran de molette = 10° de basculement
   const BALL_AIM_RADIUS=.6;                     // le rayon de visée doit passer à moins de ça du centre d'une boule / d'une coque (12 LDU)
   const BALL_TEST_STEP=Math.PI/72;              // pas des essais de collision pendant un mouvement (2,5°) : aucun mur n'est traversé
-  // Angle entre le col de la boule et l'axe d'ouverture de la coque (0 = col dans l'axe). Axes monde.
-  const ballTiltBetween=(socketAxis,ballAxis)=>Math.acos(Math.max(-1,Math.min(1,-socketAxis.dot(ballAxis))));
   // Barre / pince (poignée dans une pince) : la pince saisit la barre n'importe où le long de son axe et tourne librement autour d'elle.
   const PIVOT_PARALLEL=.985,PIVOT_LATERAL=.12,GRIP_END_MARGIN=.1,GRIP_CENTER_SNAP=.12;
   // Le trou d'un tenon creux (`hollow`, 3062b…) est une pince « fixe » : le pion s'y enfonce à une profondeur donnée, il ne tourne ni ne coulisse librement. Ce n'est donc PAS une paire barre / pince.
@@ -2825,7 +2848,6 @@ const RigidBody=(()=>{
     }
     if(!solved)return null;
     const poses=solved.poses;
-    assemblySmartTime=Date.now();   // la touche R doit pouvoir retourner même quand la pose affichée est bloquée (fantôme foncé)
     const context=createCollisionContext();
     context.clearance=ASSEMBLY_CLEARANCE;
     // Réglage manuel (molette / Maj + molette) : appliqué à la pose retenue, autour / le long de la barre visée.
@@ -3157,23 +3179,13 @@ const RigidBody=(()=>{
     });
     return {n,variants,aimPoint};
   }
-  // Deux poses coulissantes sur le même axe : même pièce support, connecteurs support alignés sur la même droite (les deux bouts d'un axe, les deux
-  // entrées d'un trou), et connecteurs de la pièce posée alignés sur la même droite, de même nature (même axe physique, sens opposés).
+  // Deux droites (point + axe unitaire) confondues, à TWIN_TOLERANCE près : sert à holeSibling() pour reconnaître deux poses sur le même axe.
   const TWIN_TOLERANCE=.06;
   function onSameLine(pa,aa,pb,ab){
     if(Math.abs(aa.dot(ab))<.99)return false;
     const d=_twinD.subVectors(pb,pa);return d.addScaledVector(aa,-d.dot(aa)).length()<=TWIN_TOLERANCE;
   }
   const _twinD=new THREE.Vector3();
-  function slideTwin(p,lead){
-    if(p===lead)return true;
-    if(p.record.object!==lead.record.object)return false;
-    const pc=p.parent,lc=lead.parent,cc=p.child,lcc=lead.child;
-    if(pc.type!==lc.type||!!pc.rod!==!!lc.rod||!!pc.hole!==!!lc.hole||cc.type!==lcc.type||!!cc.rod!==!!lcc.rod||!!cc.hole!==!!lcc.hole)return false;
-    if(Math.abs((pc.radius||0)-(lc.radius||0))>.01||Math.abs((cc.radius||0)-(lcc.radius||0))>.01)return false;
-    if(!onSameLine(lead.record.position,lead.record.axis.clone().normalize(),p.record.position,p.record.axis.clone().normalize()))return false;
-    return onSameLine(new THREE.Vector3(...lcc.position),new THREE.Vector3(...lcc.axis).normalize(),new THREE.Vector3(...cc.position),new THREE.Vector3(...cc.axis).normalize());
-  }
   // Pièce posée sur un axe / pion : tous les trous parallèles de la pièce (les 5 trous d'une poutre) sont des « frères ». Deux poses frères
   // ont le même support (même droite côté axe) et des trous de la pièce posée de même nature, parallèles, mais pas sur la même droite.
   function holeSibling(p,lead){
@@ -4120,6 +4132,7 @@ const RigidBody=(()=>{
     // une erreur ne laisse jamais un ghost partiel ou un import bloqué.
     const templatesReady=await Promise.all(clean.map(s=>loadPart(s.id)));
     await select(clean[0].id);
+    clean.oriented=!!specs[0].oriented;
     pendingAssembly=clean;
     clearAssemblyGhosts();
     for(let i=1;i<clean.length;i++){
@@ -4225,7 +4238,7 @@ const RigidBody=(()=>{
   // Renvoie un vecteur monde unitaire (±X, ±Y, ±Z) à tourner vers le bas, ou null. Mis en cache pour l'assemblage en cours.
   function assemblyBaseDirection(){
     const pa=pendingAssembly;
-    if(!pa||!ghost||!ghost.userData.partBoxes)return null;
+    if(!pa||pa.oriented||!ghost||!ghost.userData.partBoxes)return null;
     if(pa.baseDirDone&&pa.baseDirOwner===ghost)return pa.baseDir;
     pa.baseDirDone=true;pa.baseDirOwner=ghost;pa.baseDir=null;
     try{
@@ -4591,14 +4604,6 @@ const RigidBody=(()=>{
     }
   }
 
-  function renderStats(label){
-    try{
-      const i=renderer.info;
-      console.info('[Construction] '+label+' — appels:'+i.render.calls+' triangles:'+i.render.triangles+
-        ' géométries:'+i.memory.geometries+' textures:'+i.memory.textures+' programmes:'+i.programs.length);
-    }catch(_){}
-  }
-
   // ======================= Connexions, appuis et chute =======================
   // Les pièces reliées par des connecteurs forment un composant rigide. Un composant est « soutenu » s'il repose
   // sur le relief, une brique du monde ou un autre composant soutenu ; sinon il tombe tout droit (translation
@@ -4681,8 +4686,6 @@ const RigidBody=(()=>{
   function connectedPartsOf(object){
     return connectedComponents().find(component=>component.includes(object))||[object];
   }
-
-  const overlap2D=(a,b,margin=0)=>a.max.x-margin>b.min.x&&a.min.x+margin<b.max.x&&a.max.z-margin>b.min.z&&a.min.z+margin<b.max.z;
 
   // ---------- Surfaces portantes ----------
   // Hauteur du sol sous un point : relief (si includeTerrain), briques générées du monde, pièces posées de `grid`.
@@ -4992,6 +4995,14 @@ const RigidBody=(()=>{
     refreshObjects(objects);
   }
   function settle(){detachUnsupportedAssemblies();}
+  // Choc sur une construction entière (voiture garée percutée) : elle devient un corps rigide avec l'élan donné.
+  function pushAssembly(component,v,w){
+    if(!component.length||component.some(o=>o.parent!==scene||dynamicObjects.has(o)))return false;
+    component.forEach(o=>{o.userData.fallMotion={v:v.slice(),w:w.slice()};});
+    createAssembly(component);
+    placementRevision++;lastCandidate=null;lastGhostState='';
+    return true;
+  }
 
   // ======================= Impacts (impact.js) =======================
   // hits : [{object, shatter, v:[x,y,z], w:[x,y,z]}]. Une pièce « brisée » est retirée (comme removeAt) ; une pièce « lancée » devient seule un
@@ -7430,7 +7441,7 @@ const RigidBody=(()=>{
     getConnectedParts:connectedPartsOf,destroyConnected,
     isSliding(){return !!(slideDrag||pivotDrag||ballDrag);},
     getStaticGroundHeight:staticGroundHeight,
-    refreshObjects,setDynamic,settle,impactParts,isDynamic:o=>!!o&&(dynamicObjects.has(o)||activeDynamic.has(o)),
+    refreshObjects,setDynamic,settle,pushAssembly,impactParts,isDynamic:o=>!!o&&(dynamicObjects.has(o)||activeDynamic.has(o)),
     describeBody,getWorld:currentWorld,RigidBody,
     toggleEyedropper(){setEyedropper(!eyedropper);return eyedropper;},isEyedropper(){return eyedropper;},
     renderOptions,refreshOptions,updateGhost,updatePhysics,

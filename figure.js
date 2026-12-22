@@ -52,6 +52,10 @@ const ITEM_MODELS=GUN_FILES.map(file=>{
     .find(item=>item&&typeof item.file==='string'&&item.file.toLowerCase()===file);
   return Object.assign({library:'official',name:'Pistolet '+file.replace(/\.dat$/i,'')},catalog||{},{file,directory:'items'});
 });
+// Assemblages tenus en main (JSON exporté par le constructeur : { kind:'assembly', specs:[{id,color,matrix}…] }).
+// Le Minikit est cherché dans assets/items/Minikit.json. D'autres assemblages : window.addHeldAssembly({name,url}) → index à passer à loadHeldItem.
+ITEM_MODELS.push({kind:'assembly',library:'official',name:'Minikit',file:'Minikit.json',directory:'items'});
+window.addHeldAssembly=({name,url,library})=>ITEM_MODELS.push({kind:'assembly',library:library||'official',name:name||'Assemblage',url,file:String(url||'').split('/').pop(),directory:'items'})-1;
 const LEG_MODELS=uniquePartModels([
   {file:'73200b.dat',name:'Jambes standard',directory:'legs',library:'official'},   // dossier assets/legs comme tous les pantalons (avant : 'body', copie du torse par défaut)
   ...((window.BRICKWORLD_PRESET_PARTS&&window.BRICKWORLD_PRESET_PARTS.legs)||[]),
@@ -289,6 +293,7 @@ const bodyTorsoMaterial=plastic(Palette.defaults.body);
 const bodySleeveMaterial=plastic(Palette.defaults.body),bodyHandMaterial=plastic(Palette.defaults.hand);
 const hairMaterial=plastic(Palette.defaults.hair),itemMaterial=plastic(Palette.game.itemDefault),hairGroups=new Map(),helmetGroups=new Map();
 const characterHands=[];
+window.getCharacterRightHand=()=>characterHands[0]||null;
 const heldItems=new Map(),heldItemLoads=new Map();
 let heldItemIndex=-1,heldItemRequest=0;
 let torsoConnectorRoot=null;
@@ -1202,7 +1207,7 @@ function attachHeldItemToHand(hand,model){
       return{cost,B0,H0,aH,pc,ax,bar,sense,roll,baseP:model.position.clone(),baseQ:model.quaternion.clone(),baseS:model.scale.clone()};
     };
     for(const bar of barList)for(const sense of [1,-1]){
-      const ax=geo.axesFor(new V(...bar.position),bar);
+      const ax=model.userData.upright?uprightAxes(model,bar,geo):geo.axesFor(new V(...bar.position),bar);
       for(let r=0;r<ROLLS;r++){
         const e=evalGrip(bar,sense,r*2*Math.PI/ROLLS,ax);
         e.overlap=gunHandOverlap(model,holder,e.aH,e.pc,geo.samples);
@@ -1226,7 +1231,7 @@ function attachHeldItemToHand(hand,model){
       }
     }
     console.info('[Item] Prise par la pince :',model.name,'— roulis retenu parmi',ok.length,'/',candidates.length,'prises, roulis affiné à',(best.roll*180/Math.PI%360).toFixed(1)+'°, recouvrement',best.overlap,'(min',minOverlap+')');
-    model.userData.muzzleLocal=best.ax.muzzle;
+    if(!model.userData.upright)model.userData.muzzleLocal=best.ax.muzzle;
     model.userData.gun={mode:'clip',eB:best.ax.eB,eH:best.ax.eH,B0:best.B0,H0:best.H0,aH:best.aH,bar:best.bar,baseP:best.baseP,baseQ:best.baseQ,baseS:best.baseS,
       wristQ:hand.userData.wristRest,wristP:hand.userData.wristRestPos,post,atRest:false};
     applyClipState(model,hand,model.userData.gun,0,0);
@@ -1244,6 +1249,10 @@ function attachHeldItemToHand(hand,model){
   if(!box.isEmpty()){const c=box.getCenter(new THREE.Vector3());hand.worldToLocal(c);model.position.sub(c);}
   try{if(gripHand)orientHeldGun(hand,model,gripHand);}catch(error){console.warn('[Item] Orientation de l’objet impossible :',error);}
 }
+// Pont public pour l'inventaire : conserve exactement le même raccord mécanique
+// que les objets tenus nativement par le personnage.
+window.attachInventoryItemToHand=(hand,model)=>attachHeldItemToHand(hand,model);
+
 // Un modèle de torse peut être de trois sortes (toutes se retrouvent dans assets/body) :
 //   · assemblage standard (76382, 973c01…) : torse 973*, bras 3818*/3819*, deux mains 3820* ;
 //   · assemblage à bras « dual mould » (16360p…) : bras 16000/16001 ; ou à main crochet (84638p…) : une main 3820 + une 2531 ;
@@ -2190,23 +2199,132 @@ async function loadCharacterModels(){
   if(window.hudInvalidate)window.hudInvalidate(true);
 }
 characterModelsPromise=loadCharacterModels();
+// ---------- Assemblages tenus en main (Minikit…) ----------
+// Un assemblage est un groupe de pièces LDraw posées par le constructeur. Pour le tenir comme un pistolet, on le reconstruit dans le repère LDU
+// d'un objet tenu normal (y vers le bas), puis on lit la BARRE tenable de chaque pièce (poignée de la 2540…) et on la ramène dans ce repère.
+// Hypothèse sur le fichier : matrix = pose de la pièce dans le monde du jeu SANS le retournement (x,-y,-z) ni l'échelle LDRAW_SCALE, que le constructeur
+// applique à l'intérieur de chaque pièce (c'est ce que montrent les matrices du Minikit : rotations pures, unités = tenons).
+const assemblyPartLoads=new Map(),assemblyScans=new Map();
+function loadAssemblyPart(id,library){
+  const key=library+'/'+id.toLowerCase();
+  if(!assemblyPartLoads.has(key))assemblyPartLoads.set(key,(async()=>{
+    const file=id+'.dat',dirs=['assets/ldraw/'+library+'/parts/','assets/items/','assets/tiles/','assets/ldraw/official/parts/'];
+    for(const dir of dirs){
+      try{const part=await loadDatModel({url:dir+file,file,library});if(part)return part;}catch(_){}
+    }
+    console.warn('[Item] Pièce d’assemblage introuvable :',file);return null;
+  })());
+  return assemblyPartLoads.get(key);
+}
+function tintAssemblyPart(part,hex,world=false){   // couleur de la pièce posée = code 16 ; les autres couleurs (impressions) restent
+  const lines=[];
+  part.traverse(node=>{
+    if(node.isLine){lines.push(node);return;}
+    if(!node.isMesh)return;
+    const recolor=m=>{
+      if(!m||!m.userData||String(m.userData.code)!=='16'||!Number.isFinite(hex))return m;
+      let c;
+      if(world){
+        // Même famille de matériau que les briques du monde (liteMatShared) :
+        // teinte linéaire, rugosité et intensité d'environnement identiques.
+        c=new THREE.MeshStandardMaterial({color:typeof lin==='function'?lin(hex):hex,roughness:.48,envMapIntensity:typeof LOOK!=='undefined'?LOOK.envMap:1,transparent:!!m.transparent,opacity:Number.isFinite(m.opacity)?m.opacity:1,depthWrite:m.depthWrite});
+        c.side=m.side;c.vertexColors=m.vertexColors;c.userData=Object.assign({},m.userData||{});
+      }else{c=m.clone();c.color.setHex(hex);c.userData=Object.assign({},m.userData);}
+      return c;
+    };
+    node.material=Array.isArray(node.material)?node.material.map(recolor):recolor(node.material);
+    node.castShadow=node.receiveShadow=true;
+  });
+  lines.forEach(line=>line.parent&&line.parent.remove(line));
+}
+function scanAssemblyPart(api,id,source,library){   // barres tenables d'une pièce (repère de la pièce), une seule lecture par référence
+  const key=library+'/'+id.toLowerCase();
+  if(!assemblyScans.has(key))assemblyScans.set(key,(async()=>{
+    const text=source.userData.ldrawSourceText;
+    if(!text)return null;
+    const result=await api.scan(text,api.makeResolver({library}),{holdable:true});
+    if(!result||!result.bars||!result.bars.length)return null;
+    const box=new THREE.Box3().setFromObject(source).expandByScalar(12);   // même contrôle de repère que scanHoldablePart
+    const bars=result.bars.filter(b=>Array.isArray(b.center)&&box.containsPoint(new THREE.Vector3(...b.center)));
+    return bars.length?{bars,connectors:(result.connectors||[]).filter(c=>c.type==='bar')}:null;
+  })().catch(error=>{console.warn('[Item] Lecture de la partie tenable impossible pour',id,':',error);return null;}));
+  return assemblyScans.get(key);
+}
+async function loadAssemblyModel(item,world=false){
+  const url=item.url||('assets/'+item.directory+'/'+item.file);
+  const response=await fetch(url);
+  if(!response.ok)throw new Error('HTTP '+response.status+' pour '+url);
+  const data=await response.json();
+  const specs=(Array.isArray(data&&data.specs)?data.specs:[]).filter(sp=>sp&&sp.kind==='part'&&typeof sp.id==='string'&&Array.isArray(sp.matrix)&&sp.matrix.length===16&&sp.matrix.every(Number.isFinite));
+  if(!specs.length)throw new Error('Assemblage vide ou illisible : '+url);
+  const V=THREE.Vector3,M=THREE.Matrix4,library=item.library||'official';
+  const poses=specs.map(sp=>new M().fromArray(sp.matrix));
+  const centre=new V();poses.forEach(m=>centre.add(new V().setFromMatrixPosition(m)));centre.multiplyScalar(1/poses.length);
+  const refInv=new M().makeTranslation(centre.x,centre.y,centre.z).invert();
+  const C=new M().makeScale(LDRAW_SCALE,-LDRAW_SCALE,-LDRAW_SCALE),Cinv=new M().copy(C).invert();   // LDU → jeu : (x,-y,-z)·échelle
+  const api=await ensureLDrawScan();
+  const group=new THREE.Group(),connectors=[],allBars=[];
+  const mapVec=(a,L,dir)=>{const v=new V(...a);return(dir?v.transformDirection(L):v.applyMatrix4(L)).toArray();};
+  let placed=0;
+  for(let i=0;i<specs.length;i++){
+    const sp=specs[i],source=await loadAssemblyPart(sp.id,library);
+    if(!source){console.warn('[Item] Pièce « '+sp.id+' » introuvable : ignorée dans',item.name);continue;}
+    const L=new M().copy(Cinv).multiply(refInv).multiply(poses[i]).multiply(C);   // pose de la pièce dans le repère LDU de l'assemblage
+    const part=source.clone(true);part.userData={ldrawPart:sp.id};
+    tintAssemblyPart(part,sp.color,world);
+    L.decompose(part.position,part.quaternion,part.scale);part.updateMatrix();
+    group.add(part);placed++;
+    if(api&&typeof api.scan==='function'){
+      const scan=await scanAssemblyPart(api,sp.id,source,library);
+      if(scan){
+        const tag=id=>i+':'+id;   // un identifiant de barre par exemplaire de pièce
+        scan.bars.forEach(b=>allBars.push(Object.assign({},b,{id:tag(b.id),center:mapVec(b.center,L),axis:mapVec(b.axis,L,true)})));
+        scan.connectors.forEach(c=>{if(Array.isArray(c.position)&&Array.isArray(c.axis))connectors.push(Object.assign({},c,{bar:tag(c.bar),position:mapVec(c.position,L),axis:mapVec(c.axis,L,true)}));});
+      }
+    }
+  }
+  if(!placed)throw new Error('Aucune pièce de l’assemblage « '+item.name+' » n’a pu être chargée.');
+  group.name='LDrawAssembly-'+(item.name||'item');
+  group.userData.upright=true;   // objet à porter (pas une arme) : debout au repos, jamais de mode tir
+  group.userData.legoConnectors=connectors;
+  const best=api&&typeof api.pickGrip==='function'&&allBars.length?api.pickGrip(allBars):null;
+  if(best)group.userData.gripBar={id:best.id,center:best.center,axis:best.axis,length:best.length,radius:best.radius};
+  console.info('[Item] Assemblage « '+item.name+' » :',placed+'/'+specs.length,'pièces,',allBars.length,'barre(s) tenable(s)',best?'(prise : '+best.id+')':'(aucune : placement géométrique)');
+  return group;
+}
+// L’inventaire réutilise le chargeur natif des assemblages : mêmes repères LDU,
+// même conversion d’axes et même détection des barres tenables que les objets du personnage.
+window.loadInventoryAssemblyModel=(item,world=false)=>loadAssemblyModel(item,world);
+// Axes d'un objet porté : le bas est le bas de l'assemblage (+Y en LDU), l'avant est perpendiculaire à la barre tenue.
+function uprightAxes(model,bar,geo){
+  const V=THREE.Vector3,a=new V(...bar.axis).normalize(),eH=new V(0,1,0);
+  const eB=new V().crossVectors(eH,a);
+  if(eB.lengthSq()<.04)eB.set(0,0,1);   // barre verticale : sens d'« avant » arbitraire
+  return{eB:eB.normalize(),eH,muzzle:geo.center.clone(),pole:false};
+}
 async function loadHeldItem(index){
   if(heldItems.has(index))return heldItems.get(index);
   if(heldItemLoads.has(index))return heldItemLoads.get(index);
   const item=ITEM_MODELS[index];
   const request=(async()=>{
     await characterModelsPromise;
-    const model=await loadCharacterAsset(
-      {url:'assets/'+item.directory+'/'+item.file,file:item.file,library:item.library||'official'},
-      '« '+item.name+' »'
-    );
+    const isAssembly=item.kind==='assembly';
+    let model=null;
+    try{
+      model=isAssembly?await loadAssemblyModel(item):await loadCharacterAsset(
+        {url:'assets/'+item.directory+'/'+item.file,file:item.file,library:item.library||'official'},
+        '« '+item.name+' »'
+      );
+    }catch(error){console.error('Chargement de l’item « '+item.name+' » impossible :',error);}
     if(!model)return null;
     try{
-      prepareCharacterModel(model,itemMaterial);
+      if(!isAssembly)prepareCharacterModel(model,itemMaterial);   // un assemblage garde les couleurs de ses pièces (voir loadAssemblyModel)
       const hand=characterHands[0];
       if(!hand)throw new Error('La main droite du personnage est indisponible.');
+      if(!isAssembly){
       model.userData.legoConnectors=item.gripConnector?[item.gripConnector]:BrickConnectors.detect(model);
       await scanHoldablePart(item,model);   // toujours : la prise par la pince a besoin de la BARRE lue dans le .dat, même si le catalogue fournit un gripConnector
+      }   // (assemblage : connecteurs et barre tenable déjà posés par loadAssemblyModel)
       model.name='LDrawItem-'+item.file;
       model.visible=false;
       attachHeldItemToHand(hand,model);
@@ -2254,6 +2372,16 @@ async function scanHoldablePart(item,model){
     model.userData.gripBar={id:best.id,center:best.center,axis:best.axis,length:best.length,radius:best.radius};
   }catch(error){console.warn('[Item] Lecture de la partie tenable impossible pour',item.file,':',error);}
 }
+// Prépare les pièces LDraw du catalogue d'inventaire avec le même scanner de
+// barres tenables que les armes natives (pour une prise par la pince, pas un
+// simple centrage dans la paume).
+window.prepareInventoryItemForHand=async(item,model)=>{
+  if(!item||!model)return;
+  model.userData.legoConnectors=model.userData.legoConnectors||[];
+  if(item.gripConnector)model.userData.legoConnectors.push(item.gripConnector);
+  await scanHoldablePart({file:item.file,directory:'items',library:item.library||'official'},model);
+};
+
 async function cycleHeldItem(){
   if(!ITEM_MODELS.length)return;
   const request=++heldItemRequest;
@@ -2560,7 +2688,7 @@ const Shooter=(()=>{
   const BACK=8.5,SIDE=2.8,FOV=58,FIRE_DELAY=.2,RANGE=160;
   const st={active:false,ready:0,k:0,cooldown:0,recoil:0,firing:false,hitFlash:0,hadLock:false};
   const heldModel=()=>heldItemIndex>=0?heldItems.get(heldItemIndex):null;
-  const hasGun=()=>{const m=heldModel();return !!(m&&m.visible);};
+  const hasGun=()=>{const m=heldModel();return !!(m&&m.visible&&!m.userData.upright);};
   const blockedNow=()=>build||menuOpen()||(typeof ST!=='undefined'&&ST.dead)||!!(window.VehicleSystem&&VehicleSystem.isDriving&&VehicleSystem.isDriving());
   // --- interface : viseur ---
   const style=document.createElement('style');

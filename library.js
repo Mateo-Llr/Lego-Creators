@@ -278,16 +278,22 @@
 .lib-btn.del:hover{background:rgba(214,64,64,.9);color:#fff}
 .lib-btn .ic{font-size:17px;line-height:1}
 .lib-wide{grid-column:1/-1}
-.lib-bar{position:sticky;top:0;z-index:30;display:flex;flex-direction:column;gap:6px;box-sizing:border-box;padding:8px 10px;margin:0 0 8px;background:rgba(12,20,44,.96);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);border-bottom:1px solid rgba(127,127,127,.4);box-shadow:0 4px 10px rgba(0,0,0,.35)}
-.lib-bar[hidden]{display:none}
-.lib-bar-row{display:flex;gap:8px}
-.lib-bar-row>button{flex:1 1 0;min-width:0;margin:0}
-.lib-bar .library-status{margin:0;font-size:12px;opacity:.85}
 .lib-import{padding:8px;border-radius:8px;border:1px solid #2e7d32;background:#2e7d32;color:#fff;font:inherit;cursor:pointer}
 .lib-import:hover{filter:brightness(1.12)}
 `;
     document.head.appendChild(style);
   }
+
+  // Redresse un modèle penché (l'original est conservé). Renvoie l'angle corrigé, 0 sinon.
+  function autoLevel(m){
+    if(m.kind==='terrain'||m.keepTilt||!window.ModelEditor)return 0;
+    const r=ModelEditor.analyze(specsOf(m));
+    if(!r.tilt)return 0;
+    if(!m.original)m.original=JSON.parse(JSON.stringify(specsOf(m)));
+    m.specs=r.specs;delete m.spec;
+    return r.tilt;
+  }
+  const levelNote=t=>t?' (redressé de '+t.toFixed(1)+'°)':'';
 
   // ---------- panneau ----------
   let host=null,root=null,mode=null,holding=false;   // mode='part' : en attente d'un clic sur une pièce ; holding : un assemblage est « en main »
@@ -299,7 +305,7 @@
     const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=(m.name||'modele')+'.json';a.click();
     setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   }
-  function mount(target){
+  function mount(target,actions){
     if(!target||root&&root.isConnected)return;
     host=target;
     root=document.createElement('section');root.className='library-tools';
@@ -308,38 +314,14 @@
     root.append(panel);target.append(root);
     const list=panel.querySelector('.library-list');
 
-    // Barre fixe en haut du menu : toujours visible quel que soit le défilement.
-    // Elle est posée en tête du conteneur qui défile (ou, à défaut, en tête de la bibliothèque).
-    const old=document.getElementById('libraryStickyBar');if(old)old.remove();
-    const bar=document.createElement('div');bar.id='libraryStickyBar';bar.className='lib-bar';
-    const row=document.createElement('div');row.className='lib-bar-row';
-    const status=document.createElement('p');status.className='library-status';status.setAttribute('role','status');status.setAttribute('aria-live','polite');status.textContent='Choisis une action.';
-    bar.append(row,status);
+    // Actions et messages vivent dans la barre fixe du menu (à défaut, en tête de la bibliothèque).
+    const bar=actions||root;
+    let status=bar.querySelector('.bar-status');
+    if(!status){status=document.createElement('p');status.className='bar-status';bar.prepend(status);}
     const say=t=>status.textContent=t;
-    let scroller=null;
-    for(let el=target;el&&el!==document.body&&el!==document.documentElement;el=el.parentElement){if(/(auto|scroll|overlay)/.test(getComputedStyle(el).overflowY)){scroller=el;break;}}
-    if(scroller)scroller.prepend(bar);else root.prepend(bar);
-    if(scroller){   // la barre recouvre les marges internes du conteneur : plus d'écart où l'on verrait défiler le contenu
-      const cs=getComputedStyle(scroller),pt=parseFloat(cs.paddingTop)||0,pl=parseFloat(cs.paddingLeft)||0,pr=parseFloat(cs.paddingRight)||0;
-      bar.style.top=(-pt)+'px';bar.style.margin=(-pt)+'px '+(-pr)+'px 8px '+(-pl)+'px';
-      bar.style.padding=(8+pt)+'px '+(10+pr)+'px 8px '+(10+pl)+'px';
-    }
-    if(window.ResizeObserver)new ResizeObserver(()=>{bar.hidden=!root.offsetWidth;}).observe(root);   // la barre se cache avec la bibliothèque
-
-    row.append(button('Sauvegarder un objet',()=>{mode='part';say('Clique directement sur une pièce construite dans le monde. Échap pour annuler.');},'primary'));
-
-    // « Détruire une structure » existe déjà dans le menu de construction : on déplace ce bouton (avec son comportement) dans la barre.
-    // S'il est introuvable, un bouton équivalent est créé (destruction de toute la structure connectée à la pièce cliquée).
-    const findDestroy=()=>[...document.querySelectorAll('button')].find(b=>!bar.contains(b)&&/d[ée]truire/i.test(b.textContent||'')&&/structure/i.test(b.textContent||''));
-    const stripEmoji=el=>{const w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);for(let n=w.nextNode();n;n=w.nextNode())n.nodeValue=n.nodeValue.replace(/[\p{Extended_Pictographic}\uFE0F\u200D\u2716\uFF0B]/gu,'').replace(/^\s+/,'');};
-    const adopt=b=>{stripEmoji(b);row.append(b);b.style.flex='1 1 0';b.style.minWidth='0';b.style.margin='0';};
-    const first=findDestroy();
-    if(first)adopt(first);
-    else{
-      const mo=new MutationObserver(()=>{const b=findDestroy();if(b){mo.disconnect();clearTimeout(timer);adopt(b);}});
-      mo.observe(document.body,{childList:true,subtree:true});
-      const timer=setTimeout(()=>{mo.disconnect();if(!findDestroy()&&!row.querySelector('.lib-own-destroy'))row.append(button('Détruire une structure',()=>{mode='destroy';say('Clique sur une pièce : toute la structure connectée sera détruite. Échap pour annuler.');},'lib-own-destroy'));},6000);
-    }
+    bar.append(
+      button('Sauvegarder un objet',()=>{mode='part';say('Clique directement sur une pièce construite dans le monde. Échap pour annuler.');},'primary'),
+      button('Importer un modèle',()=>importFromFile(),'for-tools'));
 
     // Carte d'un modèle : miniature, nom, puis les trois boutons sur la tranche du bas.
     const observer='IntersectionObserver' in window?new IntersectionObserver(entries=>entries.forEach(en=>{
@@ -366,6 +348,20 @@
         act('▶','Utiliser','use',()=>importModel(m)),
         act('⤓','Exporter','exp',()=>exportModel(m)),
         act('🗑','Supprimer','del',()=>{if(!confirm('Supprimer « '+m.name+' » de la bibliothèque ?'))return;models.splice(models.indexOf(m),1);dropThumb(m.id);save();render();}));
+      if(m.kind!=='terrain')bar.insertBefore(act('✎','Éditer','edit',()=>{
+        if(!window.ModelEditor){say('model-editor.js n’est pas chargé.');return;}
+        ModelEditor.open(m,async({name,specs})=>{
+          const before={...m};
+          if(!m.original)m.original=JSON.parse(JSON.stringify(specsOf(m)));
+          m.name=name;m.specs=specs;delete m.spec;
+          m.keepTilt=!!ModelEditor.analyze(specs).tilt;       // penché et enregistré tel quel : choix respecté
+          if(!save()){Object.keys(m).forEach(k=>delete m[k]);Object.assign(m,before);return false;}
+          dropThumb(m.id);failed.delete(m.id);
+          try{const r=await snapshotSpecs(specs);await putThumb(m.id,r.blob);if(r.approx){approx.add(m.id);saveApprox();}}
+          catch(e){console.warn('[Bibliothèque] miniature à refaire :',e);}
+          render();say('Modèle mis à jour : '+name);return true;
+        });
+      }),bar.lastChild);
       el.append(thumb,meta,bar);
       el._load=()=>ensureThumb(m).then(url=>{
         if(!el.isConnected)return;
@@ -383,10 +379,12 @@
           const m=JSON.parse(r.result);
           if(!m||typeof m!=='object'||Array.isArray(m))throw new Error('invalid');
           if(m.kind==='terrain'?!m.terrain:!specsOf(m).length)throw new Error('invalid');
-          const t=m.thumb;delete m.thumb;m.id=newId();models.push(m);
+          let t=m.thumb;delete m.thumb;m.id=newId();
+          const tilt=autoLevel(m);if(tilt)t=null;            // l'image du fichier montre le modèle penché
+          models.push(m);
           if(!save()){models.pop();return;}
           if(typeof t==='string'&&/^data:image\/(webp|png|jpeg);base64,/.test(t)&&t.length<900000){try{await putThumb(m.id,dataUrlToBlob(t));}catch(_){}}
-          render();say('Modèle importé : '+(m.name||'sans nom'));
+          render();say('Modèle importé : '+(m.name||'sans nom')+levelNote(tilt));
         }catch(e){say('Import impossible : fichier invalide.');}};
         r.readAsText(f);};
       inp.click();
@@ -396,8 +394,6 @@
       list.textContent='';
       if(!models.length){const empty=document.createElement('p');empty.className='library-empty lib-wide';empty.textContent='Aucun modèle sauvegardé pour le moment.';list.append(empty);}
       models.forEach((m,i)=>list.append(card(m,i)));
-      const importBtn=document.createElement('button');importBtn.type='button';importBtn.className='lib-import lib-wide';importBtn.textContent='Importer un fichier';
-      importBtn.addEventListener('click',importFromFile);list.append(importBtn);
     }
     function askName(fallback){const value=prompt('Nom du modèle :',fallback);return value&&value.trim()?value.trim().slice(0,64):null;}
     async function savePart(object){
@@ -415,10 +411,11 @@
       mode=null;
       const model={id:newId(),kind:'assembly',name,created:Date.now(),specs};
       // Photo prise maintenant, à partir des vrais objets de la scène, et rangée à part du modèle.
-      try{await putThumb(model.id,await snapshotObjects(unique));approx.delete(model.id);saveApprox();}
+      const tilt=autoLevel(model);
+      if(!tilt)try{await putThumb(model.id,await snapshotObjects(unique));approx.delete(model.id);saveApprox();}
       catch(e){console.warn('[Bibliothèque] photo directe impossible, miniature calculée plus tard :',e&&e.message||e);}
       models.push(model);
-      if(save()){render();say('Assemblage sauvegardé : '+unique.length+' briques.');}
+      if(save()){render();say('Assemblage sauvegardé : '+unique.length+' briques'+levelNote(tilt)+'.');}
       else{models.pop();dropThumb(model.id);}
     }
     function importModel(m){
@@ -451,14 +448,13 @@
         say('Zone importée sous forme de relief visuel. Les collisions de terrain sauvegardé ne sont pas encore prises en charge.');
       }}
     function onPick(e){
-      if((mode!=='part'&&mode!=='destroy')||panel.hidden||e.button!==0||e.target!==renderer.domElement)return;
+      if(mode!=='part'||panel.hidden||e.button!==0||e.target!==renderer.domElement)return;
       e.preventDefault();e.stopPropagation();
       const rc=new THREE.Raycaster(),mouse=new THREE.Vector2(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);rc.setFromCamera(mouse,cam);
       const hit=rc.intersectObjects(BrickBuilder.getPlacedObjects(),true)[0];
       if(!hit){say('Aucun objet physique touché. Clique sur une pièce construite.');return;}
       let object=hit.object;while(object&&!object.userData.partPlacement)object=object.parent;
-      if(!object){say('Objet non '+(mode==='destroy'?'destructible.':'sauvegardable individuellement.'));return;}
-      if(mode==='destroy'){const n=BrickBuilder.destroyConnected(object);mode=null;say(n?'Structure détruite ('+n+' pièce'+(n>1?'s':'')+').':'Rien à détruire ici.');return;}
+      if(!object){say('Objet non sauvegardable individuellement.');return;}
       savePart(object);
     }
     // Lâche l'assemblage tenu en main (sans effet s'il a déjà été posé).
@@ -473,8 +469,12 @@
       if(holding){holding=false;say(dropHeld()?'Modèle reposé : rien n’est plus en main.':'Impossible de lâcher le modèle automatiquement.');}
     });
     renderer.domElement.addEventListener('pointerup',onPick,true);
+    // Modèles déjà enregistrés
+    let fixed=0;
+    models.forEach(m=>{if(autoLevel(m)){fixed++;dropThumb(m.id);}});
+    if(fixed&&save())say(fixed+' modèle(s) penché(s) mis à plat.');
     render();
   }
-  window.BrickLibrary=Object.freeze({mount});
+  window.BrickLibrary=Object.freeze({mount,thumbnail:async specs=>(await snapshotSpecs(specs)).blob});
   // BuildMenu crée le catalogue de façon asynchrone ; si le script arrive après, il attend l'appel mount.
 })();

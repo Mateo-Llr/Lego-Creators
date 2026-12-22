@@ -674,7 +674,8 @@ window.BRICKWORLD_PRESET_PARTS={
     {"file":"50231c03.dat","name":"Minifig Cape Cloth (Formed Curtain)","library":"unofficial","directory":"neck"},
     {"file":"99464c01.dat","name":"Minifig Cape Cloth Short (Formed)","library":"official","directory":"neck"},
     {"file":"2526.dat","name":"Minifig Epaulette","library":"official","directory":"neck"},
-    {"file":"12897.dat","name":"Minifig Backpack Skydiver","library":"official","directory":"neck"}
+    {"file":"12897.dat","name":"Minifig Backpack Skydiver","library":"official","directory":"neck"},
+    {"file":"2524.dat","name":"Minifig Backpack Non-Opening","library":"official","directory":"neck"}
 ]};
 
 // === CATEGORIES:DÉBUT (maintenu par `update-assets categories` : ajoute les catégories manquantes, détecte les logos ; ordre et couleurs modifiables à la main) ===

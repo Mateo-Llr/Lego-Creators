@@ -4,8 +4,8 @@
 //     catégorie ; relâcher au centre, trop loin ou sur un emplacement vide referme sans rien faire.
 //   · Appui bref sur R : inchangé, la pièce tourne de 90° (le geste est rejoué vers l'ancien gestionnaire).
 //   · Téléphone (pas de touche R) : une pastille ronde en bas ouvre la roue ; on touche ensuite un disque.
-// Chaque bouton affiche un modèle 3D réel (brique 3003 rouge pour Construction, tête 3626 pour Personnage,
-// pièce 69778 pour Options). Les emplacements libres sont un disque retourné.
+// Chaque bouton affiche un modèle 3D réel (brique 3003 pour Construction, tête 3626 pour Personnage, petit coffre
+// généré pour Inventaire, pièce 69778 pour Options). Les emplacements libres sont un disque retourné.
 // Seul le nom du disque visé s'affiche, au-dessus de la roue.
 //
 // À charger APRÈS app.js, build-menu.js, customize.js, network.js et touch.js.
@@ -27,9 +27,11 @@
 
   // ---------- modèles 3D pour les icônes (chargés et rendus en textures) ----------
   const ICON_MODELS={
-    build:{file:'3003.dat',dir:'assets/ldraw/official/parts/',color:0xd3181e},      // brique 2x4 rouge
-    character:{file:'3626bp01.dat',dir:'assets/heads/',color:0xfac80a},               // tête minifig standard
-    settings:{file:'69778.dat',dir:'assets/tiles/',color:0x8a93a3}                    // pièce technique
+    // Couleurs volontairement adoucies : les icônes doivent rester discrètes sur le fond de la roue.
+    build:{file:'3003.dat',dir:'assets/ldraw/official/parts/',color:0xb5473f},      // brique rouge brique
+    character:{file:'3626bp01.dat',dir:'assets/heads/',color:0xdcbc5e},               // tête minifig, jaune doux
+    inventory:{file:'2524.dat',dir:'assets/neck/',color:0x58AB41},                  // tuile 1×2 (2524) pour l'inventaire, vert Bright Green de la palette
+    settings:{file:'69778.dat',dir:'assets/tiles/',color:0x7d8696}                    // pièce technique
   };
   const iconTextures={};
 
@@ -41,9 +43,11 @@
         if(isBuild()&&panelOpen('buildPanel')){if(typeof setBuildMode==='function')setBuildMode(false);return;}
         enterBuild();if(window.BuildMenu)BuildMenu.open('parts');
       }},
+    {id:'inventory',name:()=>'Inventaire',iconModel:'inventory',on:()=>!!window.Inventory&&Inventory.isOpen(),
+      run:()=>{if(window.Inventory)Inventory.toggle();}},
     {id:'character',name:()=>'Personnage',iconModel:'character',on:()=>panelOpen('charPanel'),run:()=>click('charBtn')},
     {id:'settings',name:()=>'Options',iconModel:'settings',on:()=>panelOpen('settingsPanel'),run:()=>click('settingsBtn')},
-    null,null,null,null,null
+    null,null,null,null
   ];
   const N=SLOTS.length;
 
@@ -71,12 +75,17 @@
   }
 
   // ---------- rendu 3D des icônes (modèles LDraw réels) ----------
-  const PX=256,toSRGB=new Uint8ClampedArray(256);
+  const PX=256,SS=2,toSRGB=new Uint8ClampedArray(256);
   for(let i=0;i<256;i++){const v=i/255;toSRGB[i]=255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055);}
+  // Centre le modèle et l'inscrit dans une sphère de rayon .5 : quel que soit l'angle de vue, il tient entièrement
+  // dans le cadre (avant, seule la plus grande largeur comptait : les pièces hautes ou vues en diagonale étaient rognées).
   const normalize=g=>{
     g.computeBoundingBox();
-    const s=g.boundingBox.getSize(new THREE.Vector3()),c=g.boundingBox.getCenter(new THREE.Vector3()),k1=1/Math.max(s.x,s.z,1e-6);
-    g.translate(-c.x,-c.y,-c.z);g.scale(k1,k1,k1);return g;
+    const c=g.boundingBox.getCenter(new THREE.Vector3());
+    g.translate(-c.x,-c.y,-c.z);
+    g.computeBoundingSphere();
+    const k=.5/Math.max(g.boundingSphere.radius,1e-6);
+    g.scale(k,k,k);return g;
   };
   function fallbackGeometry(){
     const base=new THREE.CylinderGeometry(.5,.5,.16,64).translate(0,.08,0);
@@ -102,30 +111,35 @@
   const hold=new THREE.Color();
   function snapshot(geo,hex){
     const s=new THREE.Scene();s.environment=scene.environment;
-    s.add(new THREE.HemisphereLight(0xffffff,0x8899aa,.85));
-    const sun=new THREE.DirectionalLight(0xfff4e0,1.7);sun.position.set(-1.6,3,1.8);s.add(sun);
-    const mat=new THREE.MeshPhysicalMaterial({color:lin(hex),roughness:.36,clearcoat:.3,clearcoatRoughness:.28,envMapIntensity:.95});
+    // Éclairage doux et mat (pas de vernis ni de forte réflexion) : des icônes sobres, sans reflets criards.
+    s.add(new THREE.HemisphereLight(0xffffff,0x8a93a3,.7));
+    const sun=new THREE.DirectionalLight(0xfff4e8,1.05);sun.position.set(-1.6,3,1.8);s.add(sun);
+    const mat=new THREE.MeshStandardMaterial({color:hex==null?0xffffff:lin(hex),vertexColors:hex==null,roughness:.62,metalness:0,envMapIntensity:.35});
     s.add(new THREE.Mesh(geo,mat));
-    const cam=new THREE.OrthographicCamera(-.58,.58,.58,-.58,.1,20);
-    cam.position.set(2.2,1.6,2.2);cam.lookAt(0,.15,0);
-    const rt=new THREE.WebGLRenderTarget(PX,PX,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat});
+    const cam=new THREE.OrthographicCamera(-.6,.6,.6,-.6,.1,20);
+    cam.position.set(2.2,1.6,2.2);cam.lookAt(0,0,0);
+    const RS=PX*SS;                                   // rendu en double résolution, réduit ensuite : bords lissés
+    const rt=new THREE.WebGLRenderTarget(RS,RS,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat});
     const prevTarget=renderer.getRenderTarget(),prevAlpha=renderer.getClearAlpha();renderer.getClearColor(hold);
     let url=null;
     try{
       renderer.setRenderTarget(rt);renderer.setClearColor(0x000000,0);renderer.clear();renderer.render(s,cam);
-      const data=new Uint8Array(PX*PX*4);renderer.readRenderTargetPixels(rt,0,0,PX,PX,data);
+      const data=new Uint8Array(RS*RS*4);renderer.readRenderTargetPixels(rt,0,0,RS,RS,data);
+      const big=document.createElement('canvas');big.width=big.height=RS;
+      const bg=big.getContext('2d'),img=bg.createImageData(RS,RS);
+      for(let y=0;y<RS;y++){const a=(RS-1-y)*RS*4,b=y*RS*4;
+        for(let x=0;x<RS*4;x+=4){img.data[b+x]=toSRGB[data[a+x]];img.data[b+x+1]=toSRGB[data[a+x+1]];img.data[b+x+2]=toSRGB[data[a+x+2]];img.data[b+x+3]=data[a+x+3];}}
+      bg.putImageData(img,0,0);
       const cv=document.createElement('canvas');cv.width=cv.height=PX;
-      const g=cv.getContext('2d'),img=g.createImageData(PX,PX);
-      for(let y=0;y<PX;y++){const a=(PX-1-y)*PX*4,b=y*PX*4;
-        for(let x=0;x<PX*4;x+=4){img.data[b+x]=toSRGB[data[a+x]];img.data[b+x+1]=toSRGB[data[a+x+1]];img.data[b+x+2]=toSRGB[data[a+x+2]];img.data[b+x+3]=data[a+x+3];}}
-      g.putImageData(img,0,0);url=cv.toDataURL('image/png');
+      const g=cv.getContext('2d');g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';g.drawImage(big,0,0,PX,PX);
+      url=cv.toDataURL('image/png');
     }finally{renderer.setRenderTarget(prevTarget);renderer.setClearColor(hold,prevAlpha);rt.dispose();mat.dispose();}
     return url;
   }
   // Charger et rendre chaque modèle d'icône
-  Promise.all(Object.entries(ICON_MODELS).map(async([key,{file,dir,color}])=>{
-    const geo=await loadAndNormalizeModel(file,dir);
-    try{iconTextures[key]=snapshot(geo,color);}catch(error){console.warn('[Roue] rendu icône '+key+' impossible :',error);}
+  Promise.all(Object.entries(ICON_MODELS).map(async([key,{file,dir,color,make}])=>{
+    const geo=make?normalize(make()):await loadAndNormalizeModel(file,dir);
+    try{iconTextures[key]=snapshot(geo,make?null:color);}catch(error){console.warn('[Roue] rendu icône '+key+' impossible :',error);}
     finally{geo.dispose();}
   })).then(()=>{
     // Appliquer les textures aux boutons une fois prêtes
@@ -138,7 +152,13 @@
         p.icon.style.backgroundPosition='center';
       }
     });
+    if(badge&&iconTextures.build){const bi=badge.querySelector('.wheel-icon');if(bi)bi.style.backgroundImage='url('+iconTextures.build+')',bi.style.backgroundSize='contain',bi.style.backgroundRepeat='no-repeat',bi.style.backgroundPosition='center';}
   });
+
+  // Rendu des icônes plus sobre (le style de la roue lui-même est dans styles.css).
+  const tone=document.createElement('style');
+  tone.textContent='#wheel .wheel-icon,#wheelBadge .wheel-icon{filter:saturate(.8) brightness(.96) drop-shadow(0 2px 3px rgba(0,0,0,.28));}';
+  document.head.appendChild(tone);
 
   // Disque pour emplacements vides (généré)
   (async()=>{
@@ -276,6 +296,8 @@
     if(typeof original==='function')window.ui=function(){const r=original.apply(this,arguments);try{refresh();}catch(_){}return r;};
   }catch(_){}
   refresh();
+
+  ['inventory:open','inventory:close'].forEach(n=>addEventListener(n,()=>{try{refresh();}catch(_){}}));
 
   window.CommandWheel=Object.freeze({open:()=>openWheel(true),close:closeWheel,refresh});
 })();

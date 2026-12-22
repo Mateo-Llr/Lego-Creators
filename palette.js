@@ -45,6 +45,8 @@ const PAL=[
   [42,'Transparent Light Blue','Trans-Light Blue',0xAEE9EF,.50],[43,'Transparent Blue','Trans-Dark Blue',0x0020A0,.55],[126,'Transparent Bright Bluish Violet','Trans-Purple',0xA5A5CB,.55],
   [113,'Transparent Medium Reddish Violet','Trans-Dark Pink',0xDF6695,.55],[47,'Transparent Fluorescent Reddish Orange','Trans-Neon Orange',0xFF800D,.55],
   [49,'Transparent Fluorescent Green','Trans-Neon Green',0xC0FF00,.55],[111,'Transparent Brown','Trans-Black',0x635F52,.60],
+  [229,'Transparent Very Light Blue','Trans-Very Light Blue',0xC1DFF0,.50],
+  [293,'Transparent Light Royal Blue','Trans-Light Royal Blue',0x6BABE4,.50],
   // Couleurs MÉTALLIQUES (mêmes teintes que les tenons-monnaie) : 6e colonne = teinte de rendu passée à BrickTile.material().
   // La valeur hex reste l'identifiant unique : le bleu métal vaut 0x1E5AA9 pour ne pas se confondre avec le bleu plein (0x1E5AA8).
   [null,'Metallic Silver','Metal Silver',0xC8CCD4,undefined,'#c8ccd4'],
@@ -150,14 +152,264 @@ const Palette=(()=>{
   return Object.freeze({hex,hexes:names=>names.map(n=>hex(n)),index,has,nearest,css,rgb,distance,officialName,sortedByDistance,alpha,isTransparent,isMetallic,metalCss,metalMaterial,randomSolid,paint,game,lists,defaults,legacySkins});
 })();
 
-// ---------- 5. Composant d'interface : grille de briques ----------
-const BRICK_RECTS=[   // [colonne, rangée, largeur, hauteur] sur une grille 8×4 entièrement remplie
+// ---------- 5. Composant d'interface : palette de VRAIES briques LDraw ----------
+// Même principe que le plateau de l'inventaire : de vraies pièces LDraw (plaques 2×2 à tenons) posées sur une grille, vues de dessus
+// avec un léger angle, rendues avec le moteur du jeu. Entre deux briques : une tuile (1 tenon) de marge, pour que les couleurs ne se touchent pas. Chaque brique porte sa vraie couleur : pleine (plastique satiné),
+// transparente (verre teinté sur damier) ou métallique (matière métal du jeu, la même que les tenons-monnaie).
+// Le rendu 3D est fait UNE fois (puis à chaque changement de taille) ; survol et sélection sont des cadres HTML par-dessus.
+// Tant que les briques ne sont pas prêtes (ou si le moteur 3D / la pièce est introuvable), l'ancienne grille plate sert de repli.
+// Réglages facultatifs : window.PaletteConfig = {part:'3022', cols:8, gap:1, partDirs:[…], library:'official'}   (gap : marge entre briques, en tenons ; 0 = briques collées).
+const BRICK_RECTS=[   // repli plat : [colonne, rangée, largeur, hauteur] sur une grille 8×4 entièrement remplie
   [0,0,1,1],[2,0,1,1],[3,0,1,1],[5,0,1,2],[6,0,1,1],
   [2,1,2,1],[4,1,1,1],[6,1,1,1],[7,1,1,1],
   [0,2,1,2],[1,2,2,1],[3,2,1,1],[4,2,1,2],[6,2,2,1],
   [1,3,3,1],[6,3,2,1],
   [1,0,1,1],[0,1,1,1],[1,1,1,1],[4,0,1,1],[7,0,1,1],[5,2,1,1],[5,3,1,1]
 ];
+const PaletteBricks=(()=>{
+  const CFG=()=>Object.assign({part:'3022',cols:8,gap:1,library:'official',
+    partDirs:['assets/items/','assets/ldraw/official/parts/','assets/tiles/','assets/heads/']},window.PaletteConfig||{});
+  const PH=.4,BRICK=2,TILT=.5;                                   // 1 plaque = 0,4 tenon ; brique 2×2 = 2 tenons de côté
+  const toSRGB=new Uint8ClampedArray(256);
+  for(let i=0;i<256;i++){const v=i/255;toSRGB[i]=255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055);}
+  const ready=()=>typeof THREE!=='undefined'&&typeof renderer!=='undefined'&&typeof scene!=='undefined'&&
+    typeof loadDatModel==='function'&&typeof LDRAW_SCALE==='number'&&LDRAW_SCALE>0;
+  const linear=c=>typeof lin==='function'?lin(c):new THREE.Color(c).convertSRGBToLinear();
+
+  // --- pièce LDraw partagée (chargée une seule fois, à l'échelle « 1 tenon = 1 unité ») ---
+  let protoPromise=null;
+  function loadProto(){
+    if(protoPromise)return protoPromise;
+    const cfg=CFG(),file=cfg.part+'.dat';
+    protoPromise=(async()=>{
+      if(!ready())return null;
+      for(const dir of cfg.partDirs){
+        try{
+          const m=await loadDatModel({url:dir+file,file,library:cfg.library});
+          if(!m)continue;
+          let meshes=0;m.traverse(n=>{if(n.isMesh)meshes++;});
+          if(!meshes)continue;
+          const inner=m.clone(true);inner.rotation.x=Math.PI;inner.scale.setScalar(LDRAW_SCALE);   // même convention que l'inventaire
+          const wrap=new THREE.Group();wrap.add(inner);wrap.scale.setScalar(1/(20*LDRAW_SCALE));   // 20 LDU = 1 tenon
+          const g=new THREE.Group();g.add(wrap);return g;
+        }catch(_){/* dossier suivant */}
+      }
+      return null;
+    })();
+    protoPromise.then(p=>{if(!p)setTimeout(()=>{protoPromise=null;},4000);});   // chargeur pas encore prêt : on retentera
+    return protoPromise;
+  }
+
+  // --- environnement de studio pour les métaux : ciel dégradé + quelques boîtes à lumière, dont une dans la direction que
+  //     reflètent les dessus de plaques vus d'en haut (haut et vers l'arrière). Sans lui, un métal n'a rien à refléter et paraît noir. ---
+  let envTex=null,envTried=false;
+  function studioEnv(){
+    if(envTex||envTried)return envTex;
+    envTried=true;
+    try{
+      const s=new THREE.Scene(),geo=new THREE.SphereGeometry(20,32,16),pos=geo.attributes.position,col=new Float32Array(pos.count*3),c=new THREE.Color();
+      for(let i=0;i<pos.count;i++){
+        const t=pos.getY(i)/20;                                    // -1 (bas) … 1 (haut)
+        if(t>=0)c.setRGB(.55,.58,.64).lerp(new THREE.Color(.95,.97,1),Math.pow(t,.8));   // horizon gris-bleu → zénith clair
+        else c.setRGB(.55,.58,.64).lerp(new THREE.Color(.12,.13,.16),Math.min(1,-t*1.6)); // sol sombre
+        col[3*i]=c.r;col[3*i+1]=c.g;col[3*i+2]=c.b;
+      }
+      geo.setAttribute('color',new THREE.BufferAttribute(col,3));
+      s.add(new THREE.Mesh(geo,new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.BackSide})));
+      [[0,16,-8,12,6,3.2],[-14,10,8,8,5,2.2],[14,8,-6,8,5,2.2],[0,5,18,14,3,1.6]].forEach(([x,y,z,w,h,i])=>{   // boîtes à lumière
+        const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({color:new THREE.Color().setScalar(i),side:THREE.DoubleSide}));
+        m.position.set(x,y,z);m.lookAt(0,0,0);s.add(m);
+      });
+      const gen=new THREE.PMREMGenerator(renderer);
+      envTex=gen.fromScene(s,.03).texture;gen.dispose();
+    }catch(e){console.warn('[Palette] environnement de studio impossible :',e&&e.message||e);envTex=null;}
+    return envTex;
+  }
+
+  // --- matières : une par couleur, partagées entre toutes les palettes ---
+  const mats=new Map();
+  function material(c){
+    let m=mats.get(c);if(m)return m;
+    if(Palette.isMetallic(c)){   // métal : réfléchit un petit « studio » à lui (la matière du jeu ne reflète que l'environnement du monde → noire vue de dessus)
+      const env=studioEnv();
+      m=new THREE.MeshPhysicalMaterial({color:linear(parseInt(Palette.metalCss(c).slice(1),16)),metalness:.82,roughness:.26,
+        clearcoat:.25,clearcoatRoughness:.2,envMapIntensity:1.25});
+      if(env)m.envMap=env;
+    }
+    else if(Palette.isTransparent(c))                                       // verre teinté : opacité de la palette, vernis brillant
+      m=new THREE.MeshPhysicalMaterial({color:linear(c),transparent:true,opacity:Math.min(1,Palette.alpha(c)+.12),roughness:.1,
+        metalness:0,clearcoat:1,clearcoatRoughness:.04,envMapIntensity:1.1,depthWrite:false});
+    else m=new THREE.MeshPhysicalMaterial({color:linear(c),roughness:.4,clearcoat:.18,clearcoatRoughness:.3,envMapIntensity:.55});
+    mats.set(c,m);return m;
+  }
+  function paintBrick(o,c){
+    const m=material(c);
+    o.traverse(n=>{
+      if(n.isMesh){n.material=m;n.castShadow=false;n.receiveShadow=false;n.frustumCulled=false;}
+      else if(n.isLine||n.isLineSegments||n.isPoints)n.visible=false;    // les traits de contour crénelaient les tenons
+    });
+  }
+
+  function attach(host,grid,get,pick,show){
+    const cfg=CFG(),cols=Math.max(2,cfg.cols|0),n=COLORS.length,rows=Math.ceil(n/cols);
+    const GAP=Math.max(0,Number.isFinite(+cfg.gap)?+cfg.gap:1),PITCH=BRICK+GAP;      // pas entre deux briques = brique + marge
+    const BW=cols*PITCH-GAP,BD=rows*PITCH-GAP;                                         // plateau : marge seulement ENTRE les briques
+    const css=document.createElement('style');
+    if(!document.getElementById('paletteBricksStyle')){
+      css.id='paletteBricksStyle';
+      css.textContent=`
+.pal-stage{position:relative;width:100%;margin:0 auto;touch-action:manipulation;cursor:pointer;-webkit-tap-highlight-color:transparent;outline:none;user-select:none}
+.pal-stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+.pal-chk{position:absolute;pointer-events:none;border-radius:3px;
+  background:#fff conic-gradient(#9aa3b5 25%,#e8ecf5 0 50%,#9aa3b5 0 75%,#e8ecf5 0) 0 0/10px 10px}
+.pal-ring{position:absolute;pointer-events:none;box-sizing:border-box;border-radius:7px;display:none}
+.pal-ring.hov{border:2px solid rgba(255,255,255,.85);box-shadow:0 0 0 1px rgba(10,16,51,.6)}
+.pal-ring.sel{border:3px solid #f5c928;box-shadow:0 0 0 2px rgba(10,16,51,.7),0 0 14px 3px rgba(245,201,40,.55)}
+.pal-stage:focus-visible .pal-ring.hov{border-color:#3d86ff}
+`;document.head.appendChild(css);
+    }
+    const stage=document.createElement('div');stage.className='pal-stage';stage.style.display='none';
+    stage.tabIndex=0;stage.setAttribute('role','group');stage.setAttribute('aria-label','Palette de couleurs');
+    const canvas=document.createElement('canvas');
+    const ringHov=document.createElement('div'),ringSel=document.createElement('div');ringHov.className='pal-ring hov';ringSel.className='pal-ring sel';
+    host.insertBefore(stage,grid);
+
+    // caméra orthographique presque verticale (comme le plateau de l'inventaire)
+    const tmp=new THREE.Vector3(),camera=new THREE.OrthographicCamera(-1,1,1,-1,1,200);
+    camera.position.set(0,90*Math.cos(TILT),90*Math.sin(TILT));camera.up.set(0,1,0);camera.lookAt(0,0,0);camera.updateMatrixWorld(true);
+    const inv=new THREE.Matrix4().copy(camera.matrixWorld).invert();
+    {let x0=1e9,x1=-1e9,y0=1e9,y1=-1e9;
+      for(let k=0;k<8;k++){tmp.set(k&1?BW/2:-BW/2,k&2?PH*2.2:0,k&4?BD/2:-BD/2).applyMatrix4(inv);
+        x0=Math.min(x0,tmp.x);x1=Math.max(x1,tmp.x);y0=Math.min(y0,tmp.y);y1=Math.max(y1,tmp.y);}
+      const pad=Math.max(.25,GAP/2);   // demi-marge tout autour : chaque brique a la même respiration que ses voisines
+      camera.left=x0-pad;camera.right=x1+pad;camera.top=y1+pad;camera.bottom=y0-pad;camera.updateProjectionMatrix();}
+    const aspect=(camera.right-camera.left)/(camera.top-camera.bottom);
+    const cell=i=>({x:(i%cols)*PITCH,z:Math.floor(i/cols)*PITCH,w:BRICK,d:BRICK});   // emprise de la brique elle-même (sans la marge)
+    const project=(r,y)=>{     // rectangle du plateau (tenons) → pourcentages de la scène
+      const pt=(px,pz)=>{tmp.set(px-BW/2,y,pz-BD/2).applyMatrix4(inv);return[(tmp.x-camera.left)/(camera.right-camera.left)*100,(camera.top-tmp.y)/(camera.top-camera.bottom)*100];};
+      const a=pt(r.x,r.z),b=pt(r.x+r.w,r.z+r.d);
+      return{l:Math.min(a[0],b[0]),t:Math.min(a[1],b[1]),w:Math.abs(b[0]-a[0]),h:Math.abs(b[1]-a[1])};
+    };
+    const place=(el,r,y,grow)=>{const p=project(r,y),g=grow||0;
+      el.style.left=(p.l-g)+'%';el.style.top=(p.t-g*aspect)+'%';el.style.width=(p.w+2*g)+'%';el.style.height=(p.h+2*g*aspect)+'%';};
+
+    // scène : une brique par couleur
+    const bscene=new THREE.Scene();bscene.environment=scene.environment;
+    bscene.add(new THREE.HemisphereLight(0xffffff,0x8899aa,.6));
+    const sun=new THREE.DirectionalLight(0xfff4e0,1.1);sun.position.set(-1.6,3,1.8);bscene.add(sun);
+
+    let built=false,building=null,tries=0,rt=null,work=null,pxKey='',drawn=false,raf=0,hover=-1,kb=-1;
+    async function build(){
+      const proto=await loadProto();if(!proto)throw new Error('pièce introuvable');
+      COLORS.forEach((c,i)=>{
+        const o=proto.clone(true),r=cell(i);
+        o.position.set(r.x+BRICK/2-BW/2,PH,r.z+BRICK/2-BD/2);paintBrick(o,c);bscene.add(o);
+        if(Palette.isTransparent(c)){const k=document.createElement('div');k.className='pal-chk';place(k,r,PH*.5,-.5);stage.appendChild(k);}   // damier sous les briques transparentes
+      });
+      stage.appendChild(canvas);stage.appendChild(ringHov);stage.appendChild(ringSel);
+      built=true;
+    }
+    function ensure(){
+      if(built||building||tries>=4||!ready())return;
+      tries++;
+      building=build().catch(e=>{console.warn('[Palette] briques 3D indisponibles (grille plate conservée) :',e&&e.message||e);})
+        .finally(()=>{building=null;if(built)after();else if(tries<4)setTimeout(ensure,1500*tries);});
+    }
+
+    function size(){
+      const w=Math.round(host.clientWidth||grid.clientWidth||0);if(w<60)return null;
+      const h=Math.round(w/aspect),pr=Math.min(window.devicePixelRatio||1,2);
+      let dw=Math.round(w*pr),dh=Math.round(h*pr);
+      if(dw*dh>2.2e6){const f=Math.sqrt(2.2e6/(dw*dh));dw=Math.round(dw*f);dh=Math.round(dh*f);}
+      const ss=Math.max(1,Math.min(2,Math.sqrt(4e6/(dw*dh))));
+      return{w,h,dw,dh,rw:Math.round(dw*ss),rh:Math.round(dh*ss)};
+    }
+    function renderNow(){
+      raf=0;if(!built)return;
+      const s=size();if(!s)return;
+      stage.style.height=s.h+'px';
+      const key=s.dw+'x'+s.dh+'x'+s.rw+'x'+s.rh;
+      if(key===pxKey&&drawn)return;   // même taille : l'image est déjà à jour (survol et sélection ne demandent aucun rendu)
+      if(key!==pxKey){
+        drawn=false;
+        if(rt)rt.dispose();
+        try{rt=new THREE.WebGLRenderTarget(s.rw,s.rh,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat,samples:4});}
+        catch(_){rt=new THREE.WebGLRenderTarget(s.rw,s.rh,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat});}
+        const big=document.createElement('canvas');big.width=s.rw;big.height=s.rh;const bg=big.getContext('2d');
+        canvas.width=s.dw;canvas.height=s.dh;
+        work={big,bg,img:bg.createImageData(s.rw,s.rh),buf:new Uint8Array(s.rw*s.rh*4),hold:new THREE.Color(),g:canvas.getContext('2d')};
+        pxKey=key;
+      }
+      if(scene.environment)bscene.environment=scene.environment;   // l'environnement du monde peut arriver après la création de la palette
+      const prevT=renderer.getRenderTarget(),prevA=renderer.getClearAlpha();renderer.getClearColor(work.hold);
+      try{
+        renderer.setRenderTarget(rt);renderer.setClearColor(0x000000,0);renderer.clear();renderer.render(bscene,camera);
+        renderer.readRenderTargetPixels(rt,0,0,s.rw,s.rh,work.buf);
+        const d=work.buf,o=work.img.data,W4=s.rw*4;
+        for(let y=0;y<s.rh;y++){const a=(s.rh-1-y)*W4,b=y*W4;
+          for(let x=0;x<W4;x+=4){
+            const al=d[a+x+3];
+            if(al===0){o[b+x]=o[b+x+1]=o[b+x+2]=o[b+x+3]=0;continue;}
+            const k=al<255?255/al:1;   // le fondu des matières transparentes arrive prémultiplié : on le défait avant putImageData
+            o[b+x]=toSRGB[Math.min(255,d[a+x]*k)|0];o[b+x+1]=toSRGB[Math.min(255,d[a+x+1]*k)|0];o[b+x+2]=toSRGB[Math.min(255,d[a+x+2]*k)|0];o[b+x+3]=al;
+          }}
+        work.bg.putImageData(work.img,0,0);
+        work.g.clearRect(0,0,s.dw,s.dh);work.g.imageSmoothingEnabled=true;work.g.imageSmoothingQuality='high';work.g.drawImage(work.big,0,0,s.dw,s.dh);drawn=true;
+      }catch(e){console.warn('[Palette] rendu des briques impossible :',e&&e.message||e);}
+      finally{renderer.setRenderTarget(prevT);renderer.setClearColor(work.hold,prevA);}
+    }
+    const schedule=()=>{if(!raf)raf=requestAnimationFrame(renderNow);};
+
+    // cadres de survol / sélection (HTML : aucun nouveau rendu 3D)
+    function rings(){
+      const s=get();
+      if(s>=0&&s<n){place(ringSel,cell(s),PH,.35);ringSel.style.display='block';}else ringSel.style.display='none';
+      const h=hover>=0?hover:kb;
+      if(h>=0&&h<n&&h!==s){place(ringHov,cell(h),PH,.35);ringHov.style.display='block';}else ringHov.style.display='none';
+    }
+    function after(){
+      if(!built)return;
+      stage.style.display='';grid.style.display='none';
+      const s=size();if(s)stage.style.height=s.h+'px';
+      schedule();rings();
+    }
+
+    // sélection à la souris : rayon de la caméra orthographique → plan du dessus des plaques
+    const dir=new THREE.Vector3(),org=new THREE.Vector3();
+    function cellAt(e){
+      const r=stage.getBoundingClientRect();if(!r.width)return -1;
+      const fx=(e.clientX-r.left)/r.width,fy=(e.clientY-r.top)/r.height;
+      org.set(camera.left+fx*(camera.right-camera.left),camera.top-fy*(camera.top-camera.bottom),0).applyMatrix4(camera.matrixWorld);
+      dir.set(0,0,-1).transformDirection(camera.matrixWorld);
+      if(Math.abs(dir.y)<1e-6)return -1;
+      const t=(PH-org.y)/dir.y,px=org.x+t*dir.x+BW/2,pz=org.z+t*dir.z+BD/2;
+      const col=Math.floor((px+GAP/2)/PITCH),row=Math.floor((pz+GAP/2)/PITCH);   // la marge est partagée à égalité entre les deux briques voisines : le clic ou le toucher ne tombe jamais « dans le vide »
+      if(col<0||col>=cols||row<0||row>=rows)return -1;
+      const i=row*cols+col;return i<n?i:-1;
+    }
+    stage.addEventListener('pointermove',e=>{if(e.pointerType==='touch')return;const i=cellAt(e);if(i!==hover){hover=i;kb=-1;rings();show(i>=0?i:get());}});
+    stage.addEventListener('pointerleave',()=>{if(hover>=0){hover=-1;rings();show(get());}});
+    stage.addEventListener('click',e=>{const i=cellAt(e);if(i>=0){hover=-1;pick(i);rings();}});
+    stage.addEventListener('focus',()=>{if(kb<0)kb=Math.max(0,get());rings();show(kb);});
+    stage.addEventListener('blur',()=>{kb=-1;rings();show(get());});
+    stage.addEventListener('keydown',e=>{
+      const k=e.key;let i=kb<0?Math.max(0,get()):kb;
+      if(k==='ArrowRight')i=Math.min(n-1,i+1);else if(k==='ArrowLeft')i=Math.max(0,i-1);
+      else if(k==='ArrowDown')i=Math.min(n-1,i+cols);else if(k==='ArrowUp')i=Math.max(0,i-cols);
+      else if(k==='Home')i=0;else if(k==='End')i=n-1;
+      else if(k==='Enter'||k===' '){e.preventDefault();pick(i);return;}
+      else return;
+      e.preventDefault();kb=i;hover=-1;rings();show(i);
+    });
+
+    // visibilité / taille : le menu est souvent caché au chargement
+    if(typeof ResizeObserver==='function')new ResizeObserver(()=>{if(!built)ensure();else{after();}}).observe(host);
+    ensure();
+    return{refresh(){if(!built)ensure();else{rings();if(stage.style.display==='none')after();}}};
+  }
+  return Object.freeze({attach,ready});
+})();
+
 function makePalette(host,get,pick){
   const rects=COLORS.length===BRICK_RECTS.length?BRICK_RECTS:COLORS.map((_,i)=>[i%8,Math.floor(i/8),1,1]);
   host.classList.add('palette');
@@ -165,6 +417,7 @@ function makePalette(host,get,pick){
   const grid=document.createElement('div');grid.className='pal-grid';grid.setAttribute('role','group');
   const label=document.createElement('div');label.className='pal-name';label.setAttribute('aria-live','polite');
   const show=i=>{label.textContent=NAMES[i];};
+  // Grille plate : repli tant que les briques 3D ne sont pas prêtes (ou si le moteur 3D est absent)
   const btns=COLORS.map((c,i)=>{
     const [x,y,w,h]=rects[i],b=document.createElement('button');
     b.type='button';b.className='pal-brick';b.title=NAMES[i];b.setAttribute('aria-label',NAMES[i]);
@@ -177,5 +430,11 @@ function makePalette(host,get,pick){
     grid.appendChild(b);return b;
   });
   host.append(grid,label);
-  return{refresh(){btns.forEach((b,i)=>{const on=i===get();b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));});show(get());}};
+  let bricks=null;
+  try{if(PaletteBricks.ready()||typeof THREE!=='undefined')bricks=PaletteBricks.attach(host,grid,get,pick,show);}
+  catch(e){console.warn('[Palette] briques 3D désactivées :',e&&e.message||e);}
+  return{refresh(){
+    btns.forEach((b,i)=>{const on=i===get();b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));});
+    show(get());if(bricks)bricks.refresh();
+  }};
 }

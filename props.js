@@ -2,14 +2,8 @@
 // props.js — CATALOGUE « INTELLIGENT » DE PETITS BUILDS EN BRIQUES + PLACEMENT COHÉRENT DANS LES VILLES
 // À charger après palette.js et core.js (core.js l'appelle au moment de générer un chunk de ville ; l'ordre exact importe peu).
 //
-// Un asset = une liste de boîtes [x, z, largeur, profondeur, y, hauteur, couleur] en tenons / plaques, dans un repère local :
-//   · x, z : coin du pavé, l'origine est le coin nord-ouest de l'EMPREINTE (foot) ; la FACE AVANT de l'objet est du côté +z ;
-//   · y, hauteur : en PLAQUES (3 plaques = 1 brique) ; la couleur est un « emplacement » (slot) résolu par la variante choisie,
-//     puis par le style de la maison, puis directement par son nom BrickLink (palette.js). 'GLASS' = vitre transparente, 'LIGHT' = lampe.
-//   · chaque boîte est découpée en VRAIES briques / plaques LDraw réellement chargées (jamais une pièce absente).
-// Un asset sait aussi OÙ il a sa place : zones (kerb = bord du trottoir, wall = côté façade, corner = angle de carrefour, garden,
-// park, living, kitchen, bath, bed, study, lobby, office), ancrage (wall = dos au mur, corner, free), dégagement devant lui (clear),
-// et s'il est trop haut pour masquer une fenêtre (déduit de sa hauteur).
+// Les meubles et le mobilier urbain sont décrits dans assets/world-assets/catalog.json (parts ou specs ; « place » : zones, ancrage,
+// dégagement, fréquence ; « pal » : variantes de couleurs). Ce fichier décide seulement où les poser.
 //
 // API  (window.BrickProps) :
 //   catalog                      → tous les assets (nom → définition)
@@ -25,90 +19,10 @@
   const hex=name=>name===GLASS?gid():name===LIGHT?lid():Palette.hex(name);
 
   // ---------- 1. Catalogue ----------
-  const CAT=Object.create(null);
-  function def(name,o){
-    const a=Object.assign({name,zones:[],anchor:'free',clear:0,w:1,lod:0,flat:false,pal:[{}]},o);
-    a.h=a.parts.reduce((m,p)=>Math.max(m,p[4]+p[5]),0);
-    CAT[name]=Object.freeze(a);
-  }
-  const WOODS=[{wood:'Reddish Brown'},{wood:'Dark Tan'},{wood:'Dark Orange'}];
-
-  // ---- mobilier urbain ----
-  def('street_lamp',{zones:['kerb'],foot:[2,2],lod:1,pal:[{base:'Dark Bluish Gray',pole:'Black'},{base:'Black',pole:'Dark Green'},{base:'Dark Gray',pole:'Dark Blue'}],
-    parts:[[0,0,2,2,0,2,'base'],[0,0,1,1,2,28,'pole'],[0,0,1,5,30,1,'pole'],[0,4,1,1,27,3,'LIGHT']]});   // le bras dépasse de l'empreinte : il surplombe la chaussée
-  def('traffic_light',{foot:[3,2],lod:1,parts:[[0,0,2,2,0,1,'pole'],[0,0,1,1,1,29,'pole'],
-    [0,0,1,1,30,9,'Black'],[0,1,1,1,31,2,'Red'],[0,1,1,1,34,2,'Yellow'],[0,1,1,1,37,2,'Green'],
-    [1,0,1,1,30,9,'Black'],[2,0,1,1,31,2,'Red'],[2,0,1,1,34,2,'Yellow'],[2,0,1,1,37,2,'Green']],pal:[{pole:'Dark Bluish Gray'}]});
-  def('street_tree',{zones:['kerb'],foot:[6,6],w:1.2,lod:1,pal:[{leaf:'Bright Green'},{leaf:'Lime'},{leaf:'Green'}],
-    parts:[[1,1,4,4,0,2,'Dark Tan'],[2,2,2,2,2,1,'Dark Brown'],[2,2,2,2,3,15,'Dark Brown'],[0,0,6,6,18,3,'leaf'],[1,1,4,4,21,3,'leaf'],[2,2,2,2,24,2,'leaf']]});
-  def('bench',{zones:['wall','park','garden'],foot:[8,3],anchor:'wall',clear:3,w:3,pal:[{seat:'Reddish Brown',leg:'Dark Bluish Gray'},{seat:'Dark Tan',leg:'Black'},{seat:'Dark Green',leg:'Dark Bluish Gray'}],
-    parts:[[0,0,8,3,2,1,'seat'],[0,0,8,1,3,3,'seat'],[0,0,1,3,0,2,'leg'],[7,0,1,3,0,2,'leg'],[0,1,1,2,3,2,'leg'],[7,1,1,2,3,2,'leg']]});
-  def('trash_bin',{zones:['kerb','wall','park'],foot:[2,2],w:1.5,pal:[{body:'Dark Green',lid:'Dark Bluish Gray'},{body:'Dark Bluish Gray',lid:'Black'},{body:'Blue',lid:'Dark Blue'}],
-    parts:[[0,0,2,2,0,5,'body'],[0,0,2,2,5,1,'lid']]});
-  def('mailbox',{zones:['wall'],foot:[2,2],pal:[{box:'Blue'},{box:'Red'},{box:'Yellow'}],
-    parts:[[0,0,2,2,0,4,'Dark Bluish Gray'],[0,0,2,2,4,3,'box'],[0,0,1,1,7,1,'Red']]});
-  def('hydrant',{zones:['corner'],foot:[2,2],parts:[[0,0,2,2,0,1,'Dark Red'],[0,0,2,2,1,5,'Red'],[0,0,2,2,6,1,'Yellow']]});
-  def('bollard',{zones:['kerb'],foot:[1,1],w:.8,parts:[[0,0,1,1,0,5,'Yellow'],[0,0,1,1,5,1,'Black']]});
-  def('planter',{zones:['wall','garden'],foot:[6,2],w:2,pal:[{f1:'Red',f2:'Yellow'},{f1:'Bright Pink',f2:'White'},{f1:'Orange',f2:'Bright Light Blue'}],
-    parts:[[0,0,6,2,0,3,'Dark Tan'],[0,0,6,2,3,2,'Green'],[1,0,1,1,5,1,'f1'],[3,1,1,1,5,1,'f2'],[5,0,1,1,5,1,'f1']]});
-  def('bus_shelter',{foot:[14,5],anchor:'wall',lod:1,pal:[{roof:'Dark Bluish Gray',post:'Black',seat:'Dark Tan'}],
-    parts:[[0,0,14,5,30,1,'roof'],[0,0,1,1,0,30,'post'],[13,0,1,1,0,30,'post'],[1,0,12,1,4,26,'GLASS'],[0,1,1,3,4,26,'GLASS'],[13,1,1,3,4,26,'GLASS'],
-      [2,1,10,2,2,1,'seat'],[2,1,1,2,0,2,'post'],[11,1,1,2,0,2,'post']]});
-  // ---- jardins et parcs ----
-  def('garden_tree',{zones:['garden','park'],foot:[8,8],w:3,lod:1,pal:[{leaf:'Bright Green'},{leaf:'Lime'},{leaf:'Green'}],
-    parts:[[3,3,2,2,0,18,'Dark Brown'],[0,0,8,8,18,3,'leaf'],[1,1,6,6,21,3,'leaf'],[2,2,4,4,24,3,'leaf'],[3,3,2,2,27,2,'leaf']]});
-  def('pine',{zones:['garden','park'],foot:[6,6],w:1.5,lod:1,parts:[[2,2,2,2,0,6,'Dark Brown'],[0,0,6,6,6,3,'Dark Green'],[1,1,4,4,9,3,'Dark Green'],[2,2,2,2,12,3,'Dark Green']]});
-  def('bush',{zones:['garden','park'],foot:[4,4],w:2,pal:[{leaf:'Green'},{leaf:'Bright Green'},{leaf:'Dark Green'}],parts:[[0,0,4,4,0,3,'leaf'],[1,1,2,2,3,2,'leaf']]});
-  def('picnic_table',{zones:['park','garden'],foot:[8,6],parts:[[0,1,8,4,5,1,'wood'],[1,1,1,4,0,5,'leg'],[6,1,1,4,0,5,'leg'],[0,0,8,1,3,1,'wood'],[0,5,8,1,3,1,'wood'],
-    [1,0,1,1,0,3,'leg'],[6,0,1,1,0,3,'leg'],[1,5,1,1,0,3,'leg'],[6,5,1,1,0,3,'leg']],pal:[{wood:'Reddish Brown',leg:'Dark Brown'},{wood:'Dark Tan',leg:'Dark Bluish Gray'}]});
-  def('doghouse',{zones:['garden'],foot:[6,6],w:.6,pal:[{wall:'Tan',roof:'Red'},{wall:'White',roof:'Dark Blue'}],
-    parts:[[0,0,1,6,0,6,'wall'],[5,0,1,6,0,6,'wall'],[1,0,4,1,0,6,'wall'],[1,5,4,1,4,2,'wall'],[0,0,6,6,6,1,'roof'],[1,1,4,4,7,1,'roof'],[2,2,2,2,8,1,'roof']]});
-  def('fountain',{foot:[10,10],lod:1,pal:[{water:'Medium Azure'},{water:'Bright Light Blue'}],
-    parts:[[0,0,10,1,0,4,'Light Bluish Gray'],[0,9,10,1,0,4,'Light Bluish Gray'],[0,1,1,8,0,4,'Light Bluish Gray'],[9,1,1,8,0,4,'Light Bluish Gray'],
-      [1,1,8,8,0,2,'water'],[4,4,2,2,2,8,'Light Bluish Gray'],[3,3,4,4,10,1,'Light Bluish Gray'],[4,4,2,2,11,3,'water']]});
-
-  // ---- séjour / chambre / cuisine / salle de bain / bureau ----
-  def('sofa',{zones:['living'],foot:[12,5],anchor:'wall',clear:3,w:0,pal:[{fab:'Dark Blue',cush:'Medium Blue'},{fab:'Dark Red',cush:'Coral'},{fab:'Dark Green',cush:'Bright Green'},{fab:'Dark Bluish Gray',cush:'Light Bluish Gray'}],
-    parts:[[0,0,12,1,0,9,'fab'],[0,1,1,4,0,6,'fab'],[11,1,1,4,0,6,'fab'],[1,1,10,4,0,4,'fab'],[1,1,10,4,4,1,'cush']]});
-  def('loveseat',{zones:['lobby'],foot:[8,5],anchor:'wall',clear:3,w:0,pal:[{fab:'Dark Blue',cush:'Medium Blue'},{fab:'Dark Bluish Gray',cush:'Light Bluish Gray'}],
-    parts:[[0,0,8,1,0,9,'fab'],[0,1,1,4,0,6,'fab'],[7,1,1,4,0,6,'fab'],[1,1,6,4,0,4,'fab'],[1,1,6,4,4,1,'cush']]});
-  def('armchair',{zones:['living'],foot:[5,5],anchor:'wall',clear:2,pal:[{fab:'Dark Red',cush:'Coral'},{fab:'Dark Blue',cush:'Medium Blue'},{fab:'Dark Orange',cush:'Bright Light Orange'}],
-    parts:[[0,0,5,1,0,9,'fab'],[0,1,1,4,0,6,'fab'],[4,1,1,4,0,6,'fab'],[1,1,3,4,0,4,'fab'],[1,1,3,4,4,1,'cush']]});
-  def('coffee_table',{foot:[8,4],parts:[[0,0,8,4,3,1,'wood'],[0,0,1,1,0,3,'leg'],[7,0,1,1,0,3,'leg'],[0,3,1,1,0,3,'leg'],[7,3,1,1,0,3,'leg']]});
-  def('tv_stand',{foot:[10,3],anchor:'wall',clear:5,parts:[[0,0,10,3,0,4,'wood'],[1,0,8,1,4,7,'Black'],[1,1,8,1,4,7,'Dark Blue']]});
-  def('bookshelf',{zones:['living','study'],foot:[8,2],anchor:'wall',clear:2,w:1.5,
-    parts:[[0,0,8,1,0,14,'wood'],[0,1,1,1,0,14,'wood'],[7,1,1,1,0,14,'wood'],[1,1,6,1,0,1,'wood'],[1,1,6,1,4,1,'wood'],[1,1,6,1,8,1,'wood'],[1,1,6,1,13,1,'wood'],
-      [1,1,2,1,1,3,'Red'],[3,1,2,1,1,3,'Blue'],[5,1,2,1,1,3,'Yellow'],[1,1,3,1,5,3,'Dark Green'],[4,1,3,1,5,3,'Orange'],[1,1,2,1,9,3,'Dark Blue'],[3,1,3,1,9,3,'Red']]});
-  def('dining_table',{foot:[6,4],parts:[[0,0,6,4,5,1,'wood'],[0,0,1,1,0,5,'leg'],[5,0,1,1,0,5,'leg'],[0,3,1,1,0,5,'leg'],[5,3,1,1,0,5,'leg']]});
-  def('chair',{foot:[2,2],pal:[{c:'wood'},{c:'Black'}],parts:[[0,0,2,2,0,3,'c'],[0,0,2,1,3,4,'c']]});
-  def('rug',{flat:true,foot:[10,8],parts:[[0,0,10,2,0,1,'rug'],[0,6,10,2,0,1,'rug'],[0,2,2,4,0,1,'rug'],[8,2,2,4,0,1,'rug'],[2,2,6,4,0,1,'rug2']]});
-  def('plant',{zones:['living','kitchen','bed','study','lobby','office'],foot:[3,3],anchor:'corner',w:2,pal:[{pot:'Reddish Brown',leaf:'Green'},{pot:'Dark Bluish Gray',leaf:'Bright Green'},{pot:'White',leaf:'Dark Green'}],
-    parts:[[0,0,3,3,0,3,'pot'],[0,0,3,3,3,3,'leaf'],[1,1,1,1,6,3,'leaf']]});
-  def('floor_lamp',{zones:['living','bed','study','lobby'],foot:[2,2],anchor:'corner',parts:[[0,0,2,2,0,1,'Black'],[0,0,1,1,1,12,'Black'],[0,0,2,2,13,3,'LIGHT']]});
-  def('bed',{zones:[],foot:[7,10],anchor:'wall',clear:2,pal:[{sheet:'White',blanket:'Blue'},{sheet:'White',blanket:'Dark Red'},{sheet:'Bright Light Yellow',blanket:'Dark Green'},{sheet:'White',blanket:'Medium Lavender'}],
-    parts:[[0,0,7,10,0,3,'wood'],[0,0,7,1,3,6,'wood'],[0,1,7,9,3,2,'sheet'],[1,1,2,2,5,1,'White'],[4,1,2,2,5,1,'White'],[0,4,7,6,5,1,'blanket']]});
-  def('nightstand',{zones:[],foot:[3,3],anchor:'wall',parts:[[0,0,3,3,0,5,'wood'],[1,1,1,1,5,3,'LIGHT']]});
-  def('wardrobe',{foot:[8,3],anchor:'wall',clear:3,parts:[[0,0,8,2,0,15,'wood'],[0,2,3,1,0,15,'wood'],[5,2,3,1,0,15,'wood'],[3,2,2,1,0,15,'Black']]});
-  def('desk',{zones:[],foot:[8,4],anchor:'wall',clear:3,parts:[[0,0,8,4,5,1,'wood'],[0,0,1,4,0,5,'leg'],[7,0,1,4,0,5,'leg'],[3,0,3,1,6,4,'Black'],[3,1,3,1,6,4,'Dark Blue'],[3,2,3,1,6,1,'Dark Bluish Gray']]});
-  def('bathtub',{foot:[10,5],anchor:'wall',clear:3,parts:[[0,0,10,5,0,5,'White'],[1,1,8,3,5,1,'Medium Azure']]});
-  def('toilet',{foot:[3,4],anchor:'wall',clear:3,parts:[[0,0,3,1,0,6,'White'],[0,1,3,3,0,3,'White'],[0,1,3,3,3,1,'Light Bluish Gray']]});
-  def('bath_sink',{foot:[4,3],anchor:'wall',clear:3,parts:[[1,0,2,2,0,5,'White'],[0,0,4,3,5,2,'White'],[1,0,2,1,7,2,'Light Bluish Gray']]});
-  def('fridge',{foot:[4,4],anchor:'wall',clear:3,pal:[{f:'White'},{f:'Light Bluish Gray'}],parts:[[0,0,4,3,0,14,'f'],[1,3,1,1,5,5,'Dark Bluish Gray']]});
-  def('stove',{foot:[4,3],anchor:'wall',clear:3,parts:[[0,0,4,3,0,7,'White'],[0,0,4,3,7,1,'Black'],[1,1,2,1,8,1,'Dark Bluish Gray']]});
-  def('counter',{foot:[4,3],anchor:'wall',clear:3,parts:[[0,0,4,3,0,7,'cab'],[0,0,4,3,7,1,'top']]});
-  def('sink_counter',{foot:[4,3],anchor:'wall',clear:3,parts:[[0,0,4,3,0,7,'cab'],[0,0,4,1,7,1,'top'],[0,2,4,1,7,1,'top'],[0,1,1,1,7,1,'top'],[3,1,1,1,7,1,'top'],[1,1,2,1,7,1,'Light Bluish Gray'],[1,0,2,1,8,2,'Light Bluish Gray']]});
-  def('reception',{foot:[16,4],anchor:'wall',clear:3,parts:[[0,0,16,3,0,6,'cab'],[0,0,16,4,6,1,'top'],[2,1,3,1,7,3,'Black'],[2,2,3,1,7,1,'Dark Bluish Gray']]});
-  def('filing_cabinet',{zones:['office'],foot:[3,3],anchor:'wall',clear:2,w:2,parts:[[0,0,3,3,0,10,'Light Bluish Gray'],[0,0,3,3,10,1,'Dark Bluish Gray']]});
-  def('copier',{zones:['office'],foot:[4,3],anchor:'wall',clear:3,parts:[[0,0,4,3,0,8,'Light Bluish Gray'],[0,0,4,3,8,1,'Dark Bluish Gray'],[0,1,4,1,9,1,'White']]});
-  def('water_cooler',{zones:['office','lobby'],foot:[2,2],anchor:'corner',parts:[[0,0,2,2,0,8,'White'],[0,0,2,2,8,5,'Medium Azure']]});
-  def('vending',{zones:['lobby'],foot:[4,3],anchor:'wall',clear:3,w:.7,parts:[[0,0,4,2,0,14,'Red'],[0,2,3,1,3,9,'Dark Blue'],[3,2,1,1,3,9,'Black'],[0,2,4,1,0,3,'Red'],[0,2,4,1,12,2,'Red']]});
-  def('conf_table',{foot:[14,6],parts:[[0,0,14,6,5,1,'wood'],[2,1,2,4,0,5,'leg'],[10,1,2,4,0,5,'leg']]});
-
   let _tc=null;const GTC=()=>{if(!_tc||_tc.size>4000)_tc=new Map();return _tc;};   // cache de pavage partagé entre les chunks (les pièces disponibles ne changent plus après le chargement)
   // ---------- 2. Géométrie : rotation, découpage en briques, couleurs ----------
   function prng(seed){let a=seed>>>0;return()=>{a=(a+0x6D2B79F5)>>>0;let t=a;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return((t^t>>>14)>>>0)/4294967296;};}
   const pickW=(list,r)=>{let t=0;list.forEach(a=>t+=a.w);r*=t;for(const a of list){r-=a.w;if(r<0)return a;}return list[list.length-1];};
-  const pool=(zone)=>Object.values(CAT).filter(a=>a.zones.includes(zone)&&a.w>0);
   function rotRect(r,W,D,k){   // k quarts de tour horaires (vus de dessus) d'un pavé [x,z,w,d] dans une empreinte W×D
     let x=r[0],z=r[1],w=r[2],d=r[3];
     for(let i=0;i<k;i++){const nx=D-(z+d),nz=x,nw=d,nd=w;x=nx;z=nz;w=nw;d=nd;const t=W;W=D;D=t;}
@@ -155,14 +69,23 @@
   function resolve(slot,variant,style){let n=variant[slot]||slot;if(style&&style[n])n=style[n];return hex(n);}   // emplacement → variante → style de la maison → nom BrickLink
   // Pose un asset : (X,Z) = coin nord-ouest de l'empreinte tournée de f quarts de tour ; wr convertit un pavé en coin monde
   function emitAsset(ctx,a,variant,style,f,X,Z,wr,baseY,lift){
-    if(a.external){   // asset du catalogue (world-assets.js) : pièces, modèle LDraw ou assemblage, avec collision
-      const w=wr(X,Z,a.foot[0],a.foot[1]);BrickWorldAssets.emitCity(a.external,w[0],w[1],f,baseY,ctx.tier||0,ctx.put,ctx.env);return;
+    const specs=a.external.asset.specs,wa=window.BrickWorldAssets;
+    if(a.indoor){
+      const y=a.flat?0:lift||0;
+      if(specs&&specs.length){   // construction importée : posée telle quelle
+        const r=footRot(a,f),w=wr(X,Z,r[0],r[1]);
+        wa.placeSpecs(a.name,w[0]+r[0]/2,baseY+y*ctx.env.P,w[1]+r[1]/2,(4-f-(ctx.flip?2:0)+4)%4,ctx.put);return;
+      }
+      for(const p of a.external.asset.parts){   // blocs du catalogue, pavés en vraies pièces
+        if(p.model)continue;
+        const rect=[Math.round(p.x-p.w/2+a.foot[0]/2),Math.round(p.z-p.d/2+a.foot[1]/2),p.w,p.d];
+        const q=rotRect(rect,a.foot[0],a.foot[1],f),w=wr(X+q[0],Z+q[1],q[2],q[3]);
+        const slot=p.color[0]==='@'?p.color.slice(1):p.color;
+        boxWorld(ctx,w[0],w[1],q[2],q[3],baseY,Math.round(p.y/.4)+y,Math.round(p.h/.4)*(p.repeat||1),resolve(slot,variant,style),undefined);
+      }
+      return;
     }
-    const W=a.foot[0],D=a.foot[1];
-    for(const p of a.parts){
-      const r=rotRect([p[0],p[1],p[2],p[3]],W,D,f),w=wr(X+r[0],Z+r[1],r[2],r[3]);
-      boxWorld(ctx,w[0],w[1],r[2],r[3],baseY,p[4]+(a.flat?0:lift||0),p[5],resolve(p[6],variant,style),undefined);
-    }
+    const w=wr(X,Z,a.foot[0],a.foot[1]);wa.emitCity(a.external,w[0],w[1],f,baseY,ctx.tier||0,ctx.put,ctx.env);
   }
   const STYLES=[
     {wood:'Reddish Brown',leg:'Dark Brown',cab:'White',top:'Dark Bluish Gray',rug:'Dark Red',rug2:'Tan',wall:'White'},
@@ -179,7 +102,7 @@
   function buildInterior(plan,put){
     const env=plan.env,P=env.P,S=plan.S,iw=plan.iw,id=plan.id,floors=Math.max(1,plan.floors),flip=!plan.doorSouth;
     const rnd=prng(plan.seed),FH=S*3;                           // FH : hauteur d'un étage en plaques
-    const ctx={put,env,tc:GTC()};
+    const ctx={put,env,tc:GTC(),flip};
     const wr=(x,z,w,d)=>flip?[plan.ox+iw-x-w,plan.oz+id-z-d]:[plan.ox+x,plan.oz+z];
     const box=(x,z,w,d,yP,hP,color,alt)=>{if(w<=0||d<=0||hP<=0)return;const p=wr(x,z,w,d);boxWorld(ctx,p[0],p[1],w,d,plan.baseY,yP,hP,color,alt);};
     const slab=(x,z,w,d,s)=>{if(w<=0||d<=0)return;const p=wr(x,z,w,d);env.plates(p[0],p[1],w,d,plan.baseY+s*FH*P,plan.floorC,put);};
@@ -188,11 +111,9 @@
     const nSteps=FH-1;                                          // marches d'une plaque (0,4 tenon) : franchissables sans sauter
     // --- dalles d'étage (toujours, avec ou sans détail) ---
     for(let s=1;s<floors;s++){
-      if(plan.lod>0){slab(0,0,iw,id,s);continue;}
       const hx=stairX(s-1),hz=id-18;                            // trou : le dessus de l'escalier qui monte jusqu'à cet étage
       slab(0,0,iw,hz,s);slab(0,hz,hx,14,s);slab(hx+4,hz,iw-hx-4,14,s);slab(0,id-4,iw,4,s);
     }
-    if(plan.lod>0)return;
     // --- occupation des cases par étage : 0 libre · 1 structure / passage · 2 meuble · 3 dégagement · 4 tapis ---
     const F=[];for(let f=0;f<floors;f++)F.push({iw,id,occ:new Uint8Array(iw*id)});
     const setOcc=(fl,x,z,w,d,v)=>{for(let zz=Math.max(0,z);zz<Math.min(id,z+d);zz++)for(let xx=Math.max(0,x);xx<Math.min(iw,x+w);xx++)fl.occ[zz*iw+xx]=v;};
@@ -222,6 +143,7 @@
       return(x===0&&hit(SP.W,z,z+d))||(x+w===iw&&hit(SP.E,z,z+d))||(z===0&&hit(SP.N,x,x+w))||(z+d===id&&hit(SP.S,x,x+w));
     };
     const can=(fl,a,x,z,f)=>{   // −1 : impossible ; sinon décalage (0 ou 1 plaque si posé sur un tapis)
+      if(!a)return -1;
       const r=footRot(a,f),rw=r[0],rd=r[1];if(!inB(fl,x,z,rw,rd))return -1;
       let lift=0;
       for(let zz=z;zz<z+rd;zz++)for(let xx=x;xx<x+rw;xx++){
@@ -252,7 +174,7 @@
     const shuffle=arr=>{for(let i=arr.length-1;i>0;i--){const j=Math.floor(rnd()*(i+1));const t=arr[i];arr[i]=arr[j];arr[j]=t;}return arr;};
     const WALL_F={N:0,E:1,S:2,W:3};
     function against(fi,room,name,wall,o){   // dos contre le mur choisi de la pièce
-      o=o||{};const a=CAT[name],fl=F[fi],f=WALL_F[wall],r=footRot(a,f),rw=r[0],rd=r[1],list=[];
+      o=o||{};const a=propAsset(name),fl=F[fi],f=WALL_F[wall];if(!a)return null;const r=footRot(a,f),rw=r[0],rd=r[1],list=[];
       if(wall==='N'||wall==='S'){const z=wall==='N'?room.z:room.z+room.d-rd;for(let x=room.x;x+rw<=room.x+room.w;x++)list.push([x,z]);}
       else{const x=wall==='W'?room.x:room.x+room.w-rw;for(let z=room.z;z+rd<=room.z+room.d;z++)list.push([x,z]);}
       if(o.at==='end')list.reverse();else if(o.at==='mid'){const mx=room.x+room.w/2,mz=room.z+room.d/2;list.sort((p,q)=>Math.abs(p[0]+rw/2-mx)+Math.abs(p[1]+rd/2-mz)-Math.abs(q[0]+rw/2-mx)-Math.abs(q[1]+rd/2-mz));}
@@ -261,7 +183,7 @@
       return null;
     }
     function best(fi,room,name,score,fs,o){   // meilleure position libre selon un score
-      o=o||{};const a=CAT[name],fl=F[fi];let bs=-1e9,bp=null;
+      o=o||{};const a=propAsset(name),fl=F[fi];if(!a)return null;let bs=-1e9,bp=null;
       for(const f of(fs||[0])){const r=footRot(a,f),rw=r[0],rd=r[1];
         for(let z=room.z;z+rd<=room.z+room.d;z++)for(let x=room.x;x+rw<=room.x+room.w;x++){
           const lift=can(fl,a,x,z,f);if(lift<0)continue;const s=score(x,z,rw,rd);if(s>bs){bs=s;bp=[x,z,f,lift];}}}
@@ -269,7 +191,7 @@
     }
     const center=room=>(x,z,rw,rd)=>-(Math.abs(x+rw/2-room.x-room.w/2)+Math.abs(z+rd/2-room.z-room.d/2))+rnd()*.5;
     function front(fi,name,ref,gap,o){   // devant un meuble déjà posé (table basse devant un canapé…)
-      const a=CAT[name],fl=F[fi],r=footRot(a,ref.f&1?1:0),rw=r[0],rd=r[1],f=ref.f&1?1:0;
+      const a=propAsset(name),fl=F[fi];if(!a)return null;const r=footRot(a,ref.f&1?1:0),rw=r[0],rd=r[1],f=ref.f&1?1:0;
       let x,z;
       if(ref.f===0){x=ref.x+((ref.rw-rw)>>1);z=ref.z+ref.rd+gap;}
       else if(ref.f===2){x=ref.x+((ref.rw-rw)>>1);z=ref.z-gap-rd;}
@@ -320,12 +242,12 @@
       if(type==='kitchen'){
         against(fi,R,'fridge','N',{at:'start'});against(fi,R,'stove','N',{at:'start'});against(fi,R,'sink_counter','N',{at:'start'});against(fi,R,'counter','N',{at:'start'});
         const t=best(fi,R,'dining_table',center(R),[0,1]);
-        if(t){const a=CAT.chair;[[t.x-2,t.z+((t.rd-2)>>1),3],[t.x+t.rw,t.z+((t.rd-2)>>1),1],[t.x+((t.rw-2)>>1),t.z-2,0],[t.x+((t.rw-2)>>1),t.z+t.rd,2]].forEach(c=>{
+        if(t){const a=propAsset('chair');[[t.x-2,t.z+((t.rd-2)>>1),3],[t.x+t.rw,t.z+((t.rd-2)>>1),1],[t.x+((t.rw-2)>>1),t.z-2,0],[t.x+((t.rw-2)>>1),t.z+t.rd,2]].forEach(c=>{
           const lift=can(F[fi],a,c[0],c[1],c[2]);if(lift>=0)commit(F[fi],fi,a,c[0],c[1],c[2],lift);});}
         fill(fi,R,'kitchen',1);
       }else if(type==='dining'){
         const t=best(fi,R,'dining_table',center(R),[0,1]);
-        if(t){const a=CAT.chair;[[t.x-2,t.z+((t.rd-2)>>1),3],[t.x+t.rw,t.z+((t.rd-2)>>1),1],[t.x+((t.rw-2)>>1),t.z-2,0],[t.x+((t.rw-2)>>1),t.z+t.rd,2]].forEach(c=>{
+        if(t){const a=propAsset('chair');[[t.x-2,t.z+((t.rd-2)>>1),3],[t.x+t.rw,t.z+((t.rd-2)>>1),1],[t.x+((t.rw-2)>>1),t.z-2,0],[t.x+((t.rw-2)>>1),t.z+t.rd,2]].forEach(c=>{
           const lift=can(F[fi],a,c[0],c[1],c[2]);if(lift>=0)commit(F[fi],fi,a,c[0],c[1],c[2],lift);});}
         against(fi,R,'bookshelf',rnd()<.5?'W':'E');fill(fi,R,'kitchen',2);
       }else if(type==='bath'){
@@ -343,7 +265,7 @@
         fill(fi,R,'living',3);
       }else if(type==='study'){
         const d=against(fi,R,'desk','N');
-        if(d){const a=CAT.chair;const lift=can(F[fi],a,d.x+3,d.z+d.rd,2);if(lift>=0)commit(F[fi],fi,a,d.x+3,d.z+d.rd,2,lift);}
+        if(d){const a=propAsset('chair');const lift=can(F[fi],a,d.x+3,d.z+d.rd,2);if(lift>=0)commit(F[fi],fi,a,d.x+3,d.z+d.rd,2,lift);}
         against(fi,R,'bookshelf','E');against(fi,R,'bookshelf','N',{at:'end'});
         best(fi,{x:R.x+5,z:R.z+1,w:R.w-6,d:R.d-2},'rug',center(R),[0,1]);fill(fi,R,'study',2);
       }else if(type==='lobby'){
@@ -354,9 +276,9 @@
       }else if(type==='open'){
         for(let zz=3;zz+4<=id-20;zz+=10)for(let xx=3;xx+8<=iw-3;xx+=11){
           if(rnd()<.18)continue;
-          const d=CAT.desk,lift=can(F[fi],d,xx,zz,0);if(lift<0)continue;
+          const d=propAsset('desk'),lift=can(F[fi],d,xx,zz,0);if(lift<0)continue;
           commit(F[fi],fi,d,xx,zz,0,lift);
-          const c=CAT.chair,cl=can(F[fi],c,xx+3,zz+4,2);if(cl>=0)commit(F[fi],fi,c,xx+3,zz+4,2,cl,{c:'Black'});
+          const c=propAsset('chair'),cl=can(F[fi],c,xx+3,zz+4,2);if(cl>=0)commit(F[fi],fi,c,xx+3,zz+4,2,cl,{c:'Black'});
         }
         if(iw>=34&&id>=40&&rnd()<.5)best(fi,{x:4,z:id-34,w:iw-8,d:12},'conf_table',center({x:4,z:id-34,w:iw-8,d:12}),[0,1]);
         fill(fi,R,'office',5);
@@ -366,16 +288,41 @@
 
   // ---------- 4. Ville : mobilier urbain, jardins, parcs ----------
   const STREET_STYLE={wood:'Reddish Brown',leg:'Dark Brown'};
-  // Le catalogue JSON (assets/world-assets/catalog.json) a priorité sur le built-in du même nom (street_lamp, trash_bin…) ;
-  // ses autres assets « ville » rejoignent le mobilier de bord de trottoir. UN SEUL système place tout : plus de doublons.
-  const WA=()=>window.BrickWorldAssets&&typeof BrickWorldAssets.cityAsset==='function'?BrickWorldAssets:null;
-  function virtual(name,ext,base){
-    return{name,zones:base?base.zones:['kerb'],foot:ext.foot,anchor:'free',clear:0,w:base?base.w:Math.max(.05,Number(ext.weight)||1),lod:1,flat:false,pal:[{}],parts:[],h:0,external:ext};
+  // Les MODÈLES viennent uniquement de assets/world-assets/catalog.json. Ici : seulement OÙ chaque identifiant a sa place, et à quelle fréquence (w).
+  // Un identifiant absent du catalogue n'est pas posé. Un autre asset « ville » du catalogue va en bord de trottoir.
+  const OUTDOOR={
+    street_lamp:{zones:['kerb']},traffic_light:{zones:[]},bus_shelter:{zones:[]},fountain:{zones:[]},   // emplacements dédiés
+    street_tree:{zones:['kerb'],w:1.2},bench:{zones:['wall','park','garden'],w:3},trash_bin:{zones:['kerb','wall','park'],w:1.5},
+    mailbox:{zones:['wall']},hydrant:{zones:['corner']},bollard:{zones:['kerb'],w:.8},planter:{zones:['wall','garden'],w:2},
+    garden_tree:{zones:['garden','park'],w:3},pine:{zones:['garden','park'],w:1.5},bush:{zones:['garden','park'],w:2},
+    picnic_table:{zones:['park','garden']},doghouse:{zones:['garden'],w:.6}
+  };
+  const views=new WeakMap();
+  function propAsset(name){
+    const wa=window.BrickWorldAssets,a=wa&&wa.catalog.assets.find(x=>x.id===name);
+    if(!a||!((a.parts&&a.parts.length)||(a.specs&&a.specs.length)))return null;
+    const known=views.get(a);if(known&&known.specs===a.specs&&known.parts===a.parts)return known.view;
+    const indoor=!!a.place,rule=a.place||OUTDOOR[name]||{},foot=[0,1].map(i=>Math.max(1,Math.round(Number(a.foot&&a.foot[i])||2)));
+    // hauteur en plaques (sert à ne pas masquer les fenêtres)
+    const sh=indoor&&a.specs&&a.specs.length?wa.heightOf(name):0;
+    const h=!indoor?0:sh||(a.parts||[]).reduce((m,p)=>Math.max(m,Math.round(((p.y||0)+(p.h||0)*(p.repeat||1))/.4)),0);
+    const view={name,indoor,zones:rule.zones||['kerb'],foot,anchor:rule.anchor||'free',clear:rule.clear||0,w:rule.w!==undefined?rule.w:Math.max(.05,Number(a.weight)||1),flat:!!rule.flat,pal:a.pal&&a.pal.length?a.pal:[{}],h,external:{id:name,asset:a,foot}};
+    if(!(indoor&&a.specs&&a.specs.length&&!sh))views.set(a,{specs:a.specs,parts:a.parts,view});
+    return view;
   }
-  function streetAsset(name){const base=CAT[name],wa=WA(),ext=wa&&wa.cityAsset(name);return ext?virtual(name,ext,base):(base||null);}
-  function streetPool(zone,skip){
-    const out=pool(zone).filter(a=>a.name!==skip).map(a=>streetAsset(a.name));
-    const wa=WA();if(wa&&zone==='kerb')for(const e of wa.cityAssets())if(!CAT[e.id]&&e.id!==skip)out.push(virtual(e.id,e,null));
+  // Les listes sont recalculées seulement quand le catalogue change (elles sont demandées à chaque emplacement de trottoir).
+  let poolMemo=new Map(),poolRev='';
+  function pooled(key,make){
+    const wa=window.BrickWorldAssets,rev=wa?wa.revision:'';if(rev!==poolRev){poolMemo=new Map();poolRev=rev;}
+    let v=poolMemo.get(key);if(!v){v=make();poolMemo.set(key,v);}return v;
+  }
+  const outdoorPool=zone=>pooled('out:'+zone,()=>Object.keys(OUTDOOR).filter(n=>OUTDOOR[n].zones.includes(zone)).map(propAsset).filter(Boolean));
+
+  const pool=zone=>((window.BrickWorldAssets&&BrickWorldAssets.catalog.assets)||[]).filter(a=>a.place&&a.place.zones.includes(zone)&&a.place.w>0).map(a=>propAsset(a.id)).filter(Boolean);
+  const streetPool=(zone,skip)=>pooled('street:'+zone+':'+(skip||''),()=>buildStreetPool(zone,skip));
+  function buildStreetPool(zone,skip){
+    const out=outdoorPool(zone).filter(a=>a.name!==skip),wa=window.BrickWorldAssets;
+    if(wa&&zone==='kerb')for(const e of wa.cityAssets())if(!OUTDOOR[e.id]&&e.id!==skip&&propAsset(e.id))out.push(propAsset(e.id));
     return out;
   }
   const rectsHit=(a,b)=>a[0]<b[0]+b[2]&&a[0]+a[2]>b[0]&&a[1]<b[1]+b[3]&&a[1]+a[3]>b[1];
@@ -396,12 +343,18 @@
     const cellsOk=(x,z,w,d,fn)=>{for(let zz=z;zz<z+d;zz++)for(let xx=x;xx<x+w;xx++)if(!fn(xx,zz))return false;return true;};   // TOUTES les cases de l'empreinte (plus d'échantillons : un prop ne déborde plus du trottoir)
     // pose l'asset si possible ; renvoie son pavé (ou null). La validité est identique dans tous les chunks : seul le propriétaire émet.
     function tryPut(a,x0,z0,f,variant,valid,placed,by){
-      const r=footRot(a,f),rw=r[0],rd=r[1],rect=[x0,z0,rw,rd];
+      if(!a)return null;
+      const r=footRot(a,f),rw=r[0],rd=r[1];
+      // Positions calculées sur la trame droite, puis déplacées avec la rue courbe.
+      const o=env.off(x0+rw/2-cix);x0+=env.off(z0+rd/2-ciz+o);z0+=o;
+      const rect=[x0,z0,rw,rd];
       if(placed.some(p=>rectsHit(p,rect)))return null;
       if(!cellsOk(x0,z0,rw,rd,valid))return null;
       if(doorBlocked(env,c,x0,z0,rw,rd))return null;
       placed.push(rect);
-      if(own(x0,z0,rw,rd)&&(tier===0||a.lod>0))emitAsset(ctx,a,variant,STREET_STYLE,f,x0,z0,wr,by===undefined?baseY:by,0);
+      // Les lumières ne s'allument que là où un poteau a réellement été posé.
+      if(a.id==='traffic_light'&&own(x0,z0,rw,rd))(window.BrickSignals=window.BrickSignals||new Set()).add(x0+','+z0);
+      if(own(x0,z0,rw,rd))emitAsset(ctx,a,variant,STREET_STYLE,f,x0,z0,wr,by===undefined?baseY:by,0);
       return rect;
     }
     const sidewalk=(ix,iz)=>env.sidewalk(ix,iz);
@@ -409,12 +362,13 @@
     const hs=(a,b,k)=>Math.floor(env.hash(a*977+c.gx*31,b*1013+c.gz*17,k)*4294967295)>>>0;
     for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++){
       const u0=cix+i*PI,v0=ciz+j*PI,rnd=prng(hs(i,j,3100)),placed=[];
-      const pickV=a=>a.pal[Math.floor(rnd()*a.pal.length)];
+      const pickV=a=>a&&a.pal[Math.floor(rnd()*a.pal.length)];
       // ---- angles du carrefour : feu tricolore au bord du trottoir, borne d'incendie ou poubelle côté façade ----
       for(const szn of[-1,1])for(const sxn of[-1,1]){
-        const tl=streetAsset('traffic_light'),r=footRot(tl,szn>0?0:2);   // positions paires : alignées sur la trame des tuiles 2x2 du trottoir
-        tryPut(tl,sxn>0?u0+CH+2:u0-CH-2-r[0],szn>0?v0+CH+2:v0-CH-2-r[1],szn>0?0:2,pickV(tl),sidewalk,placed,walkY);
-        const a=pickW(streetPool('corner'),rnd()),f=rnd()<.5?0:2,rr=footRot(a,f);
+        // Un feu par approche, face avant tournée vers les voitures qui arrivent (SE : sud, SO : ouest, NO : nord, NE : est).
+        const tl=propAsset('traffic_light'),tf=sxn>0?(szn>0?2:1):(szn>0?3:0),r=tl?footRot(tl,tf):[0,0];
+        tryPut(tl,sxn>0?u0+CH+2:u0-CH-2-r[0],szn>0?v0+CH+2:v0-CH-2-r[1],tf,pickV(tl),sidewalk,placed,walkY);
+        const a=pickW(streetPool('corner'),rnd()),f=rnd()<.5?0:2,rr=a?footRot(a,f):[0,0];
         tryPut(a,sxn>0?u0+HW-rr[0]:u0-HW,szn>0?v0+HW-rr[1]:v0-HW,f,pickV(a),sidewalk,placed,walkY);
       }
       // ---- les deux rues qui partent de ce carrefour (vers l'est : axe x ; vers le sud : axe z), côtés nord/ouest (−1) et sud/est (+1) ----
@@ -425,13 +379,14 @@
         for(let n=0;n<4;n++){
           const t=10+24*n+2*Math.floor(rnd()*2);                    // position le long de la rue (cases depuis le carrefour)
           const put1=(a,lane)=>{                                    // lane : 'kerb' (bord de chaussée) ou 'wall' (côté façade)
+            if(!a)return null;
             const f=frontF,r=footRot(a,f),rw=r[0],rd=r[1];let x0,z0;
             if(axis==='x'){x0=u0+HW+t;z0=lane==='kerb'?(s>0?v0+CH+2:v0-CH-2-rd):(s>0?v0+HW-rd:v0-HW);}
             else{z0=v0+HW+t;x0=lane==='kerb'?(s>0?u0+CH+2:u0-CH-2-rw):(s>0?u0+HW-rw:u0-HW);}
             return tryPut(a,x0,z0,f,pickV(a),sidewalk,placed,walkY);
           };
-          if(n===shelterAt){put1(streetAsset('bus_shelter'),'wall');continue;}
-          if(lampSlot(n))put1(streetAsset('street_lamp'),'kerb');
+          if(n===shelterAt){put1(propAsset('bus_shelter'),'wall');continue;}
+          if(lampSlot(n))put1(propAsset('street_lamp'),'kerb');
           else{const k=pickW(streetPool('kerb','street_lamp'),rnd());if(rnd()<.4)put1(k,'kerb');}   // mobilier d'appoint : plus rare, pour des trottoirs lisibles
           if(rnd()<.3){const w=pickW(streetPool('wall'),rnd());put1(w,'wall');}
         }
@@ -446,26 +401,27 @@
       const ground=(ix,iz)=>env.ground(c,ix,iz);
       const hit=r=>lots.some(l=>rectsHit([r[0]-2,r[1]-2,r[2]+4,r[3]+4],[l.x0,l.z0,l.w,l.d]));
       const put2=(a,x0,z0,f)=>{
+        if(!a)return null;
         const r=footRot(a,f),rect=[x0,z0,r[0],r[1]];
         if(x0<bx+1||z0<bz+1||x0+r[0]>bx+B-1||z0+r[1]>bz+B-1)return null;
         if(hit(rect))return null;
         return tryPut(a,x0,z0,f,a.pal[Math.floor(rnd()*a.pal.length)],ground,placed);
       };
       if(park){
-        const fo=CAT.fountain;put2(fo,bx+((B-10)>>1),bz+((B-10)>>1),0);
-        const zone=pool('park');
-        for(let q=0;q<46;q++){const a=pickW(zone,rnd()),f=Math.floor(rnd()*4),r=footRot(a,f);put2(a,bx+1+Math.floor(rnd()*(B-2-r[0])),bz+1+Math.floor(rnd()*(B-2-r[1])),f);}
+        const fo=propAsset('fountain');if(fo)put2(fo,bx+((B-fo.foot[0])>>1),bz+((B-fo.foot[1])>>1),0);
+        const zone=outdoorPool('park');
+        for(let q=0;zone.length&&q<46;q++){const a=pickW(zone,rnd()),f=Math.floor(rnd()*4),r=footRot(a,f);put2(a,bx+1+Math.floor(rnd()*(B-2-r[0])),bz+1+Math.floor(rnd()*(B-2-r[1])),f);}
       }else{
-        const tries=lots.pattern==='houses'||lots.pattern==='row'?16:9,zone=pool('garden');
-        for(let q=0;q<tries;q++){const a=pickW(zone,rnd()),f=Math.floor(rnd()*4),r=footRot(a,f);put2(a,bx+1+Math.floor(rnd()*(B-2-r[0])),bz+1+Math.floor(rnd()*(B-2-r[1])),f);}
+        const tries=lots.pattern==='houses'||lots.pattern==='row'?16:9,zone=outdoorPool('garden');
+        for(let q=0;zone.length&&q<tries;q++){const a=pickW(zone,rnd()),f=Math.floor(rnd()*4),r=footRot(a,f);put2(a,bx+1+Math.floor(rnd()*(B-2-r[0])),bz+1+Math.floor(rnd()*(B-2-r[1])),f);}
       }
     }
   }
   // Pose un asset isolé (outil, essais, constructions du joueur) : coordonnées monde, y = hauteur du sol
   function place(name,o,put,env){
-    const a=CAT[name];if(!a)throw new Error('[Props] asset inconnu : '+name);
+    const a=propAsset(name);if(!a)throw new Error('[Props] asset inconnu : '+name);
     const f=((o.facing||0)%4+4)%4,rnd=prng(o.seed||1),vr=o.variant||a.pal[Math.floor(rnd()*a.pal.length)];
     emitAsset({put,env,tc:GTC(),tier:0},a,vr,STREET_STYLE,f,Math.round(o.x),Math.round(o.z),(x,z)=>[x,z],o.y||0,0);
   }
-  window.BrickProps=Object.freeze({catalog:CAT,buildInterior,cityDecor,place,footRot});
+  window.BrickProps=Object.freeze({get catalog(){return Object.fromEntries(((window.BrickWorldAssets&&BrickWorldAssets.catalog.assets)||[]).map(a=>[a.id,propAsset(a.id)]).filter(e=>e[1]));},buildInterior,cityDecor,place,footRot});
 })();

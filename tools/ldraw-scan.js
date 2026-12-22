@@ -60,11 +60,11 @@
   // ---------- Primitives reconnues ----------
   const STUD_LEAVES=/^(stud|stud2|stud2a|stud6|stud6a|stud9|stud10|stud13|stud15|stud17)$/;   // tenon rond Ø12 (hauteur 4) : plein, ouvert, tronqué
   const AXLE_LEAF=/^axle$/;
-// Bibliothèque LDraw 2025-09 : les axes (3705, 3706…) ne sont plus un axle.dat étiré mais DEUX embouts biseautés axleend2.dat (un à chaque bout,
-// origine = bout de l'axe, fût vers +Y local) + un axlehol8.dat étiré (arêtes seules). La longueur de l'axe = distance entre les deux embouts.
-const AXLEEND_LEAF=/^axleend2$/;                                    // axe en croix, Y 0→1 (à l'échelle de la longueur)
-  const AXLEHOLE_LEAF=/^(axlehole|axlehol4|axlehol5|axl2hole|axl3hole|axl4hole)$/;
-const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un trou d'axe est tracé par ≥ 3 dents (engrenages coniques 6589…)        // trou d'axe, Y 0→1 (axlehol2/3/6/7/8/9 = simples arêtes décoratives)
+  // Bibliothèque LDraw 2025-09 : les axes (3705, 3706…) ne sont plus un axle.dat étiré mais DEUX embouts biseautés axleend2.dat (un à chaque bout,
+  // origine = bout de l'axe, fût vers +Y local) + un axlehol8.dat étiré (arêtes seules). La longueur de l'axe = distance entre les deux embouts.
+  const AXLEEND_LEAF=/^axleend2$/;                                    // axe en croix, Y 0→1 (à l'échelle de la longueur)
+  const AXLEHOLE_LEAF=/^(axlehole|axlehol4|axlehol5|axl2hole|axl3hole|axl4hole)$/;   // trou d'axe, Y 0→1 (axlehol2/3/6/7/8/9 = simples arêtes décoratives)
+  const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un trou d'axe est tracé par ≥ 3 dents (engrenages coniques 6589…)
   const PEGHOLE_LEAF=/^peghole$/;                              // lamage d'un trou de pion (ouverture), creuse vers +Y
   const OPEN_STUD_LEAF=/^stud2a?$/;                              // tenon OUVERT (alésage Ø8) : le creux situé derrière lui est décrit par un cylindre inversé (voir pockets)
   const POCKET_WALL_LEAF=/^\d-\dcyl[io]$/;                       // paroi cylindrique n/4 de tour ; inversée (INVERTNEXT) = face vers l'axe = creux
@@ -108,6 +108,20 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
   const HOLD_CYL_LEAF=/^(\d)-(\d+)cyl[ioc]$/;   // cyli / cylo, et cylc (cylindre fermé : hampe du 6123, poignée du 95199), face vers l'extérieur comme cyli
   const HOLD_RADIUS=4,HOLD_RADIUS_TOL=.25,HOLD_MIN_LENGTH=8,HOLD_MIN_COVERAGE=.7,HOLD_GRIP_RANGE=[12,64];
 
+  // ---------- PIVOTS GÉNÉRIQUES (charnières sans primitive clh) ----------
+  // Beaucoup de portes, volets et trappes LDraw n'utilisent pas les primitives clh* : leur charnière est faite de
+  //  · deux demi-pions cylindriques (n-mcyli, tour partiel) alignés, de part et d'autre de la pièce porteuse  → FOURCHE (`fork`, entrante)
+  //  · deux picots `bump*.dat` qui se font face sur une même droite, à la largeur des demi-pions            → DOIGT   (`finger`, sortant)
+  // Plutôt qu'un cas par pièce, on lit ces deux familles de formes dans la structure du .dat et on ne les apparie que si
+  // la LARGEUR coïncide (`span` : écart entre bouts de pions = écart entre picots) et si le picot tient dans le pion (rayon du picot ≤ rayon du pion).
+  const BUMP_LEAF=/^bump\d*$/,PIVOT_CYL_LEAF=/^(\d)-(\d+)cyl[io]$/;
+  const PIVOT_R_MIN=1.5,PIVOT_R_MAX=8,PIVOT_COVER=[.2,.9],PIVOT_LINE_TOL=.6,PIVOT_MIN_SPAN=8,PIVOT_MAX_SPAN=96,PIVOT_MAX_PAIRS=4;   // au-delà de PIVOT_MAX_PAIRS paires, c'est du décor (feuillage, tiges) et non une charnière
+  // ---------- PETITS TROUS / PICOTS (rayon < 4) ----------
+  // Tenons Ø12, barres Ø8 et axes ont leurs familles. Restent les micro-liaisons : picots `bump*.dat` (vitres, volets, languettes) et petits trous ronds
+  // (cylindre concave de rayon 1–3,5) dans lesquels ils s'enclenchent. Un picot / un trou isolé ne suffit pas à positionner une pièce ; on les lit donc PAR PAIRES
+  // (même sens, même plan, écart `span`) : la liaison est la paire entière, centrée, et il suffit que les écarts concordent à leur jeu près
+  // (jeu = 2 × (rayon du trou − rayon du picot)). Un trou traversant est utilisable par ses deux faces : une ouverture est émise pour chaque extrémité.
+  const SMALL_R=[1,3.5],SMALL_HOLE_MIN_DEPTH=1,SMALL_MAX_FEATURES=16,SMALL_MAX_PAIRS=8,SMALL_PAIR_SPAN=[6,140];
   const sameLine=(a,b)=>{
     const dot=a.axis[0]*b.axis[0]+a.axis[1]*b.axis[1]+a.axis[2]*b.axis[2];
     if(Math.abs(Math.abs(dot)-1)>1e-3)return false;
@@ -193,9 +207,121 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
     return best?best.dir:null;
   }
 
+  // Demi-pions convexes alignés → paires (fourche). Picots face à face → paires (doigt).
+  function findPivots(facets,nubs){
+    const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+    const lateral=(p,o,a)=>{const d=sub(p,o);return len(d.map((v,i)=>v-dot(d,a)*a[i]));};
+    // 1. facettes convexes → groupes (même droite, même rayon, même tronçon) ; leurs fractions de tour s'additionnent (2 quarts = 1 demi-pion)
+    const groups=[];
+    for(const f of facets){
+      if(!f.convex)continue;
+      const d=sub(f.p1,f.p0),L=len(d);if(L<1e-6)continue;
+      let axis=d.map(x=>x/L);
+      const firstNeg=axis.find(v=>Math.abs(v)>1e-6)<0;if(firstNeg)axis=axis.map(x=>-x);   // axe orienté de façon canonique
+      const s0=dot(f.p0,axis),s1=dot(f.p1,axis),lo=Math.min(s0,s1),hi=Math.max(s0,s1);
+      let g=groups.find(o=>Math.abs(dot(o.axis,axis))>.999&&Math.abs(o.r-f.r)<.1&&lateral(f.p0,o.origin,o.axis)<PIVOT_LINE_TOL&&Math.abs(o.lo-lo)<.3&&Math.abs(o.hi-hi)<.3);
+      if(!g){g={axis,origin:f.p0,r:f.r,lo,hi,frac:0,bulge:[0,0,0]};groups.push(g);}
+      g.frac+=f.frac;g.bulge=g.bulge.map((v,i)=>v+f.mid[i]*f.frac);
+    }
+    const pins=groups.filter(g=>g.frac>=PIVOT_COVER[0]&&g.frac<=PIVOT_COVER[1]&&len(g.bulge)>.05).map(g=>({...g,bulge:unit(g.bulge)}));
+    const pinPairs=[];
+    for(let i=0;i<pins.length;i++)for(let j=i+1;j<pins.length;j++){
+      const a=pins[i],b=pins[j];
+      if(Math.abs(dot(a.axis,b.axis))<.999||Math.abs(a.r-b.r)>.1||lateral(b.origin,a.origin,a.axis)>PIVOT_LINE_TOL||dot(a.bulge,b.bulge)<.9)continue;
+      const gap=Math.max(a.lo,b.lo)-Math.min(a.hi,b.hi);if(gap<2)continue;                 // deux pions distincts, séparés
+      if(Math.abs((a.hi-a.lo)-(b.hi-b.lo))>.5)continue;                                    // les deux pions d'une charnière sont identiques (symétrie)
+      const lo=Math.min(a.lo,b.lo),hi=Math.max(a.hi,b.hi),span=hi-lo;
+      if(span<PIVOT_MIN_SPAN||span>PIVOT_MAX_SPAN)continue;
+      const s=(lo+hi)/2-dot(a.origin,a.axis),center=a.origin.map((v,k)=>v+a.axis[k]*s);
+      pinPairs.push({kind:'pins',center,hingeAxis:a.axis,span,pinRadius:a.r,bulge:unit(a.bulge.map((v,k)=>v+b.bulge[k])),cover:a.frac});
+    }
+    // 2. picots qui se font face (même droite, sens opposés, même rayon)
+    const nubPairs=[];
+    for(let i=0;i<nubs.length;i++)for(let j=i+1;j<nubs.length;j++){
+      const a=nubs[i],b=nubs[j];
+      if(dot(a.axis,b.axis)>-.99||Math.abs(a.radius-b.radius)>.1)continue;
+      const d=sub(b.base,a.base),span=len(d);if(span<PIVOT_MIN_SPAN||span>PIVOT_MAX_SPAN)continue;
+      let h=d.map(x=>x/span);if(lateral(b.base,a.base,h)>PIVOT_LINE_TOL||Math.abs(dot(h,a.axis))<.99)continue;
+      const facing=dot(a.axis,h)>0;                                                          // true : les picots pointent l'un vers l'autre (languettes qui enserrent les pions)
+      if(!facing)continue;
+      if(h.find(v=>Math.abs(v)>1e-6)<0)h=h.map(x=>-x);
+      nubPairs.push({kind:'nubs',center:a.base.map((v,k)=>(v+b.base[k])/2),hingeAxis:h,span,nubRadius:a.radius});
+      a.hinge=b.hinge=true;                                                                // ces picots sont déjà pris par une charnière
+    }
+    const keepNubPairs=nubPairs.length<=PIVOT_MAX_PAIRS;
+    if(!keepNubPairs)nubs.forEach(n=>{n.hinge=false;});
+    return {pins:pinPairs.length<=PIVOT_MAX_PAIRS?pinPairs:[],nubs:keepNubPairs?nubPairs:[]};
+  }
+
+  // Picots (bump) et petits trous ronds → paires de même sens (ou éléments isolés s'il n'y a aucune paire).
+  function findSmallFits(nubs,holes){
+    const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+    const nubFeatures=nubs.filter(n=>!n.hinge).map(n=>({kind:'nub',pos:n.base.map((v,k)=>v+n.axis[k]*n.height),axis:n.axis,radius:n.radius,depth:n.height}));
+    const holeFeatures=[];
+    holes.forEach(h=>{
+      const d=sub(h.p1,h.p0),L=len(d);if(L<1e-6)return;const a=d.map(x=>x/L);
+      // trou traversant : une ouverture à chaque bout, axe sortant de la pièce ; profondeur = longueur du cylindre
+      holeFeatures.push({kind:'hole',pos:h.p0,axis:a.map(x=>-x),radius:h.r,depth:L});
+      holeFeatures.push({kind:'hole',pos:h.p1,axis:a,radius:h.r,depth:L});
+    });
+    const pairUp=list=>{
+      const pairs=[];
+      for(let i=0;i<list.length;i++)for(let j=i+1;j<list.length;j++){
+        const a=list[i],b=list[j];
+        if(dot(a.axis,b.axis)<.999||Math.abs(a.radius-b.radius)>.1)continue;
+        const d=sub(b.pos,a.pos),span=len(d);
+        if(span<SMALL_PAIR_SPAN[0]||span>SMALL_PAIR_SPAN[1]||Math.abs(dot(d,a.axis))>.3)continue;     // même plan d'ouverture
+        let line=d.map(x=>x/span);if(line.find(v=>Math.abs(v)>1e-6)<0)line=line.map(x=>-x);
+        pairs.push({kind:a.kind,pair:true,pos:a.pos.map((v,k)=>(v+b.pos[k])/2),axis:a.axis,lineAxis:line,span,radius:a.radius,depth:Math.min(a.depth,b.depth)});
+      }
+      return pairs;
+    };
+    const out=[];
+    [nubFeatures,holeFeatures].forEach(list=>{
+      if(!list.length||list.length>SMALL_MAX_FEATURES*2)return;                              // trop d'éléments : décor, pas une liaison
+      const pairs=pairUp(list);
+      if(pairs.length>SMALL_MAX_PAIRS)return;
+      if(pairs.length)out.push(...pairs);
+      else if(list.length<=SMALL_MAX_FEATURES&&list[0].kind==='nub')out.push(...list.map(f=>({...f,pair:false,lineAxis:null,span:0})));
+    });
+    return out;
+  }
+
+  // Direction « vers la masse » de la pièce, perpendiculaire à l'axe de charnière (et au bombé des pions s'il y en a), ramenée à l'axe principal le plus proche si l'écart est < 25°.
+  function bodyDirection(center,hingeAxis,bounds,bulge){
+    const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+    const fallback=Math.abs(hingeAxis[1])<.9?[0,-1,0]:[0,0,-1];
+    if(!bounds)return fallback;
+    let v=[0,1,2].map(i=>(bounds.min[i]+bounds.max[i])/2-center[i]);
+    const strip=axis=>{const k=dot(v,axis);v=v.map((x,i)=>x-k*axis[i]);};
+    strip(hingeAxis);if(bulge)strip(bulge);
+    if(len(v)<2)return null;
+    v=unit(v);
+    let best=null;
+    for(let i=0;i<3;i++)for(const sgn of [-1,1]){const e=[0,0,0];e[i]=sgn;const c=dot(v,e);if(!best||c>best.c)best={c,e};}
+    return best.c>=Math.cos(25*Math.PI/180)?best.e:v;
+  }
+
+  // Transforme les paires de pivots en connecteurs `finger` / `fork` (famille « charnière » de part-builder : pivotement libre autour de hingeAxis).
+  // Doigt (porte, volet) = sortant, axe = vers sa masse ; fourche (support) = entrante, axe opposé à la position FERMÉE du battant :
+  // le battant ferme dans le plan du mur d'où sortent les pions, donc perpendiculairement au bombé des pions.
+  function pivotConnectors(pivots,bounds){
+    const out=[];
+    (pivots&&pivots.nubs||[]).forEach(p=>{
+      const axis=bodyDirection(p.center,p.hingeAxis,bounds,null);if(!axis)return;
+      out.push({type:'finger',role:'output',hinge:true,pivot:true,hingeAxis:p.hingeAxis,position:p.center,axis,radius:p.nubRadius,nubRadius:p.nubRadius,span:p.span,depth:0,source:'pivot-nubs'});
+    });
+    (pivots&&pivots.pins||[]).forEach(p=>{
+      let body=bodyDirection(p.center,p.hingeAxis,bounds,p.bulge);
+      const axis=body?body.map(x=>-x):p.bulge;                                              // repli : battant ouvert, dans le prolongement du bombé
+      out.push({type:'fork',role:'input',hinge:true,pivot:true,hingeAxis:p.hingeAxis,position:p.center,axis,radius:p.pinRadius,pinRadius:p.pinRadius,span:p.span,depth:0,source:'pivot-pins'});
+    });
+    return out;
+  }
+
   async function scan(text,resolve,options={}){
     const maxDepth=options.maxDepth||14,cache=new Map(),bboxCache=new Map();
-    const pegholes=[],found=[],unknown=new Set(),teeth=new Map(),axleEnds=[],openStuds=[],pocketWalls=[],rodFacets=[],neckCylinders=[],holeWalls=[];
+    const pivotFacets=[],pivotNubs=[],smallHoles=[],pegholes=[],found=[],unknown=new Set(),teeth=new Map(),axleEnds=[],openStuds=[],pocketWalls=[],rodFacets=[],neckCylinders=[],holeWalls=[];
     const holdable=!!options.holdable,minBarLength=options.minBarLength||HOLD_MIN_LENGTH;
     let studCount=0;
 
@@ -236,6 +362,21 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
         const name=baseName(l.ref);
         const sy=len(dir(C,0,1,0));
         const flip=inv!==!!l.invert;                                  // face vers l'intérieur : nombre impair de INVERTNEXT sur le chemin (une matrice miroir ne change pas le côté physique)
+        if(BUMP_LEAF.test(name)){
+          // picot : rayon = échelle de la primitive (rayon 1), hauteur = 0,5 × échelle en Y ; il s'élève vers -Y local
+          const rx=len(dir(C,1,0,0)),rz=len(dir(C,0,0,1));
+          if(Math.abs(rx-rz)<.05&&rx>=.5&&rx<=6)pivotNubs.push({base:point(C,0,0,0),axis:unit(dir(C,0,-1,0)),radius:rx,height:.5*sy});
+          continue;
+        }
+        if(PIVOT_CYL_LEAF.test(name)){
+          const pm=PIVOT_CYL_LEAF.exec(name),rx=len(dir(C,1,0,0)),rz=len(dir(C,0,0,1)),turns=Number(pm[1])/Number(pm[2]);
+          if(turns===1&&Math.abs(rx-rz)<.05&&rx>=SMALL_R[0]&&rx<=SMALL_R[1]&&sy>=SMALL_HOLE_MIN_DEPTH&&name.endsWith('i')===flip)
+            smallHoles.push({p0:point(C,0,0,0),p1:point(C,0,1,0),r:rx,length:sy});   // cylindre plein tourné vers son axe = paroi d'un petit trou rond
+          if(Math.abs(rx-rz)<.05&&rx>=PIVOT_R_MIN&&rx<=PIVOT_R_MAX&&turns>0&&turns<1&&sy>=1){
+            const half=Math.PI*turns,mid=unit(dir(C,Math.cos(half),0,Math.sin(half)));   // direction du milieu de l'arc (les arcs LDraw partent de +X local vers +Z local)
+            pivotFacets.push({p0:point(C,0,0,0),p1:point(C,0,1,0),r:rx,frac:turns,mid,convex:(name.endsWith('i')!==flip)});
+          }
+        }
         if(HOLE_WALL_LEAF.test(name)&&Math.abs(len(dir(C,1,0,0))-HOLE_RADIUS)<HOLE_RADIUS_TOL&&Math.abs(len(dir(C,0,0,1))-HOLE_RADIUS)<HOLE_RADIUS_TOL&&((name.endsWith('i')===flip)))
           holeWalls.push({p0:point(C,0,0,0),p1:point(C,0,1,0)});   // face vers l'axe (cylo, ou cyli inversé) : paroi d'un alésage, pas une barre ; pas exclusif
         if(NECK_CYL_LEAF.test(name))neckCylinders.push({p0:point(C,0,0,0),p1:point(C,0,1,0),r:(len(dir(C,1,0,0))+len(dir(C,0,0,1)))/2});   // pas exclusif : sert seulement à orienter une boule 8-8sphe
@@ -398,13 +539,15 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
         position,axis,up:upFor(axis),radius:c.radius,diameter:c.radius*2,depth:Math.round((c.depth||0)*1e3)/1e3,confidence:2,undersideTube:!!c.undersideTube,fromSource:true,
         ...(c.holdable?{holdable:true,bar:c.bar,length:Math.round(c.length*1e3)/1e3}:{}),
         ...(c.hollow?{hollow:true,seat:Math.round((c.seat||0)*1e3)/1e3}:{}),
-        ...(c.ball?{ball:true,neck:Math.round((c.neck||0)*1e3)/1e3,source:c.source||name}:{source:c.source||name}),
+        ...(c.ball?{ball:true,neck:Math.round((c.neck||0)*1e3)/1e3,source:c.source||'scan'}:{source:c.source||'scan'}),
         ...(c.hinge?{hinge:true,hingeAxis:round(c.hingeAxis,1e3),up:round(c.hingeAxis,1e3)}:{})});
     });
     // Pions empilés sur une même droite et dans le même sens (ex. 6558 : confric6 + confric8) : seul le plus long a un sens physique.
     const kept=connectors.filter(c=>!c.rod||c.type!=='stud'||!connectors.some(o=>o!==c&&o.rod&&o.type==='stud'&&
       o.axis.every((v,i)=>Math.abs(v-c.axis[i])<1e-3)&&sameLine(o,c)&&(o.depth>c.depth+1e-6||(Math.abs(o.depth-c.depth)<=1e-6&&connectors.indexOf(o)<connectors.indexOf(c)))));
-    return {connectors:kept,unknown:[...unknown],studCount,bars:bars.map(b=>({id:b.id,start:round(b.start,1e3),end:round(b.end,1e3),center:round(b.center,1e3),axis:round(b.axis,1e3),length:Math.round(b.length*1e3)/1e3,radius:b.radius}))};
+    const pivots=findPivots(pivotFacets,pivotNubs);
+    pivots.small=findSmallFits(pivotNubs,smallHoles);
+    return {connectors:kept,pivots,unknown:[...unknown],studCount,bars:bars.map(b=>({id:b.id,start:round(b.start,1e3),end:round(b.end,1e3),center:round(b.center,1e3),axis:round(b.axis,1e3),length:Math.round(b.length*1e3)/1e3,radius:b.radius}))};
   }
 
   // ---------- Fusion avec l'analyse par maillage ----------
@@ -417,6 +560,26 @@ const AXLETOOTH_LEAF=/^axlehol6$/;                           // dent seule : un 
   const HOLE_ECHO_ZONE=6;   // LDU : hauteur du tenon (4) + marge
   const FAMILY=c=>c.type==='ball'?'ball':c.type==='bsocket'?'bsocket':c.type==='bar'?'bar':c.type==='axle'?'axle':c.type==='axlehole'?'axlehole':c.type==='stud'&&c.rod?'pin':c.type==='stud'?'stud':c.type==='socket'?'hole':null;
   function merge(analysis,result){
+    if(analysis&&result&&result.pivots){
+      // Pivots génériques (demi-pions / picots) : ajoutés d'abord, hors des filtres de fusion (ils n'ont pas d'écho dans le maillage).
+      const have=analysis.connectors||(analysis.connectors=[]);
+      pivotConnectors(result.pivots,analysis.bounds).forEach((c,i)=>{
+        const round3=v=>v.map(x=>Math.round(x*1e3)/1e3+0);
+        have.push({name:'src-'+c.type+'-pivot-'+i,face:'source',type:c.type,role:c.role,rod:false,hole:false,blind:false,
+          position:round3(c.position),axis:round3(c.axis),up:round3(c.hingeAxis),hinge:true,hingeAxis:round3(c.hingeAxis),pivot:true,
+          radius:c.radius,diameter:c.radius*2,depth:0,confidence:2,undersideTube:false,fromSource:true,source:c.source,
+          span:Math.round(c.span*1e3)/1e3,...(c.nubRadius?{nubRadius:c.nubRadius}:{}),...(c.pinRadius?{pinRadius:c.pinRadius}:{})});
+      });
+    }
+    if(analysis&&result&&result.pivots&&result.pivots.small&&result.pivots.small.length){
+      const have=analysis.connectors||(analysis.connectors=[]),r3=v=>v.map(x=>Math.round(x*1e3)/1e3+0);
+      result.pivots.small.forEach((f,i)=>{
+        const nub=f.kind==='nub',up=f.lineAxis||upFor(f.axis);
+        have.push({name:'src-'+(nub?'nub':'dimple')+(f.pair?'-pair-':'-')+i,face:'source',type:nub?'nub':'dimple',role:nub?'output':'input',rod:false,hole:!nub,blind:false,
+          position:r3(f.pos),axis:r3(f.axis),up:r3(up),radius:f.radius,diameter:f.radius*2,depth:Math.round(f.depth*1e3)/1e3,confidence:2,undersideTube:false,
+          fromSource:true,source:nub?'bump-nub':'small-hole',small:true,pair:!!f.pair,span:Math.round((f.span||0)*1e3)/1e3});
+      });
+    }
     if(!analysis||!result||!result.connectors.length)return analysis;
     // Creux lus dans un box5 : ignorés si le maillage a déjà un creux au même endroit (les pièces qui marchent ne changent pas).
     const seen=(s,m)=>m.type==='socket'&&m.role==='input'&&sameLine(s,m)&&s.axis.every((v,i)=>Math.abs(v-m.axis[i])<1e-3);

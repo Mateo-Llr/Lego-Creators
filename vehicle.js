@@ -1253,7 +1253,9 @@
     state.steerVisual+=(-state.steer*1.0-state.steerVisual)*Math.min(1,dt*14);
 
     const total=Math.min(.05,Math.max(0,dt)),steps=Math.min(8,Math.max(1,Math.ceil(total*120),Math.ceil(speed*total/.12))),h=total/steps;
-    for(let i=0;i<steps;i++)RB.step(b,h,state.world,wheelForces);
+    // Le trafic n'est pas un mur pour ce véhicule : traffic.js résout ces chocs avec transfert d'élan.
+    window.__vehicleStepping=true;
+    try{for(let i=0;i<steps;i++)RB.step(b,h,state.world,wheelForces);}finally{window.__vehicleStepping=false;}
     if(!Number.isFinite(b.pos[0]+b.pos[1]+b.pos[2]+b.q[0]+b.q[3])){exit();return;}   // garde-fou : ne jamais laisser un NaN contaminer la scène
     if(b.pos[1]<-30){b.pos[1]=20;b.v=[0,0,0];b.w=[0,0,0];}
     syncRoot();
@@ -1379,7 +1381,7 @@
 
     state.world=BrickBuilder.getWorld();
     const total=Math.min(.05,Math.max(0,dt)),steps=Math.min(8,Math.max(1,Math.ceil(total*120),Math.ceil(speedH*total/.12))),h=total/steps;
-    for(let i=0;i<steps;i++)RB.step(b,h,state.world,shipHook);
+    window.__vehicleStepping=true;try{for(let i=0;i<steps;i++)RB.step(b,h,state.world,shipHook);}finally{window.__vehicleStepping=false;}
     if(!Number.isFinite(b.pos[0]+b.pos[1]+b.pos[2]+b.q[0]+b.q[3])){exit(true);return;}   // garde-fou : jamais de NaN dans la scène
     if(b.pos[1]<-30){b.pos[1]=20;b.v=[0,0,0];b.w=[0,0,0];}
     if(b.pos[1]>SHIP.ceiling+4){b.pos[1]=SHIP.ceiling+4;if(b.v[1]>0)b.v[1]=0;}
@@ -1870,5 +1872,11 @@
     hz.speed=Math.hypot(b.v[0],b.v[2]);
     return [hz];
   }
-  window.VehicleSystem=Object.freeze({toggle,enter,exit:()=>exit(true),isFlying:()=>state.driving&&state.ship,canEnter,update,applyDriverPose,getHazards,cameraLead,isDriving:()=>state.driving,getSpec:()=>state.spec});
+  // Corps rigide du véhicule conduit, pour les chocs avec le trafic.
+  function getBody(){
+    if(!state.driving||!state.body||!state.root||!state.hitBox)return null;
+    return {body:state.body,root:state.root,hitBox:state.hitBox,forward:state.fwdLocal,objects:state.objects};
+  }
+  window.VehicleBody=getBody;   // accès direct : d'autres scripts recopient VehicleSystem et perdraient cette fonction
+  window.VehicleSystem=Object.freeze({getBody,toggle,enter,exit:()=>exit(true),isFlying:()=>state.driving&&state.ship,canEnter,update,applyDriverPose,getHazards,cameraLead,isDriving:()=>state.driving,getSpec:()=>state.spec});
 })();

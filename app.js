@@ -114,8 +114,7 @@ function setupFX(){
       swap('depthMaterial','depth');
       console.info('[Rendu] SSAO : three r'+THREE.REVISION+', passe de profondeur séparée : '+(ssao.depthMaterial?'oui':'non'));
     }
-    // La passe de normales du SSAO redessine TOUTE la scène une seconde fois. Au-delà de SSAO_SKIP_TIER (par défaut > 6,5 chunks, soit plus de
-    // 200 unités) l'occlusion ambiante est invisible (noyau de 2 unités, brume déjà présente) : ces chunks sont masqués pour cette passe seulement,
+    // La passe de normales du SSAO redessine TOUTE la scène une seconde fois. Au-delà de SSAO_SKIP_TIER (valeur actuelle 1 : tout ce qui est plus loin que le niveau de détail le plus proche ; 6,5 chunks = ancienne valeur) l'occlusion ambiante est invisible (noyau de 2 unités, brume déjà présente) : ces chunks sont masqués pour cette passe seulement,
     // ce qui retire des centaines d'appels de dessin. Leurs pixels sont traités comme le ciel (pas d'occlusion) ; l'image principale reste identique.
     // Mettre 1 pour gagner davantage (le terrain à pastilles « mid » perd alors aussi son occlusion), 99 pour désactiver.
     const SSAO_SKIP_TIER=1;
@@ -229,6 +228,7 @@ gl_FragColor=vec4(clamp(c,0.,1.),1.);}`});
     composer=null;
     window.__brickSSAONormalMaterial=null;
   }
+  window.__brickRecreateFX=function(){setupFX();};   // recréer le compositeur (nouveau renderer, nouveaux rendertargets) après un changement d'anti-aliasing
 }
 function resize(ratioChanged){   // ratioChanged : composer.setPixelRatio redimensionne déjà les cibles (avant : deux réallocations à chaque ajustement)
   renderer.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();
@@ -274,7 +274,7 @@ function saveWorldNow(){
 //  2) les pièces sont posées par tranches : dans une tranche, aucune image n'est dessinée entre deux pièces (les types sont en cache) ;
 //  3) flushSettle : l'équilibre de la structure est évalué une seule fois, ici, et non en pleine partie après le chargement.
 // L'ordre des pièces non chargées (orphanSpecs) reste celui de la sauvegarde. Progression : window.__worldLoadProgress = {done,total}.
-const RESTORE_SLICE=200;
+const RESTORE_SLICE=40;
 async function restoreParts(specs){
   const total=specs.length,failed=[];window.__worldLoadProgress={done:0,total};
   try{await BrickBuilder.preloadParts(specs.map(spec=>spec&&spec.id));}
@@ -316,7 +316,7 @@ async function restoreWorldSave(){
       }finally{BrickBuilder.holdSettle(false);}   // puis les pièces restées en l'air tombent
     }
     if(data.player&&[data.player.x,data.player.y,data.player.z].every(Number.isFinite)){pl.x=data.player.x;pl.y=data.player.y;pl.z=data.player.z;if(Number.isFinite(data.player.heading))pl.heading=data.player.heading;}
-    syncExtensionChunks(true);processChunkQueue(40);
+    syncExtensionChunks(true);
     lastWorldSave=JSON.stringify(data);
   }catch(error){console.warn('[Sauvegarde] Restauration partielle :',error);}
 }
@@ -326,7 +326,9 @@ if(window.BrickBuilder){
       window.__worldLoading=false;if(!worldReady&&typeof startRandomWorld==='function')partsReady.then(()=>startRandomWorld()).catch(()=>{});});   // secours : jamais de page sans monde
 }
 window.addEventListener('beforeunload',saveWorldNow);
-renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;   // ombres redessinées à la demande (1 image sur 2 si la machine peine)
+window.addEventListener('pagehide',saveWorldNow);   // iOS / PWA : beforeunload n'est pas déclenché de façon fiable
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')saveWorldNow();});   // requestAnimationFrame s'arrête en arrière-plan : la sauvegarde périodique (2 s) aussi
+renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;   // mise à jour manuelle : rafraîchie une image sur deux ; le réglage « ombres » de gfx-settings.js la coupe ou la réduit
 // Qualité FIXE (pas d'adaptatif qui floute l'écran)
   const PR_MAX=Math.min(devicePixelRatio,1.2);
   renderer.setPixelRatio(PR_MAX);
@@ -345,7 +347,7 @@ renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;   // om
   // ---------- Mouvement : inertie, course, saut variable, animations procédurales ----------
 // Le monde n'est plus généré qu'avec de vraies pièces LDraw (world-parts.js) : on attend leur chargement avant la première génération.
 const partsReady=window.WorldParts?WorldParts.ready():Promise.reject(new Error('world-parts.js non chargé'));
-function startRandomWorld(){generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(60);}
+function startRandomWorld(){generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);}
 partsReady.then(()=>{if(initialSeed===null)startRandomWorld();})
   .catch(error=>{window.__worldLoading=false;console.error('[Monde] Pièces LDraw indisponibles, monde non généré :',error);const el=document.getElementById('seed');if(el)el.textContent='Pièces LDraw introuvables : lancer node tools/fetch-parts.mjs';});
 const vel={x:0,z:0},lerpK=(r,dt)=>1-Math.exp(-r*dt);
@@ -469,7 +471,7 @@ function newWorld(){
   if(count>0&&!confirm('Créer un nouveau monde ?\nLes '+count+' pièces posées seront effacées (une copie de secours reste dans ce navigateur).'))return;
   try{const saved=localStorage.getItem(WORLD_SAVE_KEY);if(saved)localStorage.setItem(WORLD_SAVE_KEY+'.backup',saved);}catch(error){console.warn('[Sauvegarde] Copie de secours impossible :',error);}
   orphanSpecs.length=0;
-  if(window.VehicleSystem&&VehicleSystem.isDriving())VehicleSystem.exit();if(window.BrickBuilder)BrickBuilder.clear();generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);processChunkQueue(40);vel.x=vel.z=0;ST.camX=pl.x;ST.camY=pl.y+2.8+characterDimensions().offset;ST.camZ=pl.z;
+  if(window.VehicleSystem&&VehicleSystem.isDriving())VehicleSystem.exit();if(window.BrickBuilder)BrickBuilder.clear();generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);vel.x=vel.z=0;ST.camX=pl.x;ST.camY=pl.y+2.8+characterDimensions().offset;ST.camZ=pl.z;
 }
 // ---------- Caméra : bornes d'inclinaison et collision avec le décor ----------
 // cameraClearDistance() lance un rayon de la tête du personnage vers la position voulue de la caméra et renvoie la distance
@@ -594,6 +596,14 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   if(aimS>.001){   // mode tir : le bras armé se lève et suit l'inclinaison de la visée
     const aimX=Math.max(-2.0,Math.min(-.45,-Math.PI/2+pitch*.9))-Shooter.recoil*.18;
     arms[0].rotation.x+=(aimX-arms[0].rotation.x)*aimS;arms[0].rotation.z+=(0-arms[0].rotation.z)*aimS;
+  }
+  // Les items volumineux se portent comme un carton : les deux bras restent
+  // légèrement en avant et ne prennent jamais le balancement de la marche.
+  const heldDef=window.Inventory&&typeof Inventory.heldItem==='function'?Inventory.heldItem():null;
+  if(heldDef&&heldDef.carryStyle==='two-hand'){
+    const carryX=-0.86; // avant, mais légèrement plus bas : portage d'un carton volumineux
+    arms[0].rotation.set(carryX,0,-.10);
+    arms[1].rotation.set(carryX,0,.10);
   }
   if(typeof upperBody!=='undefined'&&!(window.VehicleSystem&&VehicleSystem.isDriving())){
     const punchTw=attackTime>0?Math.sin((1-attackTime/.28)*Math.PI)*.55:0;
@@ -738,26 +748,29 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   }
 
   syncWaterChunks();syncExtensionChunks();
-  processChunkQueue(dt>.040?1.5:(chunkQueue.length+waterQueue.length>180?7:chunkQueue.length+waterQueue.length>60?5:3.5));   // budget adaptatif : priorité à la construction du monde sans bloquer les images
+  // Streaming anti-saccades : ne lance aucun travail de chunk après une image déjà lente ;
+  // réduit le budget sur les images intermédiaires et laisse au plus 1 étape lourde sur les images rapides.
+  // Un chunk reste indivisible, mais on évite d'enchaîner terrain + objets + décor dans la même image.
+  processChunkQueue(dt>.028?0:(dt>.020?1.2:2.2));
   updateGhost();
   moneyUpdate(dt);
-  if(window.NPCs&&!window.__worldLoading)NPCs.update(dt);   // PNJ qui se promènent (npc.js)
+  if(window.NPCs&&!window.__worldLoading){const streamingBusy=chunkQueue.length>25||objectQueue.length>0||decorQueue.length>0||disposeQueue.length>0;NPCs.update(dt,streamingBusy);}   // simulation PNJ continue pendant le streaming ; apparitions et pathfinding sont différés
   frameN++;if((frameN&3)===0)updateStudVisibility();
-  // Rafraîchir la carte à chaque rendu : la lumière suit le joueur et les objets/chunks changent en déplacement.
-  // L’ancien délai de 1 à 3 images laissait des ombres périmées, visibles comme des apparitions/disparitions.
-  renderer.shadowMap.needsUpdate=true;
+  updateChunkFrustumVisibility();
+  // Les ombres dynamiques sont rafraîchies une image sur deux : la passe ne bloque plus chaque image.
+  if((frameN&1)===0)renderer.shadowMap.needsUpdate=true;
   // PERF : scene.updateMatrixWorld() visitait ~3 000 objets statiques par image pour ne rien faire (matrixAutoUpdate=false, aucun changement en attente).
   // On ne descend que dans les objets qui peuvent changer : même résultat, sans le parcours.
   if(scene.matrixWorldNeedsUpdate||scene.matrixAutoUpdate)scene.updateMatrixWorld();
-  else{const ch=scene.children;for(let i=0;i<ch.length;i++){const o=ch[i];if(o.matrixAutoUpdate||o.matrixWorldNeedsUpdate||o.children.length)o.updateMatrixWorld(false);}}
+  else{const ch=scene.children;for(let i=0;i<ch.length;i++){const o=ch[i];if(o.visible&&(o.matrixAutoUpdate||o.matrixWorldNeedsUpdate||(o.children.length&&!o.userData.__brickChunkRoot)))o.updateMatrixWorld(false);}}
   sceneMatricesFresh=true;   // unique mise à jour des matrices pour le rendu principal (voir core.js)
   if(composer&&useFX){
     try{composer.render(dt);}catch(e){composer=null;ui();renderer.render(scene,cam);}
-    // Machine lente (moyenne lissée sous ~28 i/s pendant plus de 2,5 s, hors chargement) : d'abord on retire le SSAO seul, puis, si
+    // Machine lente (moyenne lissée sous ~28 i/s pendant plus de 1,2 s après le démarrage, hors chargement) : d'abord on retire le SSAO seul, puis, si
     // cela ne suffit pas, tous les effets. Une machine rapide ne passe jamais ici. Réactiver « effets » repart du niveau complet.
-    if(gfxAuto&&ST.t>8&&!window.__worldLoading){
+    if(gfxAuto&&ST.t>1.5&&!window.__worldLoading){
       perfSlow=perfEma>.036?perfSlow+rawDt:Math.max(0,perfSlow-rawDt*2);
-      if(perfSlow>2.5){
+      if(perfSlow>1.2){
         perfSlow=0;perfEma=.025;
         if(fxApi&&fxApi.stage===0){fxApi.set(1);if(window.GFX)GFX.sync();console.info('[Rendu] machine lente : SSAO retiré (étalonnage conservé).');}
         else if(useFX){useFX=false;ui();console.info('[Rendu] machine lente : effets coupés.');}

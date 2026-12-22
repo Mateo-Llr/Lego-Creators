@@ -64,6 +64,8 @@
     ['3039.dat','Slope 2 x 2 45°',2,2,2*H,'slope'],
     ['3040b.dat','Slope 2 x 1 45°',2,1,2*H,'slope'],
     ['13548.dat','Slope curved 2 x 2',2,2,2*H,'slope'],
+    // Fenêtre 1x4x3 (hauteur 3 briques) - chargée comme pièce standard
+    ['60594.dat','Window 1 x 4 x 3',4,1,3*H],
     // Briques : reliefs de trois plates ou plus, avec empreintes variées.
     ['3006.dat','Brick 2 x 10',10,2,H],
     ['3007.dat','Brick 2 x 8',8,2,H],
@@ -74,6 +76,7 @@
     ['3008.dat','Brick 1 x 8',8,1,H],
     ['3009.dat','Brick 1 x 6',6,1,H],
     ['3010.dat','Brick 1 x 4',4,1,H],
+    ['15533.dat','Brick 1 x 4 with Embossed Bricks',4,1,H],
     ['3622.dat','Brick 1 x 3',3,1,H],
     ['3004.dat','Brick 1 x 2',2,1,H],
     ['3005.dat','Brick 1 x 1',1,1,H]
@@ -128,8 +131,9 @@
   // L'orientation d'origine des fichiers LDraw n'est pas supposée : elle est MESURÉE (face la plus découpée, normales inclinées),
   // puis la pièce est tournée d'un quart de tour autant de fois que nécessaire. Une pièce absente ou inattendue est simplement ignorée :
   // core.js retombe alors sur des briques lisses / un toit en gradins.
-  const MASONRY=['98283.dat','Brick masonry 1 x 2'];
-  const ROOF_PARTS=[['3040b.dat','Slope 2 x 1',1],['3039.dat','Slope 2 x 2',2],['3038.dat','Slope 2 x 3',3],['3037.dat','Slope 2 x 4',4]];   // [fichier, nom, largeur latérale]
+const MASONRY=['98283.dat','Brick masonry 1 x 2'];
+const EMBOSSED=['15533.dat','Brick embossed 1 x 4'];
+const ROOF_PARTS=[['3040b.dat','Slope 2 x 1',1],['3039.dat','Slope 2 x 2',2],['3038.dat','Slope 2 x 3',3],['3037.dat','Slope 2 x 4',4]];   // [fichier, nom, largeur latérale]
   const AXES={'+x':[1,0],'-x':[-1,0],'+z':[0,1],'-z':[0,-1]};
   const faceOf=(x,z)=>Math.abs(x)>=Math.abs(z)?(x>=0?'+x':'-x'):(z>=0?'+z':'-z');
   function turnTo(g,from,to){   // copie tournée autour de Y pour que la direction `from` devienne `to`
@@ -147,13 +151,16 @@
     const half={x:(bb.max.x-bb.min.x)/2,z:(bb.max.z-bb.min.z)/2},cnt={'+x':0,'-x':0,'+z':0,'-z':0};
     for(let i=0;i<pos.length;i+=9){
       const cx=(pos[i]+pos[i+3]+pos[i+6])/3,cz=(pos[i+2]+pos[i+5]+pos[i+8])/3,nx=nor[i],nz=nor[i+2];
-      if(nx>.95&&cx>half.x-.16)cnt['+x']++;
-      else if(nx<-.95&&-cx>half.x-.16)cnt['-x']++;
-      else if(nz>.95&&cz>half.z-.16)cnt['+z']++;
-      else if(nz<-.95&&-cz>half.z-.16)cnt['-z']++;
+      if(nx>.85&&cx>half.x-.25)cnt['+x']++;
+      else if(nx<-.85&&-cx>half.x-.25)cnt['-x']++;
+      else if(nz>.85&&cz>half.z-.25)cnt['+z']++;
+      else if(nz<-.85&&-cz>half.z-.25)cnt['-z']++;
     }
     const order=Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a]);
-    return cnt[order[0]]>=6&&cnt[order[0]]>=2*cnt[order[1]]?order[0]:null;
+    // Si les deux meilleures faces sont proches (symétrie), prendre la première
+    const best=order[0], second=order[1];
+    if(cnt[best]>=3&&(!second||cnt[best]>=1.2*cnt[second]||(cnt[best]===cnt[second]&&['+x','-x'].includes(best)))) return best;
+    return null;
   }
   function slopeFace(g){   // sens de descente de la pente : somme (pondérée par l'aire) des normales horizontales des faces inclinées
     const pos=g.attributes.position.array,nor=g.attributes.normal.array;let sx=0,sz=0;
@@ -182,6 +189,20 @@
       }
       if(ok===4)applied.push(MASONRY[1]);
     }catch(error){console.warn('[Monde] '+DIR+MASONRY[0]+' ('+MASONRY[1]+') ignorée :',error.message||error);}
+    // --- brique 1x4 à relief (15533) ---
+    try{
+      const g=await loadOnce(EMBOSSED[0]),face=reliefFace(g),s=sizeOf(g);
+      if(!face)throw new Error('face en relief introuvable');
+      const flat=Math.abs(s.x-4)<.15&&Math.abs(s.z-1)<.15||Math.abs(s.x-1)<.15&&Math.abs(s.z-4)<.15;
+      if(!flat||Math.abs(s.y-(H+STUD_H))>.1)throw new Error('dimensions inattendues '+s.toArray().map(v=>+v.toFixed(3)));
+      const long=s.x>s.z?'x':'z';
+      if(face[1]===long)throw new Error('le relief n’est pas sur un grand côté');
+      let ok=0;
+      for(const dir of Object.keys(AXES)){
+        const r=turnTo(g,face,dir);if(!r)continue;geoCache['EMBOSSED:'+dir]=r;ok++;
+      }
+      if(ok===4)applied.push(EMBOSSED[1]);
+    }catch(error){console.warn('[Monde] '+DIR+EMBOSSED[0]+' ('+EMBOSSED[1]+') ignorée :',error.message||error);}
     // --- encadrement de porte ---
     try{
       const g=await loadOnce(FRAME[0]),s=sizeOf(g);

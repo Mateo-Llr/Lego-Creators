@@ -206,11 +206,11 @@
     // objets racine hors chunks : ce sont eux qui s'ajoutent à CHAQUE passe (ombres, normales, image)
     if(typeof scene!=='undefined'){
       const own=new Set();
-      extensionChunks.forEach(c=>{(c.meshes||[]).forEach(m=>m&&own.add(m));(c.batches||[]).forEach(m=>m&&own.add(m));});
+      extensionChunks.forEach(c=>{if(c.root)own.add(c.root);(c.meshes||[]).forEach(m=>m&&own.add(m));(c.batches||[]).forEach(m=>m&&own.add(m));});
       const cats={};let total=0;
       const kids=scene.children;
       for(let i=0;i<kids.length;i++){
-        const o=kids[i];if(own.has(o)||!o.visible||o.isLight)continue;
+        const o=kids[i];if(own.has(o)||(o.userData&&o.userData.__brickChunkRoot)||!o.visible||o.isLight)continue;
         const key=o.userData&&o.userData.brick?'brique posée':o.isInstancedMesh?'instancié hors chunk':(o.name||o.type);
         o.traverse(m=>{
           if(!m.isMesh||!m.geometry)return;
@@ -223,6 +223,23 @@
         });
       }
       out.others=Object.keys(cats).map(k=>({name:k,...cats[k],mats:cats[k].mats.size})).sort((a,b)=>b.meshes-a.meshes).slice(0,5);
+      out.rootHeavy=[];
+      for(let i=0;i<kids.length;i++){
+        const o=kids[i];if(!o.visible||o.isLight||own.has(o)||(o.userData&&o.userData.__brickChunkRoot))continue;
+        let meshes=0,tri=0,materials=new Set(),shadows=0;
+        o.traverse(m=>{if(!m.isMesh||!m.geometry)return;meshes++;if(m.castShadow)shadows++;materials.add(m.material&&m.material.uuid);
+          const g=m.geometry;tri+=(g.index?g.index.count:(g.attributes.position?g.attributes.position.count:0))/3*(m.isInstancedMesh?m.count:1);});
+        if(meshes>=20){
+          const childStats=[];
+          for(const ch of o.children){let cm=0,ct=0,cs=0;ch.traverse(m=>{if(!m.isMesh||!m.geometry)return;cm++;if(m.castShadow)cs++;const g=m.geometry;ct+=(g.index?g.index.count:(g.attributes.position?g.attributes.position.count:0))/3*(m.isInstancedMesh?m.count:1);});
+            if(cm)childStats.push({name:ch.name||ch.type,meshes:cm,tri:Math.round(ct),shadows:cs,ud:Object.keys(ch.userData||{}).slice(0,4).join(','),tag:ch.userData&&ch.userData.isTrafficDriver?'conducteur':ch.userData&&ch.userData.isTrafficVehicle?'voiture IA':''});}
+          childStats.sort((a,b)=>b.tri-a.tri);
+          out.rootHeavy.push({name:o.name||o.type,uuid:o.uuid.slice(0,8),type:o.type,meshes,materials:materials.size,shadows,tri:Math.round(tri),children:o.children.length,tag:o.userData&&o.userData.isTrafficVehicle?'voiture IA':o.userData&&o.userData.isTrafficDriver?'conducteur':'',
+            x:+o.position.x.toFixed(1),y:+o.position.y.toFixed(1),z:+o.position.z.toFixed(1),userData:Object.keys(o.userData||{}).slice(0,8).join(','),
+            childTop:childStats.slice(0,4).map(c=>(c.tag?c.tag+'/':'')+c.name+':'+c.meshes+'m/'+num(c.tri)+'t/'+c.shadows+'s'+(c.ud?' ['+c.ud+']':'')).join(' | ')});
+        }
+      }
+      out.rootHeavy.sort((a,b)=>b.tri-a.tri);out.rootHeavy.length=Math.min(8,out.rootHeavy.length);
       out.othersTotal=total;
     }
     return out;
@@ -323,10 +340,13 @@
     const q=[];
     if(typeof extensionChunks!=='undefined')q.push(extensionChunks.size+' chunks');
     if(typeof chunkQueue!=='undefined')q.push('file '+chunkQueue.length);
+    if(typeof objectQueue!=='undefined')q.push('villes '+objectQueue.length);
     if(typeof decorQueue!=='undefined')q.push('décor '+decorQueue.length);
     if(typeof waterQueue!=='undefined')q.push('eau '+waterQueue.length);
     if(typeof disposeQueue!=='undefined')q.push('à libérer '+disposeQueue.length);
     L.push(q.join(' · '));
+    const lastTask=window.__brickLastChunkTask;
+    if(lastTask)L.push(span(C.dim,'  dernière étape : ')+lastTask.kind+' '+fmt(lastTask.ms,1)+' ms'+(lastTask.key?' · '+lastTask.key:'')+(lastTask.tier>=0?' · niv '+lastTask.tier:''));
     if(census){
       L.push(span(C.dim,' niveau        chunks  objets  visibles  tri dans le champ / total'));
       Object.keys(census.tiers).sort().forEach(k=>{const t=census.tiers[k];
@@ -336,6 +356,7 @@
       if(census.others){
         L.push(span(C.dim,'── Hors chunks, dans le champ : '+census.othersTotal+' appels de dessin PAR passe'));
         census.others.forEach(o=>L.push('  '+(o.name+'                          ').slice(0,26)+pad(o.meshes,4)+' maillages · '+pad(o.mats,3)+' matériaux · '+span(C.dim,o.cast+' ombres · '+num(o.tri)+' tri')));
+        if(census.rootHeavy)census.rootHeavy.forEach(o=>{L.push('  ROOT '+(o.tag?o.tag+' ':'')+o.name+' ['+o.uuid+'] '+o.meshes+' maillages · '+o.materials+' mat. · '+o.shadows+' ombres · '+num(o.tri)+' tri · '+o.children+' enfants · '+o.x+','+o.y+','+o.z);if(o.childTop)L.push('    enfants lourds : '+o.childTop);});
       }
     }
     // --- Mémoire

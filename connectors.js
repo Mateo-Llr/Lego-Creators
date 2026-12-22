@@ -21,6 +21,8 @@
   // Le point d'emboîtement est le centre de l'axe de charnière (là où les deux axes coïncident) ; `axis` = sens sortant du doigt (depuis la pièce), `hingeAxis` = axe de rotation
   // (perpendiculaire à `axis`), recopié dans `up` pour que connect() aligne les deux axes de charnière. La pièce reste libre de tourner autour de cet axe (voir part-builder : pivot).
   compatibleTypes.finger='fork';compatibleTypes.fork='finger';
+  // Micro-liaisons : picot (bump, `nub`, sortant) ↔ petit trou rond (`dimple`, entrant). Voir smallFit().
+  compatibleTypes.nub='dimple';compatibleTypes.dimple='nub';
   // Rotule (ball joint) : une boule (sortante) ne s'emboîte que dans une coque sphérique de même rayon (entrante). Le point d'emboîtement est le CENTRE de la boule ;
   // l'orientation autour de ce centre est libre (voir part-builder : molette = basculer, Maj + molette = tourner sur soi-même).
   function typesCompatible(first,second){
@@ -278,7 +280,7 @@
   // Recherche des vraies cavités de grille. La phase vient des tenons de la face opposée quand ils existent,
   // plutôt que du centre de la boîte englobante (important pour les pièces en équerre et asymétriques).
   function buildSockets(data,studs){
-    const {vertices,triangles,minimum,maximum}=data,result=[],PITCH=20,SAMPLE=2,RIM=15;
+    const {vertices,triangles,minimum,maximum}=data,result=[],RIM=RIM_DISTANCE;   // PITCH / RIM_DISTANCE : constantes du module (une seule source)
     const mod=v=>((v%PITCH)+PITCH)%PITCH;
     for(let axis=0;axis<3;axis++){
       const a1=(axis+1)%3,a2=(axis+2)%3;
@@ -1018,7 +1020,7 @@
         // JANTE : bord extérieur de la pièce (rayon ≈ rayon maximal) sur presque toute la largeur, avec une gorge juste en dessous (R-5 … R-0,8).
         // Les proportions écartent les pions (très longs), les engrenages et les plaques rondes (trop plats).
         // La gorge est centrée sur la largeur (les deux talons sont symétriques) : un tenon posé sur une face (brique ronde, plaque ronde) ne l'est pas.
-        const lip=outward.filter(e=>e.radius>=Math.max(MIN_WHEEL_RADIUS,reach*.9)&&bothEdges(e)&&e.hi-e.lo>=Math.max(5,axialSize*.65))[0];
+        const lip=outward.filter(e=>e.radius>=Math.max(MIN_WHEEL_RADIUS,reach*.9)&&bothEdges(e)&&fullWidth(e))[0];
         const midPlane=(minimum[axis]+maximum[axis])/2;
         // Une jante est ÉCHANCRÉE au milieu : dans le plan médian, la surface extérieure est plus basse que les talons. Une brique ronde, une plaque
         // ronde ou une bague gardent le même rayon sur toute la hauteur (leur paroi interne à R-2 imite la gorge, mais pas ce profil extérieur).
@@ -1572,8 +1574,37 @@
     // mesuré sur l'alésage du pneu. Les autres familles gardent la tolérance précise.
     return (first.type==='tyre'&&second.type==='rim')||(first.type==='rim'&&second.type==='tyre')?1.5:.25;
   }
+  // Pivots génériques (charnière lue dans le .dat : picots d'un battant ↔ demi-pions du support, voir ldraw-scan.js) : pas de rayon identique exigé,
+  // mais une LARGEUR identique (écart entre picots = écart entre bouts de pions) et un picot qui tient dans le pion (ni plus gros, ni trop petit).
+  function pivotFit(first,second){
+    const finger=first.type==='finger'?first:second,fork=first.type==='finger'?second:first;
+    const reasons=[];
+    if(!(first.pivot&&second.pivot)){reasons.push('charnière à primitives (clh) ≠ charnière à picots / demi-pions');return reasons;}
+    if(Math.abs((finger.span||0)-(fork.span||0))>1)reasons.push('largeurs différentes ('+(finger.span||0).toFixed(1)+' / '+(fork.span||0).toFixed(1)+' LDU entre picots / pions)');
+    const nub=finger.nubRadius||finger.radius,pin=fork.pinRadius||fork.radius;
+    if(nub>pin+.25)reasons.push('picot trop gros pour le pion ('+nub.toFixed(2)+' > '+pin.toFixed(2)+')');
+    else if(nub<pin*.6)reasons.push('picot trop petit pour le pion ('+nub.toFixed(2)+' / '+pin.toFixed(2)+')');
+    return reasons;
+  }
+  // Picot ↔ petit trou : le picot doit tenir dans le trou (rayon ≤ rayon du trou, pas plus petit que 60 %), et si la liaison est une PAIRE, les écarts doivent
+  // concorder au jeu près (2 × (rayon du trou − rayon du picot), plus 1 LDU de souplesse du picot) : 65 LDU entre picots dans 64 LDU entre trous de Ø5 passe avec des picots de Ø4.
+  function smallFit(first,second){
+    const nub=first.type==='nub'?first:second,hole=first.type==='nub'?second:first,reasons=[];
+    if(nub.radius>hole.radius+.25)reasons.push('picot trop gros pour le trou ('+nub.radius.toFixed(2)+' > '+hole.radius.toFixed(2)+')');
+    else if(nub.radius<hole.radius*.6)reasons.push('picot trop petit pour le trou ('+nub.radius.toFixed(2)+' / '+hole.radius.toFixed(2)+')');
+    if(!!nub.pair!==!!hole.pair)reasons.push(nub.pair?'paire de picots / trou isolé':'picot isolé / paire de trous');
+    else if(nub.pair){
+      const play=2*Math.max(0,hole.radius-nub.radius)+1.05;   // + 0,5 LDU par côté : un picot (bump) est une nervure qui s'écrase légèrement
+      if(Math.abs((nub.span||0)-(hole.span||0))>play)reasons.push('écarts différents ('+(nub.span||0).toFixed(1)+' entre picots / '+(hole.span||0).toFixed(1)+' entre trous, jeu '+play.toFixed(2)+')');
+    }
+    return reasons;
+  }
+  const isSmallFit=(a,b)=>(a.small||b.small)&&((a.type==='nub'&&b.type==='dimple')||(a.type==='dimple'&&b.type==='nub'));
+  const isPivotPair=(a,b)=>(a.pivot||b.pivot)&&((a.type==='finger'&&b.type==='fork')||(a.type==='fork'&&b.type==='finger'));
   function canConnect(first,second){
     const oppositeRoles=(first.role==='output'&&second.role==='input')||(first.role==='input'&&second.role==='output');
+    if(isSmallFit(first,second))return oppositeRoles&&smallFit(first,second).length===0;
+    if(isPivotPair(first,second))return oppositeRoles&&pivotFit(first,second).length===0;
     return oppositeRoles&&typesCompatible(first,second)&&Math.abs(first.radius-second.radius)<=radiusTolerance(first,second);
   }
 
@@ -1582,6 +1613,8 @@
     const reasons=[];
     if(first.role===second.role)reasons.push('deux connecteurs « '+first.role+' »');
     if(!typesCompatible(first,second))reasons.push('types incompatibles ('+first.type+' / '+second.type+')');
+    if(isSmallFit(first,second))return reasons.concat(smallFit(first,second));
+    if(isPivotPair(first,second))return reasons.concat(pivotFit(first,second));
     if(Math.abs(first.radius-second.radius)>radiusTolerance(first,second))reasons.push('rayons différents ('+first.radius.toFixed(3)+' / '+second.radius.toFixed(3)+')');
     return reasons;
   }
@@ -1589,7 +1622,7 @@
   // Un connecteur rond peut aussi s'emboîter dans l'interstice au centre
   // d'un carré de quatre tenons LEGO (pas de 20 LDU). Ces points virtuels
   // sont calculés depuis la géométrie des tenons : aucune pièce à référencer.
-  const GAP_PITCH=20,GAP_TOLERANCE=.35;
+  const GAP_PITCH=PITCH,GAP_TOLERANCE=.35;
   function interstitialStuds(connectors){
     const studs=connectors.filter(c=>c.type==='stud'&&c.role==='output'&&c.axis&&c.position);
     const virtual=[],seen=new Set();
