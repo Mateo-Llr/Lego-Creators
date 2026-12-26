@@ -695,13 +695,13 @@
     if(fpWas)window.setCharacterFirstPerson(false);
     const flags=[];const keep=o=>{if(o)flags.push([o,o.visible]);};
     keep(upperBody);
-    headModels.forEach(keep);hairGroups.forEach(keep);helmetGroups.forEach(keep);bodyModels.forEach(m=>keep(m.group));legModels.forEach(keep);neckModels.forEach(keep);keep(face);keep(backFace);
+    headModels.forEach(keep);hairGroups.forEach(keep);helmetGroups.forEach(keep);bodyModels.forEach(m=>keep(m.group));legModels.forEach(keep);neckModels.forEach(keep);keep(face);if(typeof backFace!=='undefined')keep(backFace);
     const hold=window.hudInvalidate,fpFlag=window.__fpVisual;
     let root;
     window.hudInvalidate=()=>{};window.__fpVisual=false;
     try{
       applyCharacterState(wanted);
-      face.visible=false;backFace.visible=false;
+      face.visible=false;if(typeof backFace!=='undefined')backFace.visible=false;
       // tête, torse et jambes du préréglage DOIVENT être visibles, eux et leurs parents (jusqu'à la figurine), et rattachés à celle-ci
       const must=[headModels.get(hi),bodyModels.get(ti).group,legModels.get(li)];if(neck)must.push(neck);
       must.forEach(part=>{

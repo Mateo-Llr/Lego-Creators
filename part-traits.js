@@ -20,6 +20,11 @@
 //                            `axis` = axe de rotation dans le repère du fichier .dat (ex. [0,0,1] = Z). À déclarer quand la roue est
 //                            aussi large que haute (nom « 8 x 8 » : largeur x diamètre) : la détection automatique prend alors le mauvais axe.
 //                            `radius` = rayon extérieur en LDU (pneu : à lire dans le .dat) ; sinon mesuré, avec un léger surplus.
+//   bike      {} | {hip:[x,y,z], legs:DEGRÉS} châssis de moto : deux roues en ligne, équilibre automatique, inclinaison en virage. L'avant est le -Z du .dat.
+//                            La pose du pilote est trouvée en
+//                            scannant le châssis (vehicle.js) ; `hip` (LDU, repère du .dat) et `legs` (0 = droites, 90 = horizontales) ne servent qu'à la forcer.
+//   handlebar {grips:[[x,y,z],[x,y,z]]}  guidon (avec steering) : les deux points où le pilote pose les mains.
+//   mount     {on:id, radius:LDU}  emplacement unique sur une autre pièce (carénage sur son châssis), désigné par le rayon de son connecteur.
 //   windscreen true         pare-brise : hitbox légèrement réduite pour compenser la voxelisation des pièces transparentes.
 //   steering  true | false   volant : poste de conduite d'un véhicule
 //   thruster  true | {power:nombre}
@@ -36,7 +41,7 @@
 //                            Pour ajouter une porte : lire son .dat, repérer l'axe du cylindre de charnière (ex. 1-4cyli à x=0, z=0) → {door:{pivot:[x,0,z]}}.
 //   connectors [{type,position,…}]  connecteurs ajoutés à la pièce, même format que le champ « connectors » de catalog.json
 //                            (type : stud, socket, bar, clip, wpin, whole, tyre, rim ; position en coordonnées LDraw, « mid » = milieu).
-//                            Ex. un pneu : {type:'tyre',position:['mid','mid','mid']} ; il se pose alors sur une jante qui porte un « rim ».
+//                            Ex. un pneu : {type:'tyre',position:['mid','mid','mid'],depth:0} ; il se pose alors sur une jante qui porte un « rim ».
 //
 // API (window.PartTraits) :
 //   get(pièce)          → traits figés ({} si aucun). `pièce` = identifiant ('6014b', '6014b.dat') ou objet posé (userData.partId)
@@ -52,6 +57,8 @@
   // ======================================================================
   //  LA FICHE : seul endroit à éditer
   // ======================================================================
+  // Moto : les deux sens d'un même axe, pour que la pièce s'emboîte quelle que soit son orientation de départ.
+  const both=(c,axis)=>[1,-1].map(s=>Object.assign({},c,{axis:axis.map(v=>v*s),depth:0}));
   const TRAITS={
     // ---- Roues (jantes, pneus, assemblages) : les préfixes couvrent 30285c01, 6014bc01, etc. ----
     '6014b*':{wheel:{axis:[0,0,1]}},
@@ -73,9 +80,23 @@
     "4720":{wheel:true},
     "55981":{wheel:true},
     // Jante 8 x 8 : aussi large que haute, l'axe (Z dans le .dat) ne se devine pas. Son connecteur « rim » reçoit le pneu.
-    '74967*':{wheel:{axis:[0,0,1]},connectors:[{type:'rim',position:['mid','mid','mid']}]},
+    // Son trou à encoche (« whole ») reçoit un pion de roue. Deux entrées : par le dos (+Z, sens normal) et par la face (-Z, sens utilisé
+    // par le modèle « Mini Smart Car »).
+    '74967*':{wheel:{axis:[0,0,1]},connectors:[
+      {type:'rim',position:['mid','mid','mid'],depth:0},
+      {type:'whole',position:[0,0,10],axis:[0,0,1],radius:4,depth:12},
+      {type:'whole',position:[0,0,-12],axis:[0,0,-1],radius:4,depth:12}
+    ]},
     // Pneu 8/40 x 8 : axe Z, rayon extérieur 18 LDU, alésage 10 LDU (= rayon par défaut d'un connecteur « tyre »).
-    '30028b*':{wheel:{axis:[0,0,1],radius:18},connectors:[{type:'tyre',position:['mid','mid','mid']}]},
+    '30028b*':{wheel:{axis:[0,0,1],radius:18},connectors:[{type:'tyre',position:['mid','mid','mid'],depth:0}]},
+
+    // Pneus et jantes des voitures du jeu qui n'avaient pas de fiche (le connecteur tyre / rim les relie entre eux).
+    '11209*':{wheel:true,connectors:[{type:'tyre',position:['mid','mid','mid'],depth:0}]},   // pneu 10/32 x 14
+    '89201*':{wheel:true,connectors:[{type:'tyre',position:['mid','mid','mid'],depth:0}]},   // pneu 14/26 x 18
+    '18977*':{wheel:true,connectors:[{type:'tyre',position:['mid','mid','mid'],depth:0}]},   // pneu 11.2/28 x 17.6
+    '55982*':{wheel:true,connectors:[{type:'rim',position:['mid','mid','mid'],depth:0}]},    // jante 14 x 18 à trou d'axe
+    '66727*':{wheel:true,connectors:[{type:'rim',position:['mid','mid','mid'],depth:0}]},    // jante 11 x 18
+    '18976*':{wheel:true,connectors:[{type:'rim',position:['mid','mid','mid'],depth:0}]},    // jante 11 x 18, disque ventilé
 
     // Pare-brise : leur hitbox voxelisée déborde légèrement sur les pièces du capot / de la cabine voisines.
     '57783':{windscreen:true},
@@ -95,7 +116,15 @@
     // ---- Volants ----
     '3829c01':{steering:true},
     '3829a':{steering:true},
-    '3828':{steering:true}
+    '3828':{steering:true},
+
+    // ---- Moto : châssis 18896, carénage 18895, guidon 30031, jantes 50862, pneus 50861 ----
+    '18896':{bike:{},connectors:[{type:'wpin',role:'output',position:[0,0,0],axis:[0,-1,0],up:[0,0,-1],radius:1.5,depth:0}]},   // reçoit le carénage
+    '18895':{mount:{on:'18896',radius:1.5},connectors:[{type:'whole',role:'input',position:[0,0,0],axis:[0,1,0],up:[0,0,-1],radius:1.5,depth:0}]},   // même origine que le châssis
+    '50862':{wheel:{axis:[0,0,1],radius:18},connectors:[
+      ...both({type:'rim',role:'output',position:[0,0,0],radius:18},[0,0,1])]},
+    '50861':{wheel:{axis:[0,0,1],radius:27}},
+    '30031':{steering:true,handlebar:{grips:[[-24,-14,8],[24,-14,8]]}}
   };
   // ======================================================================
 

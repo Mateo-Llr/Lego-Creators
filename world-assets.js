@@ -95,7 +95,13 @@
   // Un asset de ville dont un modèle n'était pas encore chargé n'apparaissait JAMAIS (le chunk était déjà construit) : on reconstruit le décor une fois les modèles prêts.
   function scheduleRefresh(){if(refreshTimer)return;refreshTimer=setTimeout(async()=>{refreshTimer=null;try{await prepareModels();}catch(_){}if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();},250);}
   async function reload(silent=false,force=false){if(loading)return loading;loading=(async()=>{try{const r=await fetch(ASSET_URL+'?v='+Date.now(),{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);const raw=await r.text();projectSig=hashStr(raw);
-      if(hasDraft&&!force)return false;
+      if(hasDraft&&!force){
+        const official=normalize(JSON.parse(raw)),known=new Set(catalog.assets.map(a=>a.id)),added=official.assets.filter(a=>!known.has(a.id));lastSignature=raw;
+        if(!added.length)return false;
+        catalog={version:Math.max(catalog.version,official.version),assets:catalog.assets.concat(added)};touch();
+        try{localStorage.setItem(LOCAL_KEY,JSON.stringify(catalog));}catch(e){console.warn('[Assets du monde] nouveaux assets ajoutes au brouillon, mais non sauvegardes :',e);}
+        statusText=added.length+' nouvel(s) asset(s) du projet ajoute(s) au brouillon.';failedModels.clear();await prepareModels();if(mounted)render();if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();return true;
+      }
       if(raw===lastSignature&&!force)return false;
       catalog=normalize(JSON.parse(raw));touch();lastSignature=raw;failedModels.clear();if(force){dropDraft();statusText='Catalogue du projet rechargé.';}await prepareModels();if(!silent)console.info('[Assets du monde] catalogue actualisé :',catalog.assets.length);if(mounted)render();if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();return true;}catch(e){if(!silent||!projectSig)console.warn('[Assets du monde] '+ASSET_URL+' illisible :',e.message);if(!projectSig&&!hasDraft){statusText='catalog.json est introuvable ou invalide : aucun prop chargé.';if(mounted)render();}return false;}})();try{return await loading;}finally{loading=null;}}
   // Listes dérivées du catalogue : calculées une fois par version, pas à chaque emplacement du monde.
@@ -259,18 +265,29 @@
     if(tag)Object.assign(mesh.userData,tag);
     BrickWorldAddMesh(mesh,x,y,z);return mesh;
   }
+  // Feux : les trois lentilles (transparentes dans le catalogue) sont posées en plastique opaque FONCÉ, avec le rendu normal des
+  // briques. On retient leur emplacement pour que traffic.js y pose la couleur VIVE de la lentille allumée.
+  const SIGNAL_LENSES={   // couleur dans le catalogue → état (0 vert, 1 orange, 2 rouge), éteinte, allumée
+    0x56E646:{state:0,off:'Dark Green',on:'Bright Green'},
+    0xF5CD2F:{state:1,off:'Dark Orange',on:'Yellow'},
+    0xC91A09:{state:2,off:'Dark Red',on:'Red'}};
+  function signalEntries(cx,cz,f,entries){
+    if(typeof Palette==='undefined')return entries;
+    const lenses=[],out=entries.map(e=>{
+      const l=SIGNAL_LENSES[e[6]];if(!l)return e;
+      lenses.push({x:e[3],y:e[4],z:e[5],state:l.state,color:Palette.hex(l.on),geo:geoCache[e[8]]});
+      const dark=e.slice();dark[6]=Palette.hex(l.off);return dark;
+    });
+    (window.BrickSignalLenses=window.BrickSignalLenses||new Map()).set(cx+','+cz,{x:cx,z:cz,f,seed,lenses});
+    return out;
+  }
   function emitCityInner(view,X,Z,f,baseY,tier,put,env){
     const asset=view.asset||view,[fw,fd]=footOf(asset),k=((f|0)%4+4)%4,rw=k&1?fd:fw,rd=k&1?fw:fd,cx=X+rw/2,cz=Z+rd/2,P=env.P,H=env.H;
     const snapH=h=>Math.abs(h-P)<1e-6?P:Math.abs(h-H)<1e-6?H:h;
-    // Au loin, les petits objets (moins de 4 tenons de haut) ne sont plus posés : invisibles à cette distance, mais coûteux en nombre.
-    if(tier>=2){
-      const tall=asset.specs&&asset.specs.length?heightOf(asset.id)*.4:asset.parts.reduce((m,p)=>Math.max(m,p.y+p.h*(p.repeat||1)),0);
-      if(tall>0&&tall<4)return;
-    }
     if(asset.specs&&asset.specs.length){
       const turn=(4-k)%4,draw=specEntries(asset,cx,baseY,cz,turn,tier||0);
       if(!draw){if(specPending(asset)||!builderReady)scheduleRefresh();return;}
-      putEntries(draw,put);
+      putEntries(asset.id==='traffic_light'?signalEntries(cx,cz,k,draw):draw,put);
       if(!tier&&window.BrickWorldAddCollider)addColliders(specEntries(asset,cx,baseY,cz,turn));
       return;
     }
@@ -420,6 +437,21 @@
   const pickFile=cb=>{const i=document.createElement('input');i.type='file';i.accept='.json,application/json';i.onchange=()=>{if(i.files[0])cb(i.files[0]);};i.click();};
   // Miniatures : même moteur que la bibliothèque du joueur, une à la fois.
   const thumbs=new Map();let thumbChain=Promise.resolve(),observer=null;
+  const CATEGORY_KEY='brickworld.worldAssets.categories.v1';
+  const CATEGORY_NAMES={ville:'Ville','forêt':'Forêt',meuble:'Meubles',magasin:'Magasins'};
+  let categoryOpen=null;
+  function categoryState(){
+    if(categoryOpen)return categoryOpen;
+    try{categoryOpen=JSON.parse(localStorage.getItem(CATEGORY_KEY))||{};}catch(_){categoryOpen={};}
+    return categoryOpen;
+  }
+  function categoryFor(a){
+    const tag=(a.tags||[]).find(t=>String(t).trim());
+    if(!tag)return'Autres';
+    const key=String(tag).trim().toLocaleLowerCase();
+    return CATEGORY_NAMES[key]||key[0].toLocaleUpperCase()+key.slice(1);
+  }
+  function saveCategoryState(){try{localStorage.setItem(CATEGORY_KEY,JSON.stringify(categoryState()));}catch(_){}}
   function thumbOf(a){
     const key=hashStr(JSON.stringify([a.specs,a.parts]));
     if(!thumbs.has(key)){
@@ -438,10 +470,18 @@
     const mk=(tag,cls,text,parent)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;if(parent)parent.append(e);return e;};
     const btn=(parent,label,cls,fn)=>{const b=mk('button',cls,label,parent);b.type='button';b.onclick=fn;return b;};
     if(barStatus&&statusText!==shownStatus)barStatus.textContent=shownStatus=statusText;
-    const list=mk('div','library-list lib-grid',null,root);
+    const groups=new Map([['Ville',[]],['Forêt',[]],['Meubles',[]],['Magasins',[]],['Autres',[]]]);
+    catalog.assets.forEach(a=>{const name=categoryFor(a);if(!groups.has(name))groups.set(name,[]);groups.get(name).push(a);});
     observer='IntersectionObserver' in window?new IntersectionObserver(entries=>entries.forEach(en=>{if(en.isIntersecting){observer.unobserve(en.target);en.target._load();}}),{rootMargin:'160px'}):null;
-    if(!catalog.assets.length)mk('p','library-empty lib-wide','Aucun asset dans le catalogue.',list);
-    catalog.assets.forEach(a=>{
+    if(!catalog.assets.length)mk('p','library-empty lib-wide','Aucun asset dans le catalogue.',root);
+    for(const [category,assets] of groups){
+      if(!assets.length)continue;
+      const section=mk('details','wa-category',null,root),state=categoryState();section.open=state[category]!==false;
+      const summary=mk('summary','wa-category-summary',null,section);
+      mk('span','wa-category-name',category,summary);mk('span','wa-category-count',String(assets.length),summary);
+      section.addEventListener('toggle',()=>{categoryState()[category]=section.open;saveCategoryState();});
+      const list=mk('div','library-list lib-grid wa-category-grid',null,section);
+      assets.forEach(a=>{
       const card=mk('article','lib-card',null,list),thumb=mk('div','lib-thumb',null,card),ph=mk('span','lib-ph','▦',thumb);
       const n=a.specs&&a.specs.length?a.specs.length:a.parts.length;
       mk('span','lib-badge',n+(n>1?' briques':' brique'),thumb);
@@ -458,7 +498,8 @@
         const img=document.createElement('img');img.className='lib-img';img.alt='';img.src=url;img.onload=()=>ph.replaceWith(img);
       });
       if(observer)observer.observe(card);else card._load();
-    });
+      });
+    }
   }
   // Boutons généraux du catalogue : créés une seule fois, dans la barre fixe du menu.
   function mountActions(bar){
@@ -473,7 +514,8 @@
     add('Recharger le projet',()=>{if(!hasDraft||confirm('Abandonner les modifications non publiées et recharger catalog.json ?'))reload(false,true);});
   }
   function mount(host,actions){if(!host||mounted)return;mounted=true;root=document.createElement('section');root.className='world-assets-tools';host.append(root);mountActions(actions||host);
-    if(restoreDraft())prepareModels().then(()=>{render();if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();});
+    if(!document.getElementById('worldAssetsCategoriesStyle')){const style=document.createElement('style');style.id='worldAssetsCategoriesStyle';style.textContent=`#buildPanel .wa-category{display:block;width:100%;margin:0 0 9px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.035)}#buildPanel .wa-category-summary{display:flex;align-items:center;gap:8px;min-height:38px;padding:0 10px;cursor:pointer;list-style:none;user-select:none;background:rgba(96,116,161,.3);color:#fff}#buildPanel .wa-category-summary::-webkit-details-marker{display:none}#buildPanel .wa-category-name{flex:1;font-weight:700;letter-spacing:.03em}#buildPanel .wa-category-name:before{content:'▸';display:inline-block;margin-right:8px;transition:transform .15s}#buildPanel .wa-category[open] .wa-category-name:before{transform:rotate(90deg)}#buildPanel .wa-category-count{min-width:22px;padding:2px 6px;border-radius:10px;background:rgba(0,0,0,.24);text-align:center;font-size:11px}#buildPanel .wa-category-grid{padding:8px!important;margin:0!important}`;document.head.append(style);}
+    if(restoreDraft()){prepareModels().then(()=>{render();if(window.BrickWorldRefreshDecor)window.BrickWorldRefreshDecor();});reload(true);}
     render();
     if(canWrite)handleStore('readonly',st=>st.get('project')).then(h=>{if(h)projectDir=h;});
   }

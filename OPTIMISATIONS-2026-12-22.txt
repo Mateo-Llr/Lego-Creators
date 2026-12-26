@@ -1,0 +1,35 @@
+Correctifs appliqués — 22/12/2026
+
+1) animals.js
+- Résolution des dépendances LDraw par type de fichier : primitives dans p/, sous-pièces s/ dans parts/s/, pièces numérotées dans parts/.
+- Cache des lectures normalisé (minuscules + séparateurs), pour mutualiser les demandes identiques.
+- Réduit les requêtes 404 de recherche qui polluaient la console sans être de véritables erreurs de modèle.
+
+2) palette.js et inventory.js
+- Recherche des pièces locales dans assets/tiles/ avant les dossiers génériques. La pièce 3022 et les autres pièces du monde sont déjà stockées dans assets/tiles/.
+- Évite les essais inutiles vers assets/items/ pour les pièces du catalogue du monde.
+
+3) part-builder.js
+- Retrait de l'appel à SeatSolver.applyKnownSeats, méthode absente de l'API réelle de seat-solver.js.
+- Le solveur conserve ses fonctions solve(), registerSeat() et autoSeat(). Le correctif retire l'avertissement trompeur, sans prétendre activer des couples de pièces prédéfinis qui ne sont pas déclarés.
+
+4) index.html
+- Versions d'URL mises à jour pour forcer le navigateur à recharger les scripts modifiés.
+
+Vérifications
+- node --check réussi sur tous les fichiers JavaScript du projet.
+- Diagnostic LDraw de la pièce 3022 : dépendances locales complètes.
+- Le test intégré du scanner s'exécute ; 6 tests de pièces réelles échouent et 5 sont ignorés dans cet environnement, car le module Three.js n'est pas installé pour les tests Node. Les fixtures autonomes passent.
+
+Limites connues
+- Le journal fourni ne contient pas d'exception JavaScript non interceptée. Il contient surtout des 404 de recherche, des diagnostics de construction et des alertes de tâches synchrones lentes.
+- Les pics de 117 à 521 ms pendant la génération du mobilier urbain nécessitent un profilage dans le navigateur et une refonte incrémentale de BrickProps.cityDecor pour être découpés entre plusieurs images. Ce correctif n'a pas réduit la densité du décor ni dégradé la qualité visuelle.
+- Les performances finales doivent être mesurées dans le navigateur sur le même appareil et dans la même zone du monde ; elles ne peuvent pas être garanties par une vérification statique.
+
+
+5) core.js — couverture visuelle des LOD lointains
+- Le niveau horizon génère désormais aussi les objets du monde (maisons, arbres, cactus) au lieu de les désactiver.
+- Les bâtiments à l'horizon sont représentés par deux volumes simples (façade + toit), sans fenêtres, intérieurs ni auvents.
+- Les éléments restent agrégés dans le maillage lointain du chunk ; pas de mesh/draw call par maison.
+- La cellule de simplification horizon passe à 4 pour réduire davantage le coût du maillage fusionné.
+- Les props de ville restent générés via la voie existante et agrégés au niveau chunk.

@@ -1,0 +1,14 @@
+CORRECTIF LoD — 22/12/2026
+
+- clusterSteps() ne supprime plus les triangles dégénérés après regroupement des sommets.
+  Lorsqu'une face serait effacée, elle est conservée avec ses trois sommets d'origine :
+  cela évite les trous dans les façades, les arbres, les toitures et le relief.
+- Réduction de la taille des cellules de fusion pour les niveaux lointains :
+  far 1.5, distant 2, horizon 3, ultra 4 (au lieu de 2, 3, 8 et 16).
+  La simplification reste progressive, mais évite de faire disparaître des pans entiers
+  de surfaces et limite les déformations des silhouettes.
+- Aucun changement aux pièces détaillées, collisions, construction du joueur ou modèles sources.
+- Vérification syntaxique JavaScript : node --check core.js OK.
+
+À contrôler en jeu : comparer les chunks de forêt, les maisons et le relief aux transitions
+far/distant/horizon/ultra, notamment lors d'un déplacement rapide et à différentes hauteurs de caméra.

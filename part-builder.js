@@ -210,6 +210,91 @@ const RigidBody=(()=>{
   // Équilibre différé : regroupe les évaluations (une rafale de pièces distantes ne déclenche qu'un seul calcul) ;
   // holdSettle(true/false) la suspend pendant une restauration pour ne pas faire tomber une structure à moitié chargée.
   let settleTimer=0,settleHold=0,settlePending=false;
+  // ======================= Annuler / rétablir (Ctrl+Z, Ctrl+Y ou Ctrl+Maj+Z) =======================
+  // Chaque étape ne retient que les pièces modifiées par le joueur : les autres (multijoueur) ne sont pas touchées.
+  const HIST_MAX=100,undoStack=[],redoStack=[];
+  let histBefore=null,histTime=0,histAsync=0,histRunning=false,histEpoch=0;
+  const histUid=o=>String(o.userData.remoteId||o.userData.placementId||'');
+  const histEntry=(o,matrix)=>({id:o.userData.partId,color:o.userData.partColor||0xffffff,matrix});
+  function histSnap(){
+    const map=new Map();
+    placed.forEach(o=>{o.updateWorldMatrix(true,false);map.set(histUid(o),histEntry(o,(o.userData.creature?crRestMatrix(o):o.matrixWorld).toArray()));});
+    if(grab)grab.members.forEach(m=>{if(!m.removed)map.set(histUid(m.object),histEntry(m.object,m.orig.slice()));});
+    return map;
+  }
+  const histStable=()=>!grab&&!grabBusy&&!histAsync&&!slideDrag&&!pivotDrag&&!ballDrag&&!settlePending&&!settleTimer&&!fallingAssemblies.size&&!remotePending.size;
+  const histSame=(a,b)=>!!a&&!!b&&a.matrix.every((v,i)=>Math.abs(v-b.matrix[i])<1e-3);
+  function histCommit(){
+    if(!histBefore||histRunning||!histStable())return;
+    const after=histSnap(),op=new Map();
+    histBefore.forEach((a,uid)=>{const b=after.get(uid);if(!histSame(a,b))op.set(uid,[a,b||null]);});
+    after.forEach((b,uid)=>{if(!histBefore.has(uid))op.set(uid,[null,b]);});
+    histBefore=null;
+    if(!op.size)return;
+    undoStack.push(op);if(undoStack.length>HIST_MAX)undoStack.shift();
+    redoStack.length=0;
+  }
+  // À appeler AVANT une action du joueur. Les crans de molette rapprochés forment une seule étape.
+  function histMark(newStep){
+    if(histRunning)return;
+    const now=performance.now();
+    if(newStep||now-histTime>500)histCommit();
+    if(!histBefore)histBefore=histSnap();
+    histTime=now;
+  }
+  function histReset(){undoStack.length=redoStack.length=0;histBefore=null;histEpoch++;}
+  async function histApply(redo){
+    if(histRunning)return;
+    if(!histStable()){buildHint('Attends la fin du mouvement',1200);return;}
+    histCommit();
+    const from=redo?redoStack:undoStack,to=redo?undoStack:redoStack,op=from.pop();
+    if(!op){buildHint(redo?'Rien à rétablir':'Rien à annuler',1200);return;}
+    histRunning=true;const epoch=histEpoch;
+    try{
+      const templates=new Map();
+      for(const pair of op.values()){const t=pair[redo?1:0];if(t&&!templates.has(t.id))templates.set(t.id,await loadPart(t.id));}
+      if(epoch!==histEpoch)return;                  // partie vidée pendant le chargement
+      if(!histStable()){from.push(op);return;}
+      const current=new Map();placed.forEach((o,key)=>current.set(histUid(o),[key,o]));
+      for(const [uid,pair] of [...op]){
+        const target=pair[redo?1:0],found=current.get(uid);
+        let object=found&&found[1];
+        if(object&&(object.userData.creature||object.parent!==scene))continue;
+        if(!target){if(object){placed.delete(found[0]);disposeObject(object);}continue;}
+        const created=!object;
+        if(created){
+          // Nouvel identifiant : en multijoueur, celui d'une pièce supprimée est refusé par les autres joueurs.
+          const fresh='p'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+          object=clonePart(templates.get(target.id),target.color,false);
+          Object.assign(object.userData,{partColor:target.color,placementId:fresh,partPlacement:true});
+          for(const step of [op,...undoStack,...redoStack])if(step.has(uid)){step.set(fresh,step.get(uid));step.delete(uid);}
+        }
+        object.matrix.fromArray(target.matrix);
+        object.matrix.decompose(object.position,object.quaternion,object.scale);
+        object.matrixAutoUpdate=true;
+        if(created){scene.add(object);placed.set(object.userData.placementId,object);}
+        object.updateMatrixWorld(true);
+        placedCollisionData.delete(object);placedDataFor(object);   // recalcul obligatoire : l'ancien cache garde la position d'avant l'annulation
+      }
+      to.push(op);
+      placementRevision++;lastCandidate=null;lastGhostState='';lastGhostUpdate=0;
+      settleSoon(60);
+      buildHint(redo?'Action rétablie':'Action annulée',1000);
+    }catch(error){from.push(op);console.error('[Construction] annulation impossible :',error);}
+    finally{histRunning=false;}
+  }
+  setInterval(()=>{if(performance.now()-histTime>500)histCommit();},250);
+  // Enregistrés avant les autres écouteurs : l'état est mémorisé avant tout déplacement à la molette.
+  window.addEventListener('wheel',()=>{if(typeof build!=='undefined'&&build&&placed.size&&!pendingAssembly)histMark(false);},{capture:true,passive:true});
+  window.addEventListener('pointerdown',e=>{if(e.button===1&&typeof build!=='undefined'&&build)histMark(true);},true);
+  window.addEventListener('keydown',e=>{
+    if(!(e.ctrlKey||e.metaKey)||e.altKey||typeof build==='undefined'||!build)return;
+    const t=e.target;if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.isContentEditable))return;
+    const key=String(e.key||'').toLowerCase();
+    if(key!=='z'&&key!=='y')return;
+    e.preventDefault();e.stopImmediatePropagation();   // sinon Z ferait aussi avancer le personnage
+    histApply(key==='y'||e.shiftKey);
+  },true);
   function settleSoon(delay){
     if(settleHold>0){settlePending=true;return;}
     clearTimeout(settleTimer);
@@ -539,7 +624,20 @@ const RigidBody=(()=>{
     }catch(error){console.warn('[Construction] longueur d\u2019axe non lue dans le .dat pour '+entry.name+' :',error&&error.message||error);}
   }
 
+  // Pions lisses dont la fente trompe l'analyse de la forme (bout long non reconnu, intérieur de la fente lu comme des « trous ») :
+  // toute la longueur reçoit des pièces. Demi-longueur en LDU, l'axe du pion est l'axe X du .dat.
+  const SMOOTH_PINS={'6558':30};
+  function fixSmoothPin(analysis,entry){
+    const half=SMOOTH_PINS[String(entry&&entry.id)];
+    if(!half)return;
+    const onAxis=c=>(c.rod||c.hole)&&c.axis&&c.position&&Math.abs(c.axis[0])>.9&&Math.hypot(c.position[1],c.position[2])<2;
+    const others=analysis.connectors.filter(c=>!onAxis(c));
+    const ends=[-1,1].map(sign=>({name:'pin-x-'+(sign<0?'min':'max'),face:'dat',type:'stud',role:'output',rod:true,hole:false,
+      radius:6,diameter:12,depth:2*half,confidence:1,fit:0,position:[sign*half,0,0],axis:[sign,0,0],up:[0,1,0]}));
+    analysis.connectors.splice(0,analysis.connectors.length,...others,...ends);
+  }
   function bakeModel(raw,analysis,entry,quiet){
+    fixSmoothPin(analysis,entry);
     raw.updateMatrixWorld(true);
 
     const group=new THREE.Group();
@@ -811,7 +909,7 @@ const RigidBody=(()=>{
       else if(!sourceText)console.warn('[Construction] '+entry.name+' : texte source .dat vide (ldrawSourceText) : scan exact impossible.');
       if(window.LDrawScan&&sourceText){
         try{
-          const exact=await LDrawScan.scan(sourceText,LDrawScan.makeResolver(entry));
+          const exact=await LDrawScan.scan(sourceText,LDrawScan.makeResolver(entry),{holdable:true});   // + barres Ø8 (axes tenables par la pince)
           LDrawScan.merge(analysis,exact);
           if(exact.unknown.length)console.warn('[Construction] '+entry.name+' : sous-fichiers illisibles pour le scan exact : '+exact.unknown.slice(0,6).join(', '));
         }catch(error){console.warn('[Construction] scan exact indisponible pour '+entry.name+' :',error&&error.message||error);}
@@ -860,13 +958,8 @@ const RigidBody=(()=>{
         else if(/stud2|stud3|stud4/i.test(sourceText)||/hollow/i.test(entry.name||''))console.info('[Construction] '+entry.name+' : aucun trou de tenon creux vu dans le maillage (BrickConnectors.analyze n\u2019en a pas produit)');
       }catch(error){console.warn('[Construction] trous de tenons creux : ',error&&error.message||error);}
       applyCatalogConnectors(entry,analysis);
-      // Emboîtements vérifiés (seat-solver.js : vitre / volets dans une fenêtre…) : repères confondus, pose unique.
-      try{
-        await ensureSeatSolver();
-        if(window.SeatSolver&&typeof SeatSolver.applyKnownSeats!=='function'){
-          if(!window.__seatWarned){window.__seatWarned=true;console.warn('[Construction] seat-solver.js sans applyKnownSeats : aucun emboîtement connu (vitres, volets) n\u2019est ajouté.');}
-        }else if(window.SeatSolver){const n=SeatSolver.applyKnownSeats([entry.id,entry.name,entry.file],analysis);if(n)console.info('[Construction] '+entry.name+' : '+n+' connecteur(s) d\u2019emboîtement ajouté(s)');}
-      }catch(error){console.warn('[Construction] emboîtements indisponibles pour '+entry.name+' :',error&&error.message||error);}
+      // seat-solver.js expose solve()/autoSeat() pour les couples de pièces fournis explicitement.
+      // Aucun registre applyKnownSeats n'est défini dans cette version : ne pas appeler une API absente.
       fixAxlesFromSource(entry,analysis,sourceText);
       ensureBoxPocket(analysis,sourceText,entry.name);
       addTurntable(analysis,sourceText);
@@ -1030,15 +1123,19 @@ const RigidBody=(()=>{
       console.info('[Hauteur v3] '+name+' : creux sous la pièce '+(good?'déjà présent':'ABSENT, ajouté')+' (y = '+y+' LDU)');
     });
   }
-  // Plateau tournant 2x2 (3680 base + 3679 dessus) : un pivot central, traité comme un axe dans un trou (rotation à la pose et une fois posé).
-  // Le rayon 17,5 (celui du disque) n'existe sur aucun pion / trou Technic : les deux pièces ne s'accouplent qu'entre elles.
-  // Les deux pièces ont la même origine une fois assemblées, et le recouvrement de 4 LDU interdit tout glissement.
+  // Plateaux tournants : un pivot central, traité comme un axe dans un trou (rotation à la pose et une fois posé).
+  //  · 2x2 : 3680 (base) + 3679 (dessus)   · 4x4 : 3403 (base) + 3404 (dessus)
+  // Les rayons (17,5 et 30) n'existent sur aucun pion / trou Technic et diffèrent entre eux : chaque taille ne s'accouple qu'avec la sienne.
+  //  · 87081 (brique ronde 4x4 à pion central) : se pose aussi sur la base 3403, son dessous (y = 24) sur le plateau (y = 16) ;
+  //    son pion entre dans le moyeu. `y` = hauteur du pivot dans le repère de la pièce, ici 8 LDU plus bas que sur le 3404.
+  // 3403 et 3404 ont la même origine une fois assemblées, et le recouvrement de 4 LDU interdit tout glissement.
+  const TURNTABLES={3680:{top:false,radius:17.5},3679:{top:true,radius:17.5},3403:{top:false,radius:30},3404:{top:true,radius:30},87081:{top:true,radius:30,y:16}};
   function addTurntable(analysis,text){
-    const m=/^0\s+Name:\s*(3679|3680)(p\w+)?\.dat/im.exec(String(text||''));
+    const m=/^0\s+Name:\s*(3679|3680|3403|3404|87081)(p\w+)?\.dat/im.exec(String(text||''));
     if(!m)return;
-    const top=m[1]==='3679';
+    const {top,radius,y=top?8:4}=TURNTABLES[m[1]];
     analysis.connectors.push({name:'turntable',face:'dat',turntable:true,type:top?'stud':'socket',role:top?'output':'input',rod:top,hole:!top,
-      position:[0,top?8:4,0],axis:[0,top?1:-1,0],up:[0,0,1],radius:17.5,diameter:35,depth:4,confidence:2,fit:0});
+      position:[0,y,0],axis:[0,top?1:-1,0],up:[0,0,1],radius,diameter:radius*2,depth:4,confidence:2,fit:0});
   }
   function perpendicularTo(axis){
     const v=new THREE.Vector3(...axis),u=Math.abs(v.y)<.9?new THREE.Vector3(0,1,0):new THREE.Vector3(1,0,0);
@@ -1636,14 +1733,16 @@ const RigidBody=(()=>{
   const BALL_LINK=.1;                           // écart maxi entre les deux centres (unités du jeu) pour que la rotule soit considérée engagée (2 LDU)
   const BALL_OVERLAP=.12;                       // recouvrement toléré entre les deux pièces le long de l'axe de la rotule (voxels de collision / coque), 2,4 LDU
   const BALL_ZONE=.55;                          // rayon (unités du jeu, 11 LDU) de la zone sphérique autour du centre de la boule où les boîtes voxélisées des deux pièces de la rotule peuvent se chevaucher
+  const ballScale=c=>Math.max(1,(c&&c.radius||0)/(8*LDRAW_SCALE));   // 1 = petite rotule, ≈ 1,6 = grosse
   const BALL_MAX_TILT=170*Math.PI/180;          // simple garde-fou numérique (à 180° le col est exactement opposé à l'ouverture : repère de basculement dégénéré). La vraie limite est la collision des pièces (voir planBall), plus un angle arbitraire.
   const BALL_WHEEL_STEP=Math.PI/18;             // un cran de molette = 10° de basculement
   const BALL_AIM_RADIUS=.6;                     // le rayon de visée doit passer à moins de ça du centre d'une boule / d'une coque (12 LDU)
   const BALL_TEST_STEP=Math.PI/72;              // pas des essais de collision pendant un mouvement (2,5°) : aucun mur n'est traversé
   // Barre / pince (poignée dans une pince) : la pince saisit la barre n'importe où le long de son axe et tourne librement autour d'elle.
   const PIVOT_PARALLEL=.985,PIVOT_LATERAL=.12,GRIP_END_MARGIN=.1,GRIP_CENTER_SNAP=.12;
-  // Le trou d'un tenon creux (`hollow`, 3062b…) est une pince « fixe » : le pion s'y enfonce à une profondeur donnée, il ne tourne ni ne coulisse librement. Ce n'est donc PAS une paire barre / pince.
-  const isGripPair=(a,b)=>!!((a.type==='bar'&&a.role==='output'&&b.type==='clip'&&b.role==='input'&&!b.hollow)||(b.type==='bar'&&b.role==='output'&&a.type==='clip'&&a.role==='input'&&!a.hollow));
+  // Le trou d'un tenon creux (`hollow`, 3062b…) reçoit une extrémité de barre : celle-ci peut tourner autour de son axe et coulisser dans le trou,
+  // comme dans une pince. La prise centrale d'une barre reste exclue par canConnect() (hollow + holdable + mid).
+  const isGripPair=(a,b)=>!!((a.type==='bar'&&a.role==='output'&&b.type==='clip'&&b.role==='input')||(b.type==='bar'&&b.role==='output'&&a.type==='clip'&&a.role==='input'));
   // La pince (centre) est-elle sur la droite de la barre, dans son tronçon (la barre est vue par moitiés : un connecteur par sens depuis son milieu) ?
   function gripLinked(bar,clip){
     if(Math.abs(bar.axis.dot(clip.axis))<PIVOT_PARALLEL)return false;
@@ -1710,7 +1809,7 @@ const RigidBody=(()=>{
         if(!recordsLinked(other,child,LINK_FLOOR,LINK_PAD))return false;
         if(!found)found={loose:false,joints:[]};
         // Rotule : PAS de liaison « libre » (les deux pièces doivent rester l'une hors de l'autre quand on bascule), seulement un petit recouvrement toléré autour du centre.
-        if(isBallPair(other.connector,child.connector)){found.joints.push({axis:other.axis,depth:BALL_OVERLAP,center:other.position.clone(),radius:BALL_ZONE});return false;}
+        if(isBallPair(other.connector,child.connector)){found.joints.push({axis:other.axis,depth:BALL_OVERLAP*ballScale(child.connector),center:other.position.clone(),radius:BALL_ZONE*ballScale(child.connector)});return false;}
         // Charnière : pas de liaison « libre » non plus (les plaques doivent rester l'une hors de l'autre quand elles pivotent) ; seul l'imbriquement des doigts est toléré autour du centre.
         if(isHingePair(other.connector,child.connector)){found.joints.push({axis:other.axis,depth:HINGE_OVERLAP,center:other.position.clone(),radius:HINGE_ZONE});return false;}
         if(isPlainJoint(other.connector,child.connector))found.joints.push({axis:other.axis,depth:Math.min(other.connector.depth||0,child.connector.depth||0)});
@@ -1968,6 +2067,94 @@ const RigidBody=(()=>{
     }
     return found?true:null;
   }
+  // ---------- Vérification sur la VRAIE forme ----------
+  // Les boîtes de collision ne sont qu'une approximation en escalier : elles ne servent qu'à repérer les paires suspectes. Avant de refuser
+  // une pose, on vérifie sur les triangles qu'un même volume de matière appartient bien aux deux pièces (à SOLID_TOLERANCE près).
+  const SOLID_TOLERANCE_LDU=1.5,SOLID_SAMPLE_LDU=3,SOLID_MIN_HITS=3;
+  const solidCache=new WeakMap();
+  function solidOf(object){
+    object.updateWorldMatrix(true,true);
+    const key=object.matrixWorld.elements.map(v=>v.toFixed(4)).join();
+    const inverse=object.matrixWorld.clone().invert();
+    let entry=solidCache.get(object);
+    if(entry&&entry.key===key)return entry;
+    const triangles=[],local=[],bounds=new THREE.Box3(),v=new THREE.Vector3();
+    const box=t=>({t,lo:[0,1,2].map(a=>Math.min(t[a],t[a+3],t[a+6])),hi:[0,1,2].map(a=>Math.max(t[a],t[a+3],t[a+6]))});
+    object.traverse(node=>{
+      if(!node.isMesh||!node.geometry||!node.geometry.attributes.position)return;
+      const position=node.geometry.attributes.position,index=node.geometry.index,count=index?index.count:position.count;
+      for(let i=0;i+2<count;i+=3){
+        const t=[],own=[];
+        for(let k=0;k<3;k++){
+          v.fromBufferAttribute(position,index?index.getX(i+k):i+k).applyMatrix4(node.matrixWorld);bounds.expandByPoint(v);t.push(v.x,v.y,v.z);
+          v.applyMatrix4(inverse);own.push(v.x,v.y,v.z);
+        }
+        triangles.push(box(t));local.push(box(own));
+      }
+    });
+    entry={key,triangles,local,inverse,bounds};solidCache.set(object,entry);return entry;
+  }
+  // Point dans la matière : parité impaire dans les 3 directions des axes DE LA PIÈCE (le résultat ne dépend pas de son orientation).
+  // Unanimité exigée : les .dat ne sont pas parfaitement fermés, et un seul rayon passé par une ouverture ne doit pas faire refuser une pose.
+  const _solidPoint=new THREE.Vector3();
+  function insideSolid(solid,world){
+    const p=_solidPoint.fromArray(world).applyMatrix4(solid.inverse).toArray();
+    for(let axis=0;axis<3;axis++){
+      const a=(axis+1)%3,b=(axis+2)%3,pa=p[a]+1.37e-5,pb=p[b]+2.11e-5;
+      let hits=0;
+      for(const {t,lo,hi} of solid.local){
+        if(pa<lo[a]||pa>hi[a]||pb<lo[b]||pb>hi[b]||hi[axis]<p[axis])continue;
+        const d=(t[3+b]-t[6+b])*(t[a]-t[6+a])+(t[6+a]-t[3+a])*(t[b]-t[6+b]);
+        if(Math.abs(d)<1e-12)continue;
+        const u=((t[3+b]-t[6+b])*(pa-t[6+a])+(t[6+a]-t[3+a])*(pb-t[6+b]))/d;
+        const w=((t[6+b]-t[b])*(pa-t[6+a])+(t[a]-t[6+a])*(pb-t[6+b]))/d;
+        if(u<0||w<0||u+w>1)continue;
+        if(u*t[axis]+w*t[3+axis]+(1-u-w)*t[6+axis]>p[axis])hits++;
+      }
+      if(!(hits%2))return false;
+    }
+    return true;
+  }
+  // Résultat mémorisé par position relative : l'aperçu repose sans cesse la même question.
+  const overlapCache=new WeakMap();
+  function solidsOverlap(first,second){
+    first.updateWorldMatrix(true,false);second.updateWorldMatrix(true,false);
+    const key=second.matrixWorld.clone().invert().multiply(first.matrixWorld).elements.map(v=>v.toFixed(3)).join();
+    let pairs=overlapCache.get(second);if(!pairs)overlapCache.set(second,pairs=new WeakMap());
+    let known=pairs.get(first);if(!known)pairs.set(first,known=new Map());
+    if(known.has(key))return known.get(key);
+    if(known.size>200)known.clear();
+    const result=testSolids(first,second);
+    known.set(key,result);return result;
+  }
+  function testSolids(first,second){
+    const A=solidOf(first),B=solidOf(second);
+    if(!A.triangles.length||!B.triangles.length)return true;   // pas de géométrie : on garde le verdict des boîtes
+    const zone=A.bounds.clone().intersect(B.bounds);
+    if(zone.isEmpty())return false;
+    const tolerance=SOLID_TOLERANCE_LDU*LDRAW_SCALE,spacing=SOLID_SAMPLE_LDU*LDRAW_SCALE;
+    const min=zone.min.toArray(),max=zone.max.toArray(),p=[0,0,0];
+    let found=0;
+    for(const [from,other] of [[A,B],[B,A]]){
+      for(const {t,lo,hi} of from.triangles){
+        if([0,1,2].some(a=>hi[a]<min[a]-tolerance||lo[a]>max[a]+tolerance))continue;
+        const e=[t[3]-t[0],t[4]-t[1],t[5]-t[2]],f=[t[6]-t[0],t[7]-t[1],t[8]-t[2]];
+        const n=[e[1]*f[2]-e[2]*f[1],e[2]*f[0]-e[0]*f[2],e[0]*f[1]-e[1]*f[0]],length=Math.hypot(...n);
+        if(length<1e-12)continue;
+        const steps=Math.min(16,Math.max(1,Math.ceil(Math.max(Math.hypot(...e),Math.hypot(...f))/spacing)));
+        for(let i=0;i<steps;i++)for(let j=0;j<steps-i;j++){
+          const u=(i+1/3)/steps,w=(j+1/3)/steps;
+          for(const side of [-1,1]){
+            for(let a=0;a<3;a++)p[a]=t[a]+e[a]*u+f[a]*w+side*tolerance*n[a]/length;
+            if(p.some((c,a)=>c<min[a]||c>max[a]))continue;
+            if(insideSolid(other,p)&&insideSolid(from,p)&&++found>=SOLID_MIN_HITS)return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   function collides(object,parentObject,parentConnector,childConnector,context=null){
     if(searchDeadline!==Infinity&&performance.now()>searchDeadline)throw SEARCH_TIMEOUT;
     if(!context)context=createCollisionContext();
@@ -2048,6 +2235,7 @@ const RigidBody=(()=>{
       for(const records of pinShareSets){if(slideEngagedWith(obstacle.object,records,obstacle)){shared=true;break;}}
       pinShareCache.set(obstacle,shared);return shared;
     };
+    const heldZones=heldBallZones();   // une fois par pièce testée, pas par paire de boîtes
     for(const obstacle of nearObstacles){
       if(excluded&&excluded.has(obstacle.object))continue;
       if(!candidateBounds.intersectsBox(obstacle.bounds))continue;
@@ -2060,18 +2248,25 @@ const RigidBody=(()=>{
       if(!corridor&&((engagement&&engagement.loose)||slideEngagedWith(obstacle.object,childRecords,obstacle)))continue;   // barre / pince / axe : liaison à recouvrement libre
       const joints=engagement&&engagement.joints.length?engagement.joints:null;   // tenons / creux : recouvrement borné par la profondeur
       const pinExtra=sharesPin(obstacle)?PIN_SHARED_CLEARANCE:0;
+      let solid=null;   // vérification sur les triangles, faite au premier recouvrement de boîtes seulement
       for(let bi=0;bi<candidateBoxes.length;bi++){
         const box=candidateBoxes[bi];
         if(!box.intersectsBox(obstacle.bounds))continue;
         const shrunkBox=shrunkCandidates[bi]||(shrunkCandidates[bi]=shrink(box));
         for(const entry of nearbyObstacleBoxes(shrunkBox,obstacle.cells,obstacle.oversized)){
           if(!shrunkBox.intersectsBox(entry.shrunk))continue;
+          // Comme au sol (tenons ignorés sous la pièce) : un SUPPORT, dont le corps commence sous le plan d'appui, ne bloque pas
+          // par ce qui dépasse de moins d'une hauteur de tenon. Une voisine posée au même niveau n'est pas concernée.
+          if(obstacle.bounds.min.y<contact.seat-.1&&entry.box.max.y<=contact.seat+TERRAIN_STUD_HEIGHT+.01)continue;
           // OBB contre OBB : exact quel que soit l'angle du modèle porteur (voir orientedBoxesIntersect).
           const exact=orientedBoxesIntersect(box,entry.box,marginSelf+pinExtra,marginOther+pinExtra);
           if(exact===null?!orientedBoxIntersectsAABB(entry.box,shrunkBox,.015):!exact)continue;
           if(joints&&jointAllows(box,entry.box,exact,shrunkBox,entry.shrunk,joints))continue;
+          // Charnière sur axe (voir planLineHinge) : les pièces arrondies autour de l'axe (49307…) passent en vrai, mais leurs boîtes en escalier non.
+          if(context.hingeLine&&nearHingeLine(shrunkBox,entry.shrunk,context.hingeLine))continue;
           // Rotule en mouvement (voir planBall) : les boîtes voxélisées de la boule et de la coque se chevauchent forcément autour du centre, quel que soit l'angle.
           // On tolère donc tout recouvrement contenu dans la sphère de la rotule, au lieu d'un recouvrement borné le long d'un axe fixe (qui bloquait dès que le col s'inclinait).
+          if(heldZones.some(z=>insideBallZone(shrunkBox,entry.shrunk,z)))continue;
           if(context.ballZone&&context.ballZone.objects.has(obstacle.object)&&insideBallZone(shrunkBox,entry.shrunk,context.ballZone))continue;
           if(jointAxis&&obstacle.object===parentObject){
             let penetration;
@@ -2085,6 +2280,8 @@ const RigidBody=(()=>{
             const within=exact===null?null:insideCorridorOriented(box,entry.box,corridor,marginSelf+pinExtra,marginOther+pinExtra);
             if(within===null?insideCorridor(shrunkBox,entry.shrunk,corridor):within)continue;
           }
+          if(solid===null)solid=solidsOverlap(object,obstacle.object);
+          if(!solid)continue;
           rejectReason='pièce posée'+(obstacle.object.userData.partName?' ('+obstacle.object.userData.partName+')':'');
           return true;
         }
@@ -2636,7 +2833,7 @@ const RigidBody=(()=>{
   // deux pinces côte à côte = 2 liaisons) et on garde la pose qui en engage le plus. L'assemblage entier suit la pose retenue.
   // Budget de la recherche d'accroche du fantôme (par image) : au-delà, on abandonne (fantôme foncé « recherche trop longue ») au lieu de figer le jeu
   // plusieurs secondes (journal : « updateGhost lent : 9645 ms »). collides() lève SEARCH_TIMEOUT une fois l'échéance dépassée.
-  const CANDIDATE_BUDGET_MS=220,SEARCH_TIMEOUT={searchTimeout:true};let searchDeadline=Infinity;
+  const CANDIDATE_BUDGET_MS=900,SEARCH_TIMEOUT={searchTimeout:true};let searchDeadline=Infinity;
   const PIN_SHARED_CLEARANCE=.2;   // marge supplémentaire par côté (1 voxel de 4 LDU) entre le fantôme et une pièce posée qui est enfilée sur le MÊME pion que lui
   const ASSEMBLY_CLEARANCE=.12;   // par côté, en unités du jeu (~2,4 LDU) : les boîtes de collision voxelisées (pas de 4 LDU) débordent de la vraie surface
   const ASSEMBLY_SNAP_BUDGET_MS=60,ASSEMBLY_SNAP_MAX_ANCHORS=6;   // au-delà, on garde le meilleur résultat déjà trouvé : le fantôme ne doit jamais figer le jeu
@@ -3038,7 +3235,7 @@ const RigidBody=(()=>{
     const childConnectors=ghostObject.userData.partConnectors||[];
     const alt=neighbourTarget(target,ghostObject);
     if(!alt||!alt.connectors.some(r=>childConnectors.some(c=>BrickConnectors.canConnect(r.connector,c))))return result;
-    const saved={p:ghostObject.position.clone(),q:ghostObject.quaternion.clone(),s:ghostObject.scale.clone()};
+    const first={p:ghostObject.position.clone(),q:ghostObject.quaternion.clone(),s:ghostObject.scale.clone(),report:lastReport,zone:zoneMemory,reject:rejectReason};
     const near=chooseCandidateCore(alt,ghostObject);
     const aim=(target.point||target.hit.point);
     if(near&&!near.blocked&&!near.free&&near.parent&&near.child&&ghostCoversAim(ghostObject,aim)){
@@ -3046,8 +3243,9 @@ const RigidBody=(()=>{
       return near;
     }
     // rien de mieux : on rétablit l'état du fantôme et on rend le résultat d'origine
-    ghostObject.position.copy(saved.p);ghostObject.quaternion.copy(saved.q);ghostObject.scale.copy(saved.s);ghostObject.updateMatrixWorld(true);
-    return chooseCandidateBase(target,ghostObject);
+    ghostObject.position.copy(first.p);ghostObject.quaternion.copy(first.q);ghostObject.scale.copy(first.s);ghostObject.updateMatrixWorld(true);
+    lastReport=first.report;zoneMemory=first.zone;rejectReason=first.reject;
+    return result;
   }
   function chooseCandidateBase(target,ghostObject){
     if(!selected||!target||!target.flank)return chooseCandidateCore(target,ghostObject);
@@ -3239,7 +3437,7 @@ const RigidBody=(()=>{
     const found=[],base=parent.position.dot(n);
     objects.forEach(object=>cachedConnectorRecords(object).forEach(r=>{
       const c=r.connector;
-      if(c.type!=='clip'||c.role!=='input'||c.hollow||Math.abs(r.axis.dot(n))<PIVOT_PARALLEL)return;
+      if(c.type!=='clip'||c.role!=='input'||Math.abs(r.axis.dot(n))<PIVOT_PARALLEL)return;
       const d=r.position.clone().sub(parent.position),along=d.dot(n);
       if(Math.abs(along)>reach||d.addScaledVector(n,-along).length()>PIVOT_LATERAL)return;
       const t=base+along;
@@ -3316,6 +3514,31 @@ const RigidBody=(()=>{
     return {n,variants,aimPoint};
   }
 
+  // Liaisons déjà comptées : réutilisées tant que ni le monde ni la pièce tenue ne changent.
+  let linkMemory={revision:-1,child:null,owners:new WeakMap()};
+  function linkMemoryFor(owner,child){
+    if(activeDynamic.size||dynamicObjects.has(owner)||placed.get(owner.userData.placementId)!==owner)return null;
+    if(linkMemory.revision!==placementRevision||linkMemory.child!==child)linkMemory={revision:placementRevision,child,owners:new WeakMap()};
+    let cache=linkMemory.owners.get(owner);
+    if(!cache)linkMemory.owners.set(owner,cache=new Map());
+    return cache;
+  }
+  function flipAlongAxis(object,child,axis){
+    object.updateMatrixWorld(true);
+    const along=new THREE.Vector3(...child.axis).transformDirection(object.matrixWorld);
+    const pivot=new THREE.Vector3(...child.position).applyMatrix4(object.matrixWorld).addScaledVector(along,-(child.depth||0)/2);
+    const n=axis.clone().normalize(),turn=new THREE.Vector3(0,1,0);
+    if(Math.abs(n.y)>.9){
+      const box=new THREE.Box3();worldBoxes(object).forEach(b=>box.union(b));
+      if(box.isEmpty())turn.set(1,0,0);else box.getCenter(turn).sub(pivot);
+    }
+    turn.addScaledVector(n,-turn.dot(n));
+    if(turn.lengthSq()<1e-6)turn.set(1,0,0).addScaledVector(n,-n.x);
+    const q=new THREE.Quaternion().setFromAxisAngle(turn.normalize(),Math.PI);
+    object.position.sub(pivot).applyQuaternion(q).add(pivot);
+    object.quaternion.premultiply(q);
+    object.updateMatrixWorld(true);
+  }
   function chooseCandidateCore(target,ghostObject){
     if(!selected)return null;
     const childConnectors=ghostObject.userData.partConnectors||[];
@@ -3333,6 +3556,20 @@ const RigidBody=(()=>{
     const freePose=context=>onTerrain
       ?freeGroundPose(target,ghostObject,aim,turn,context)
       :freeSurfacePose(target,ghostObject,aim,turn,context);
+    // Pièce à emplacement unique (trait `mount`, ex. carénage sur son châssis) : on vise n'importe quelle pièce de l'assemblage, elle va à sa place.
+    const mount=window.PartTraits?PartTraits.get(selectedId).mount:null;
+    if(mount&&target.kind==='part'&&!assemblyCtx){
+      const idOf=o=>String(o.userData.partId||'').toLowerCase().replace(/\.dat$/,''),isMount=c=>Math.abs(c.radius-mount.radius*LDRAW_SCALE)<1e-6;
+      const base=connectedPartsOf(target.object).find(o=>idOf(o)===mount.on);
+      const at=base&&(base.userData.partConnectors||[]).find(isMount),own=childConnectors.find(isMount);
+      if(at&&own){
+        BrickConnectors.connect(base,at,ghostObject,own,0,false);
+        const context=createCollisionContext();rejectReason='';
+        const blocked=collides(ghostObject,base,at,own,context);
+        return finish({parent:at,child:own,turn:0,slide:false,flip:false,collisionContext:context,blocked,reason:blocked?rejectReason:undefined,
+          usedTarget:{...target,object:base,connector:at}},blocked?'blocked':'ok',blocked?rejectReason:'');
+      }
+    }
     const fromFree=pose=>pose?finish(pose,pose.blocked?'blocked':'free',pose.blocked?pose.reason:'pose libre (sans emboîtement)'):finish(null,'none',target.kind==='part'?'aucune surface posable ici':'cible invalide');
 
     let parents;
@@ -3392,14 +3629,43 @@ const RigidBody=(()=>{
     const poses=[],studUpCache=new Map(),poseIndex=new Map(),supportRecordCache=new Map(),linkCountCache=new WeakMap();
     const simultaneousLinks=(owner,key)=>{
       let cache=linkCountCache.get(owner);
-      if(!cache){cache=new Map();linkCountCache.set(owner,cache);}
+      if(!cache){cache=linkMemoryFor(owner,childConnectors)||new Map();linkCountCache.set(owner,cache);}
       if(cache.has(key))return cache.get(key);
       let support=supportRecordCache.get(owner);
-      if(!support){support=connectorRecords(owner);supportRecordCache.set(owner,support);}
-      const child=connectorRecords(ghostObject),matched=new Map();
+      if(!support){
+        const records=connectorRecords(owner),childSet=childConnectors;
+        // portée maximale d'une liaison (voir recordsLinked) : au-delà, inutile de tester la paire
+        let depth=0,bar=0;
+        records.forEach(r=>{depth=Math.max(depth,r.connector.depth||0);if(r.connector.type==='bar')bar=Math.max(bar,r.connector.depth||0);});
+        childSet.forEach(c=>{if(c.type==='bar')bar=Math.max(bar,c.depth||0);});
+        const reach=Math.max(LINK_FLOOR,depth*1.35+LINK_PAD,BALL_LINK,HINGE_LINK,bar+.3),size=Math.max(reach*2,1),grid=new Map(),bounds=new THREE.Box3();
+        records.forEach((r,i)=>{
+          bounds.expandByPoint(r.position);
+          const k=cellKey(Math.floor(r.position.x/size),Math.floor(r.position.y/size),Math.floor(r.position.z/size));
+          let bucket=grid.get(k);if(!bucket)grid.set(k,bucket=[]);bucket.push(i);
+        });
+        support={records,grid,size,reach,bounds:bounds.expandByScalar(reach+1e-6),reach2:reach*reach+1e-9};
+        supportRecordCache.set(owner,support);
+      }
+      const child=connectorRecords(ghostObject),{records,grid,size,reach,bounds,reach2}=support,near=new Map();
+      for(let childIndex=0;childIndex<child.length;childIndex++){
+        const c=child[childIndex],q=c.position;
+        if(!bounds.containsPoint(q))continue;
+        const x1=Math.floor((q.x+reach)/size),y1=Math.floor((q.y+reach)/size),z1=Math.floor((q.z+reach)/size);
+        for(let x=Math.floor((q.x-reach)/size);x<=x1;x++)for(let y=Math.floor((q.y-reach)/size);y<=y1;y++)for(let z=Math.floor((q.z-reach)/size);z<=z1;z++){
+          const bucket=grid.get(cellKey(x,y,z));
+          if(!bucket)continue;
+          for(const parentIndex of bucket){
+            const r=records[parentIndex];
+            if(r.position.distanceToSquared(c.position)>reach2||!recordsLinked(r,c,LINK_FLOOR,LINK_PAD))continue;
+            let list=near.get(parentIndex);if(!list)near.set(parentIndex,list=[]);list.push(childIndex);
+          }
+        }
+      }
+      const matched=new Map();
       const assign=(parentIndex,seen)=>{
-        for(let childIndex=0;childIndex<child.length;childIndex++){
-          if(seen.has(childIndex)||!recordsLinked(support[parentIndex],child[childIndex],LINK_FLOOR,LINK_PAD))continue;
+        for(const childIndex of near.get(parentIndex)){
+          if(seen.has(childIndex))continue;
           seen.add(childIndex);
           if(!matched.has(childIndex)||assign(matched.get(childIndex),seen)){
             matched.set(childIndex,parentIndex);return true;
@@ -3408,7 +3674,7 @@ const RigidBody=(()=>{
         return false;
       };
       let count=0;
-      for(let parentIndex=0;parentIndex<support.length;parentIndex++)if(assign(parentIndex,new Set()))count++;
+      for(const parentIndex of near.keys())if(assign(parentIndex,new Set()))count++;
       cache.set(key,count);
       return count;
     };
@@ -3703,6 +3969,20 @@ const RigidBody=(()=>{
         // s'échangent pas), seul le dessus devient le dessous. Avant, R choisissait un « sens longitudinal » (`facing`) qui dépend du connecteur
         // utilisé pour la pose et non de l'orientation réelle : sur une pièce symétrique, le résultat était identique à l'écran.
         // Axe vertical : « dessus / dessous » n'a pas de sens autour de l'axe, on retourne alors la pièce bout pour bout (demi-tour perpendiculaire).
+        if((gripFlipStep&1)&&!isGripPair(natural.parent,natural.child)){
+          // Axe / trou, R : la pièce garde sa place sur l'axe mais s'enfile par l'autre entrée du trou (ou par l'autre bout du pion) :
+          // demi-tour autour d'une droite PERPENDICULAIRE à l'axe, passant par le milieu de l'accroche. Axe couché : autour de la
+          // verticale (tenons toujours en haut, pièce en miroir de l'autre côté). Axe debout : autour de la direction de son corps.
+          applyPose(natural);rejectReason='';
+          flipAlongAxis(ghostObject,natural.child,leadAxis);
+          const blocked=collides(ghostObject,natural.owner,natural.parent,natural.child,context);
+          report.rollChoices=2;report.slideMode=true;
+          report.notes.push('axe / trou : sens d\u2019accroche inversé (R)');
+          // gênée : on la montre en foncé à l'envers, sans revenir en silence à l'endroit
+          return finish({parent:natural.parent,child:natural.child,turn:natural.roll,slide:true,flip:!!natural.flip,rollChoices:2,collisionContext:context,
+            ...(blocked?{blocked:true,reason:'à l\u2019envers : '+(rejectReason||'collision')+' (R pour remettre à l\u2019endroit)'}:{}),
+            usedTarget:natural.owner!==target.object?{...target,object:natural.owner,connector:natural.parent}:undefined},blocked?'blocked':'ok');
+        }
         if(gripFlipStep&1){
           const axisVertical=Math.abs(leadAxis.y)>.9;
           let inverted=null,bestScore=0;
@@ -4163,11 +4443,18 @@ const RigidBody=(()=>{
   }
   // Les pièces d'un assemblage en attente (hors la première, déjà validée par chooseCandidate) doivent, elles aussi,
   // ne rien traverser : relief, briques du monde, joueur, pièces posées.
+  let lastBlocker=null;
   function assemblyCollides(context){
     const previous=context.freeGround;
     context.freeGround=true;   // les tenons du terrain ne bloquent que l'accroche principale
-    try{return assemblyGhosts.some(entry=>entry.object&&collides(entry.object,null,null,null,context));}
-    finally{context.freeGround=previous;}
+    try{
+      // La pièce qui gênait au dernier essai est testée d'abord : un essai bloqué coûte alors une pièce au lieu de toutes.
+      const hits=entry=>!!(entry&&entry.object&&collides(entry.object,null,null,null,context));
+      if(assemblyGhosts.includes(lastBlocker)&&hits(lastBlocker))return true;
+      const found=assemblyGhosts.find(entry=>entry!==lastBlocker&&hits(entry));
+      if(found)lastBlocker=found;
+      return !!found;
+    }finally{context.freeGround=previous;}
   }
   // Collision de TOUT l'assemblage (pièce d'ancrage + les autres), sans exiger l'emboîtement sur un tenon du terrain.
   function wholeAssemblyCollides(context){
@@ -4343,6 +4630,116 @@ const RigidBody=(()=>{
     lastCandidate=null;lastGhostState='';
   }
 
+  // ======================= Miroir de l'assemblage tenu =======================
+  //>>mirror
+  // Une réflexion n'est pas une rotation : chaque pièce doit être remplacée par une pièce (elle-même, ou sa jumelle gauche / droite)
+  // placée par une rotation propre qui reproduit son image dans le miroir. L (réflexion locale A → B) est cherchée sur la géométrie :
+  // monde' = S · M · L⁻¹, avec S le miroir du monde.
+  const MIRROR_PAIRS=[['41769','41770'],['41767','41768'],['43722','43723'],['24307','24299'],['29119','29120'],['41747','41748'],['54383','54384'],
+    ['50304','50305'],['47397','47398'],['6564','6565'],['3933','3934'],['50955','50956'],['41764','41765'],['42060','42061'],['77180','77182']];
+  const MIRROR_NORMALS=[[1,0,0],[0,0,1],[1,0,1],[1,0,-1],[0,1,0]];
+  const MIRROR_TOL=.03,MIRROR_CELL=.25;
+  function mirrorShape(template){
+    const triangles=[],points=new Map(),box=new THREE.Box3(),grid=new Map();
+    template.updateMatrixWorld(true);
+    const toLocal=template.matrixWorld.clone().invert(),m=new THREE.Matrix4();
+    template.traverse(node=>{
+      if(!node.isMesh)return;
+      const position=node.geometry.attributes.position,index=node.geometry.index,count=index?index.count:position.count;
+      m.multiplyMatrices(toLocal,node.matrixWorld);
+      for(let i=0;i+2<count;i+=3){
+        const v=[0,1,2].map(k=>new THREE.Vector3().fromBufferAttribute(position,index?index.getX(i+k):i+k).applyMatrix4(m));
+        const triangle=new THREE.Triangle(v[0],v[1],v[2]),bounds=new THREE.Box3().setFromPoints(v).expandByScalar(MIRROR_TOL);
+        v.forEach(p=>{points.set(p.toArray().map(x=>Math.round(x*200)).join(),p);box.expandByPoint(p);});
+        triangles.push(triangle);
+        const lo=bounds.min.toArray().map(x=>Math.floor(x/MIRROR_CELL)),hi=bounds.max.toArray().map(x=>Math.floor(x/MIRROR_CELL));
+        for(let x=lo[0];x<=hi[0];x++)for(let y=lo[1];y<=hi[1];y++)for(let z=lo[2];z<=hi[2];z++){
+          const key=x+','+y+','+z;let cell=grid.get(key);if(!cell)grid.set(key,cell=[]);cell.push(triangle);
+        }
+      }
+    });
+    const all=[...points.values()],step=Math.max(1,Math.ceil(all.length/1500));
+    return {grid,box,points:all.filter((p,i)=>i%step===0)};
+  }
+  // part des points de `from`, transformés par `matrix`, qui tombent sur la surface de `to`
+  function mirrorCover(from,to,matrix){
+    const p=new THREE.Vector3(),q=new THREE.Vector3();let hits=0;
+    for(const point of from.points){
+      p.copy(point).applyMatrix4(matrix);
+      const cell=to.grid.get([p.x,p.y,p.z].map(x=>Math.floor(x/MIRROR_CELL)).join());
+      if(cell&&cell.some(t=>t.closestPointToPoint(p,q).distanceToSquared(p)<=MIRROR_TOL*MIRROR_TOL))hits++;
+    }
+    return from.points.length?hits/from.points.length:0;
+  }
+  // meilleure réflexion locale qui transforme la forme `a` en la forme `b`
+  function mirrorFit(a,b){
+    let best={score:0,matrix:new THREE.Matrix4().makeScale(-1,1,1)};
+    const ca=a.box.getCenter(new THREE.Vector3()),cb=b.box.getCenter(new THREE.Vector3());
+    for(const raw of MIRROR_NORMALS){
+      const n=new THREE.Vector3(...raw).normalize(),{x,y,z}=n;
+      const matrix=new THREE.Matrix4().set(1-2*x*x,-2*x*y,-2*x*z,0, -2*x*y,1-2*y*y,-2*y*z,0, -2*x*z,-2*y*z,1-2*z*z,0, 0,0,0,1);
+      matrix.setPosition(cb.clone().sub(ca.clone().applyMatrix4(matrix)));
+      const moved=a.box.clone().applyMatrix4(matrix);
+      if(moved.min.distanceTo(b.box.min)>.1||moved.max.distanceTo(b.box.max)>.1)continue;
+      let score=mirrorCover(a,b,matrix);
+      if(score>best.score)score=Math.min(score,mirrorCover(b,a,matrix.clone().invert()));
+      if(score>best.score)best={score,matrix};
+      if(best.score>.999)break;
+    }
+    return best;
+  }
+  function mirrorCandidates(id){
+    const base=v=>(String(v).match(/^\d+/)||[String(v)])[0],own=base(id);
+    const wanted=new Set([own]);
+    MIRROR_PAIRS.forEach(([a,b])=>{if(a===own)wanted.add(b);if(b===own)wanted.add(a);});
+    return parts.map(p=>p.id).filter(other=>other!==id&&wanted.has(base(other)));
+  }
+  //<<mirror
+  async function mirrorSpecs(source){
+    if(!parts.length)await initialize();
+    const shapes=new Map(),choices=new Map();
+    const shape=async id=>{if(!shapes.has(id))shapes.set(id,mirrorShape(await loadPart(id)));return shapes.get(id);};
+    let doubtful=0;
+    for(const spec of source){
+      if(!choices.has(spec.id)){
+        const a=await shape(spec.id);
+        let best={id:spec.id,...mirrorFit(a,a)};
+        if(best.score<.995)for(const id of mirrorCandidates(spec.id)){
+          const fit=mirrorFit(a,await shape(id));
+          if(fit.score>best.score)best={id,...fit};
+        }
+        choices.set(spec.id,best);
+      }
+      if(choices.get(spec.id).score<.97)doubtful++;
+    }
+    const x0=source[0].matrix[12],world=new THREE.Matrix4().makeScale(-1,1,1).setPosition(2*x0,0,0);
+    const specs=source.map(spec=>{
+      const choice=choices.get(spec.id);
+      const matrix=world.clone().multiply(new THREE.Matrix4().fromArray(spec.matrix)).multiply(choice.matrix.clone().invert());
+      return {...spec,id:choice.id,matrix:matrix.toArray()};
+    });
+    return {specs,doubtful};
+  }
+  let mirrorBusy=false;
+  async function mirrorAssembly(){
+    if(mirrorBusy)return false;
+    if(!pendingAssembly){buildHint('Miroir : prends d\u2019abord une construction (mains vides puis clic dessus, ou depuis la bibliothèque)',3500);return false;}
+    mirrorBusy=true;
+    try{
+      const source=pendingAssembly,{specs,doubtful}=await mirrorSpecs(source);
+      if(pendingAssembly!==source)return false;   // la main a changé pendant le chargement
+      specs[0].oriented=source.oriented;
+      const wasGrab=!!grab;
+      cancelAssembly();   // un morceau saisi retourne à sa place : on tient une copie en miroir
+      if(!await prepareAssembly(specs)){buildHint('Miroir impossible',2000);return false;}
+      hintHoldUntil=performance.now()+3000;
+      buildHint((wasGrab?'Copie en miroir en main (l\u2019original reste en place)':'Construction inversée en miroir')+
+        (doubtful?' · '+doubtful+' pièce(s) sans jumelle exacte : à vérifier':''),3500);
+      return true;
+    }catch(error){console.warn('[Construction] miroir impossible :',error);buildHint('Miroir impossible',2000);return false;}
+    finally{mirrorBusy=false;}
+  }
+
   // ======================= Mains vides : saisir un morceau posé et le déplacer =======================
   // Sans rien en main, on saisit le morceau visé (la pièce et tout ce qui lui est rigidement lié ; Maj : la pièce seule) et on le pose ailleurs,
   // exactement comme un assemblage enregistré, copié puis collé (même accroche, mêmes collisions), mais sans rien enregistrer ni recréer :
@@ -4447,6 +4844,338 @@ const RigidBody=(()=>{
     if(duration)hintTimer=setTimeout(()=>{hintText='';hintEl.style.display='none';},duration);
   }
 
+  // ======================= Liaison assistée (Ctrl+F ou Ctrl+clic) =======================
+  // Le joueur marque des pièces posées ; le fantôme de la pièce en main propose la pose qui en relie le plus (au moins 2).
+  //>>link-solver
+  // child : connecteurs de la pièce en main, dans son repère ; targets : connecteurs libres des pièces marquées, repère monde.
+  // rules : {canConnect(a,b), mode(a,b) → 'ball' | 'rigid' | 'line', maxTilt}
+  function solveLinks(child,targets,rules){
+    const V=THREE.Vector3,UP=new V(0,1,0),TOL=.12,pairs=child.map(c=>[]),found=new Map();
+    child.forEach((c,i)=>targets.forEach(t=>{
+      if(!rules.canConnect(c.connector,t.connector))return;
+      const depth=rules.mode(c.connector,t.connector)==='ball'?0:Math.min(c.connector.depth||0,t.connector.depth||0);
+      pairs[i].push({t,goal:t.position.clone().addScaledVector(t.axis,-depth),mode:rules.mode(c.connector,t.connector)});
+    }));
+    const oriented=(c,pair,q)=>{
+      const dot=c.axis.clone().applyQuaternion(q).dot(pair.t.axis);
+      if(pair.mode==='ball')return Math.acos(Math.max(-1,Math.min(1,-dot)))<=rules.maxTilt;
+      if(c.hinge&&pair.t.hinge&&Math.abs(c.hinge.clone().applyQuaternion(q).dot(pair.t.hinge))<.98)return false;
+      return pair.mode==='line'?Math.abs(dot)>.98:dot<-.98;
+    };
+    let tries=0;
+    for(let i=0;i<child.length;i++)for(let k=i+1;k<child.length;k++){
+      const v=child[k].position.clone().sub(child[i].position),len=v.length();
+      if(len<.05)continue;
+      for(const a of pairs[i])for(const b of pairs[k]){
+        if(a.t.object===b.t.object||++tries>20000)continue;
+        const w=b.goal.clone().sub(a.goal);
+        if(Math.abs(w.length()-len)>TOL*1.5)continue;
+        const n=w.normalize(),q0=new THREE.Quaternion().setFromUnitVectors(v.clone().normalize(),n);
+        // angle autour de la droite des deux liaisons qui amène « from » au plus près de « to »
+        const twist=(from,to)=>{const u=from.clone().applyQuaternion(q0);u.addScaledVector(n,-u.dot(n));const t=to.clone().addScaledVector(n,-to.dot(n));
+          return u.lengthSq()<1e-6||t.lengthSq()<1e-6?0:Math.atan2(n.dot(u.clone().cross(t)),u.dot(t));};
+        const angles=[twist(UP,UP),twist(child[i].axis,a.t.axis.clone().negate()),twist(child[k].axis,b.t.axis.clone().negate())];
+        for(let d=0;d<24;d++)angles.push(d*Math.PI/12);
+        for(const angle of angles){
+          const q=new THREE.Quaternion().setFromAxisAngle(n,angle).multiply(q0);
+          if(!oriented(child[i],a,q)||!oriented(child[k],b,q))continue;
+          const position=a.goal.clone().sub(child[i].position.clone().applyQuaternion(q))
+            .add(b.goal.clone().sub(child[k].position.clone().applyQuaternion(q))).multiplyScalar(.5);
+          const linked=new Set();let links=0,first=null,align=0;
+          child.forEach((c,m)=>{
+            const at=c.position.clone().applyQuaternion(q).add(position);
+            const hit=pairs[m].find(pr=>pr.goal.distanceTo(at)<=TOL&&oriented(c,pr,q));
+            if(hit){links++;linked.add(hit.t.object);align-=c.axis.clone().applyQuaternion(q).dot(hit.t.axis);if(!first)first={child:c,target:hit.t};}
+          });
+          if(linked.size<2)continue;
+          const score=linked.size*1000+links*10+align*2+UP.clone().applyQuaternion(q).y;
+          const key=[position.x,position.y,position.z].map(x=>Math.round(x*4)).join()+'|'+[UP,new V(1,0,0)].map(e=>e.clone().applyQuaternion(q).toArray().map(x=>Math.round(x*2)).join()).join();
+          if(!found.has(key)||found.get(key).score<score)found.set(key,{position,quaternion:q,score,links,pieces:linked.size,first});
+        }
+      }
+    }
+    return [...found.values()].sort((a,b)=>b.score-a.score).slice(0,48);
+  }
+  //<<link-solver
+  const linkMarks=new Map();   // pièce posée → cadre de surbrillance
+  let linkRevision=0,linkCache={key:'',list:[]};
+  function unmark(object){
+    const box=linkMarks.get(object);
+    if(box){scene.remove(box);box.geometry.dispose();box.material.dispose();}
+    linkMarks.delete(object);linkRevision++;lastGhostState='';lastGhostUpdate=0;
+  }
+  function clearMarks(){[...linkMarks.keys()].forEach(unmark);}
+  function toggleMark(){
+    const object=aimedPlacedObject();
+    if(!object||!isPlacedObject(object)){hintHoldUntil=performance.now()+2000;buildHint('Ctrl+F : vise une pièce déjà posée',2000);return;}
+    if(anchorLock)setAnchorLock(null);
+    if(linkMarks.has(object))unmark(object);
+    else{
+      const box=new THREE.Box3Helper(placedDataFor(object).bounds.clone().expandByScalar(.05),0x00e5ff);
+      box.material.depthTest=false;box.material.transparent=true;box.renderOrder=999;scene.add(box);
+      linkMarks.set(object,box);linkRevision++;lastGhostState='';lastGhostUpdate=0;
+    }
+    showVariantBadge(linkMarks.size?linkMarks.size+' pièce(s) à relier · V : autre pose · clic : poser · Échap : annuler':'Liaison annulée');
+  }
+  function linkProposals(){
+    const key=ghostKey+'|'+linkRevision+'|'+placementRevision;
+    if(linkCache.key===key)return linkCache.list;
+    ghost.position.set(0,0,0);ghost.quaternion.identity();ghost.updateMatrixWorld(true);
+    const child=connectorRecords(ghost),targets=[];
+    // un connecteur déjà occupé par une autre pièce n'est pas proposé
+    const others=[...placed.values()].map(o=>({o,records:null,bounds:placedDataFor(o).bounds}));
+    linkMarks.forEach((box,object)=>connectorRecords(object).forEach(t=>{
+      const busy=others.some(x=>x.o!==object&&x.bounds.distanceToPoint(t.position)<1&&(x.records||(x.records=connectorRecords(x.o)))
+        .some(r=>BrickConnectors.canConnect(r.connector,t.connector)&&r.position.distanceTo(t.position)<=Math.min(r.connector.depth||0,t.connector.depth||0)+.12));
+      if(!busy)targets.push(t);
+    }));
+    const list=solveLinks(child,targets,{canConnect:(a,b)=>BrickConnectors.canConnect(a,b),maxTilt:BALL_MAX_TILT,
+      mode:(a,b)=>isBallPair(a,b)?'ball':(isSlidePair(a,b)||isGripPair(a,b))?'line':'rigid'});
+    linkCache={key,list};return list;
+  }
+  function linkGhost(){
+    const key=selectedId+'/'+COLORS[color];
+    if(!ghost||ghostKey!==key){if(ghost)disposeObject(ghost);ghost=clonePart(selected,COLORS[color],true);scene.add(ghost);ghostKey=key;}
+    lastCandidate=null;ghostBall=ghostHinge=ghostAxis=null;
+    const list=linkProposals();
+    if(!list.length){ghost.visible=false;buildHint('Aucune pose ne relie ces pièces avec celle en main (Échap : annuler)');return;}
+    let pose=null,context=null;
+    for(let n=0;n<list.length&&!pose;n++){
+      const p=list[(variantStep+n)%list.length];
+      ghost.position.copy(p.position);ghost.quaternion.copy(p.quaternion);ghost.updateMatrixWorld(true);
+      context=createCollisionContext();
+      if(!collides(ghost,p.first.target.object,p.first.target.connector,p.first.child.connector,context))pose=p;
+    }
+    ghost.visible=true;
+    if(!pose){tintGhost(ghost,true);buildHint('Liaison bloquée : '+(rejectReason||'collision'));return;}
+    tintGhost(ghost,false);buildHint('Liaison de '+pose.pieces+' pièces · clic : poser · V : autre pose');
+    lastCandidate={target:{kind:'part',object:pose.first.target.object},revision:placementRevision,
+      candidate:{parent:pose.first.target.connector,child:pose.first.child.connector,linked:true,collisionContext:context}};
+  }
+  window.addEventListener('keydown',e=>{
+    if(typeof build==='undefined'||!build||eyedropper)return;
+    const t=e.target;if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.isContentEditable))return;
+    if(e.key==='Escape'&&linkMarks.size){clearMarks();e.preventDefault();e.stopImmediatePropagation();return;}
+    if(!(e.ctrlKey||e.metaKey)||e.altKey||String(e.key).toLowerCase()!=='f')return;
+    e.preventDefault();e.stopImmediatePropagation();   // sinon le navigateur ouvre sa recherche
+    if(!e.repeat)toggleMark();
+  },true);
+  let axisKeyHeld=false;
+  window.addEventListener('keydown',e=>{
+    if(String(e.key||'').toLowerCase()!=='r'||e.ctrlKey||e.metaKey||e.altKey)return;
+    if(typeof build==='undefined'||!build||eyedropper||manualOn||!ghostAxis)return;
+    const t=e.target;if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable))return;
+    const c=ghostAxis.candidate;if(isGripPair(c.parent,c.child))return;   // barre / pince : gestion habituelle
+    e.preventDefault();e.stopImmediatePropagation();axisKeyHeld=true;
+    if(e.repeat)return;
+    gripFlipStep^=1;lastGhostState='';lastGhostUpdate=0;
+    buildHint('Axe : sens d\u2019accroche '+(gripFlipStep?'inversé':'normal')+' · R pour inverser',1500);
+  },true);
+  window.addEventListener('keyup',e=>{
+    if(!axisKeyHeld||String(e.key||'').toLowerCase()!=='r')return;
+    axisKeyHeld=false;e.preventDefault();e.stopImmediatePropagation();
+  },true);
+  let linkClick=false;
+  window.addEventListener('pointerdown',e=>{
+    linkClick=e.button===0&&e.ctrlKey&&typeof build!=='undefined'&&build&&!eyedropper&&e.target===renderer.domElement;
+    if(linkClick){e.preventDefault();e.stopImmediatePropagation();toggleMark();}
+  },true);
+  ['mousedown','pointerup','mouseup','click','contextmenu'].forEach(type=>window.addEventListener(type,e=>{
+    if(linkClick){e.preventDefault();e.stopImmediatePropagation();}
+  },true));
+
+  // ======================= Rotules d'un assemblage tenu =======================
+  const HELD_BALL_ZONE=.9;   // rayon (≈ 18 LDU) autour d'une boule engagée où les boîtes voxélisées des deux morceaux peuvent se chevaucher
+  const isBallRecord=r=>isBallConn(r.connector);
+  const heldBallRecords=()=>[ghost,...assemblyGhosts.map(e=>e.object)].filter(Boolean).flatMap(o=>connectorRecords(o).filter(isBallRecord));
+  function placedBallRecords(){
+    const out=[];
+    placed.forEach(o=>{if((o.userData.partConnectors||[]).some(isBallConn))out.push(...connectorRecords(o).filter(isBallRecord));});
+    return out;
+  }
+  let zoneCache={key:'',list:[]};
+  function heldBallZones(){
+    if(!pendingAssembly||!ghost)return [];
+    ghost.updateMatrixWorld(true);
+    const key=placementRevision+'|'+assemblyGhosts.length+'|'+ghost.matrixWorld.elements.map(v=>v.toFixed(3)).join();
+    if(zoneCache.key!==key){
+      const world=placedBallRecords();
+      zoneCache={key,list:heldBallRecords().filter(h=>world.some(w=>isBallPair(h.connector,w.connector)&&h.position.distanceTo(w.position)<=BALL_LINK*2))
+        .map(h=>({center:h.position,radius:HELD_BALL_ZONE*ballScale(h.connector)}))};
+    }
+    return zoneCache.list;
+  }
+  // Viser une boule (ou une coque) posée : n'importe quelle coque (ou boule) du morceau tenu peut s'y accrocher.
+  // V : autre jonction du morceau tenu · R : quart de tour du morceau.
+  let ballAsmCache={key:'',pose:null};
+  function ballAssemblyCandidate(target){
+    if(!target.object)return null;
+    const aim=target.point||(target.hit&&target.hit.point);
+    if(!aim)return null;
+    const all=placedBallRecords();
+    // une boule déjà logée dans une coque n'est plus proposée
+    const free=t=>!all.some(o=>o.object!==t.object&&isBallPair(o.connector,t.connector)&&o.position.distanceTo(t.position)<=BALL_LINK);
+    const spot=all.filter(r=>r.object===target.object&&free(r)).sort((a,b)=>a.position.distanceToSquared(aim)-b.position.distanceToSquared(aim))[0];
+    if(!spot)return null;
+    // connecteurs du morceau tenu, dans le repère d'origine de l'assemblage
+    const held=[];
+    [ghost,...assemblyGhosts.map(e=>e.object)].forEach((o,i)=>{
+      const spec=pendingAssembly[i];if(!o||!spec)return;
+      const m=new THREE.Matrix4().fromArray(spec.matrix);
+      (o.userData.partConnectors||[]).forEach(c=>{if(isBallPair(c,spot.connector))held.push({c,connector:c,position:new THREE.Vector3(...c.position).applyMatrix4(m),axis:new THREE.Vector3(...c.axis).transformDirection(m)});});
+    });
+    if(!held.length)return null;
+    const key=[selectedId,placementRevision,variantStep,rollStep,spot.position.toArray().map(v=>v.toFixed(2)),pendingAssembly.length,pl.x.toFixed(1),pl.z.toFixed(1)].join('|');
+    const base=new THREE.Matrix4().fromArray(pendingAssembly[0].matrix),context=createCollisionContext();
+    context.clearance=ASSEMBLY_CLEARANCE;
+    const apply=(h,turn)=>{
+      const q=new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),turn*Math.PI/2);
+      const shift=spot.position.clone().sub(h.position.clone().applyQuaternion(q));
+      new THREE.Matrix4().compose(shift,q,new THREE.Vector3(1,1,1)).multiply(base).decompose(ghost.position,ghost.quaternion,ghost.scale);
+      ghost.updateMatrixWorld(true);applyAssemblyGhosts();
+    };
+    let pose=ballAsmCache.key===key?ballAsmCache.pose:null;
+    const place=x=>{
+      new THREE.Matrix4().compose(x.position,x.quaternion,new THREE.Vector3(1,1,1)).multiply(base).decompose(ghost.position,ghost.quaternion,ghost.scale);
+      ghost.updateMatrixWorld(true);applyAssemblyGhosts();
+    };
+    if(!pose){
+      // 1) au moins deux rotules à la fois, avec l'orientation complète (le morceau peut être basculé)
+      const span=held.reduce((v,a)=>held.reduce((w,b)=>Math.max(w,a.position.distanceTo(b.position)),v),0);
+      const near=all.filter(t=>free(t)&&t.position.distanceTo(spot.position)<=Math.max(4,span+.5));
+      const list=solveLinks(held,near,{canConnect:isBallPair,mode:()=>'ball',maxTilt:BALL_MAX_TILT})
+        // x.position est la translation appliquée aux coordonnées d'origine de l'assemblage, pas un point de la scène :
+        // on garde les poses dont l'une des rotules tenues tombe sur la boule / coque visée.
+        .filter(x=>x.first&&held.some(h=>h.position.clone().applyQuaternion(x.quaternion).add(x.position).distanceTo(spot.position)<=.12))
+        // cols les mieux alignés d'abord (le score général pouvait préférer une pose penchée de quelques degrés)
+        .map(x=>({...x,neck:held.reduce((sum,h)=>{const p=h.position.clone().applyQuaternion(x.quaternion).add(x.position),t=near.find(n=>isBallPair(h.connector,n.connector)&&n.position.distanceTo(p)<=.12);
+          return t?sum-h.axis.clone().applyQuaternion(x.quaternion).dot(t.axis):sum;},0)}))
+        .sort((a,b)=>(b.links-a.links)||(Math.round(b.neck*1000)-Math.round(a.neck*1000))||(b.score-a.score)).slice(0,16);
+      for(let n=0;n<list.length&&!pose;n++){
+        const x=list[(variantStep+n)%list.length];place(x);
+        if(!wholeAssemblyCollides(context))pose={x};
+      }
+      if(!pose&&list.length)pose={x:list[variantStep%list.length],blocked:true,reason:rejectReason};
+    }
+    if(!pose){
+      for(let n=0;n<held.length&&!pose;n++){
+        const h=held[(variantStep+n)%held.length];
+        for(let t=0;t<4&&!pose;t++){apply(h,(rollStep+t)%4);if(!wholeAssemblyCollides(context))pose={h,turn:(rollStep+t)%4};}
+      }
+      if(!pose)pose={h:held[variantStep%held.length],turn:rollStep%4,blocked:true,reason:rejectReason};
+    }
+    ballAsmCache={key,pose};
+    if(pose.x){
+      place(pose.x);
+      assemblyInfo='';assemblyDiag=pose.x.links+' rotules reliées · V = autre pose';
+      return{parent:pose.x.first.target.connector,child:pose.x.first.child.connector,turn:0,smartAssembly:true,assemblyPart:0,collisionContext:context,
+        blocked:!!pose.blocked,reason:pose.reason,usedTarget:{kind:'part',object:pose.x.first.target.object}};
+    }
+    apply(pose.h,pose.turn);
+    assemblyInfo='';assemblyDiag='Rotule : V = autre jonction du morceau tenu · R = tourner';
+    return{parent:spot.connector,child:pose.h.c,turn:pose.turn,smartAssembly:true,assemblyPart:0,collisionContext:context,
+      blocked:!!pose.blocked,reason:pose.reason,usedTarget:{kind:'part',object:spot.object}};
+  }
+
+  // Gros ensemble tenu : tant que la souris / la caméra / le joueur bougent, on ne fait que DÉPLACER le fantôme (aucune recherche
+  // d'accroche ni collision). Le calcul précis a lieu une seule fois, après BIG_IDLE_MS d'immobilité.
+  const BIG_ASSEMBLY=30,BIG_IDLE_MS=140;
+  let bigState='',bigMoved=0,bigOffset=null;
+  function previewBigAssembly(){
+    const target=anchorLock?lockedTarget():pickTarget();
+    if(!target)return;
+    const aim=target.point||target.hit&&target.hit.point;
+    if(!aim)return;
+    ghost.updateMatrixWorld(true);
+    const key=[ghost.id,rot,assemblyGhosts.length,...ghost.quaternion.toArray().map(v=>v.toFixed(3))].join('|');
+    if(!bigOffset||bigOffset.key!==key){
+      applyAssemblyGhosts();
+      const all=[...worldBoxes(ghost)];
+      assemblyGhosts.forEach(e=>all.push(...worldBoxes(e.object)));
+      const b=boundsOf(all),c=b.getCenter(new THREE.Vector3());
+      bigOffset={key,v:ghost.position.clone().sub(new THREE.Vector3(c.x,b.min.y,c.z))};
+    }
+    ghost.position.copy(aim).add(bigOffset.v);
+    ghost.updateMatrixWorld(true);applyAssemblyGhosts();
+    ghost.visible=true;assemblyGhosts.forEach(e=>e.object.visible=true);
+    lastCandidate=null;
+    buildHint('Gros ensemble : immobilise la souris un instant pour l\u2019accrocher');
+  }
+  // F puis saisie d'un ensemble : TOUTES les connexions entre la pièce tenue (cliquée) et la pièce verrouillée.
+  // La souris choisit le point de la pièce verrouillée (toutes faces), V / Maj+V fait défiler les poses à ce point.
+  function lockedAssemblyCandidate(target){
+    const owner=target.object,children=ghost.userData.partConnectors||[];
+    const spots=[];
+    for(const parent of owner.userData.partConnectors||[]){
+      const mates=children.filter(c=>BrickConnectors.canConnect(parent,c));
+      if(!mates.length)continue;
+      const position=worldConnector(owner,parent).position;
+      let spot=spots.find(x=>x.position.distanceTo(position)<.05);
+      if(!spot)spots.push(spot={position,pairs:[]});
+      mates.forEach(child=>spot.pairs.push({parent,child}));
+    }
+    if(!spots.length)return null;
+    spots.sort((a,b)=>aimRay.distanceSqToPoint(a.position)-aimRay.distanceSqToPoint(b.position));
+    const poses=[],seen=new Set();
+    for(const {parent,child} of spots[0].pairs){
+      for(const flip of (isSlidePair(parent,child)||isGripPair(parent,child))?[false,true]:[false])for(let roll=0;roll<4;roll++){
+        BrickConnectors.connect(owner,parent,ghost,child,roll,flip);
+        ghost.updateMatrixWorld(true);
+        const id=ghost.matrixWorld.elements.map(v=>Math.round(v*50)).join(',');
+        if(!seen.has(id)){seen.add(id);poses.push({parent,child,roll,position:ghost.position.clone(),quaternion:ghost.quaternion.clone()});}
+      }
+    }
+    const context=createCollisionContext();context.freeGround=true;context.clearance=ASSEMBLY_CLEARANCE;
+    const apply=pose=>{ghost.position.copy(pose.position);ghost.quaternion.copy(pose.quaternion);ghost.updateMatrixWorld(true);applyAssemblyGhosts();};
+    const count=poses.length,start=((variantStep%count)+count)%count,step=variantStep<0?-1:1,limit=performance.now()+120;
+    let index=start,blocked=true,reason='';
+    // On saute les poses gênées (tout l'ensemble est testé) ; si aucune n'est libre, on montre la demandée en foncé.
+    for(let n=0;n<count&&(n===0||performance.now()<limit);n++){
+      const i=((start+n*step)%count+count)%count;
+      apply(poses[i]);rejectReason='';
+      if(!wholeAssemblyCollides(context)){index=i;blocked=false;break;}
+      if(n===0)reason=rejectReason||'collision';
+    }
+    const pose=poses[index];apply(pose);
+    assemblyDiag='';
+    showVariantBadge('Connexion '+(index+1)+'/'+count+' sur ce point'+(blocked?' (gênée : '+reason+')':'')+' · V / Maj+V : suivante / précédente · souris : autre point');
+    return {parent:pose.parent,child:pose.child,turn:pose.roll,smartAssembly:true,lockedAssembly:true,collisionContext:context,...(blocked?{blocked:true,reason}:{})};
+  }
+  // Plateaux tournants : viser (à peu près) une moitié posée avec un ensemble qui porte l'autre moitié suffit, quelle que soit la pièce cliquée.
+  // R : quarts de tour. La paire est centrée exactement ; les contacts autour du pivot sont tolérés (boîtes de collision en escalier).
+  const TURNTABLE_AIM=2.5;
+  function turntableCandidate(){
+    const members=assemblyMembers();
+    if(!members)return null;
+    const held=[];members.forEach(m=>(m.object.userData.partConnectors||[]).forEach(c=>{if(c.turntable)held.push({m,c});}));
+    if(!held.length)return null;
+    rc.setFromCamera(mouse,cam);
+    let best=null;
+    for(const owner of placed.values()){
+      if(owner.parent!==scene||dynamicObjects.has(owner))continue;
+      for(const parent of owner.userData.partConnectors||[]){
+        if(!parent.turntable)continue;
+        const world=worldConnector(owner,parent),distance=rc.ray.distanceToPoint(world.position);
+        if(distance>TURNTABLE_AIM||(best&&distance>=best.distance))continue;
+        const mate=held.find(h=>BrickConnectors.canConnect(parent,h.c));
+        if(mate)best={owner,parent,world,distance,mate};
+      }
+    }
+    if(!best)return null;
+    const {owner,parent,world,mate}=best,child=mate.c,turn=(((Number(rot)||0)%4)+4)%4;
+    BrickConnectors.connect(owner,parent,mate.m.object,child,turn);
+    mate.m.object.updateMatrixWorld(true);
+    poseAssembly(members,mate.m,mate.m.object.matrixWorld.clone());
+    ghost.updateMatrixWorld(true);
+    const exclude=new Set([owner]),hingeLine={point:world.position.clone(),dir:world.axis.clone().normalize(),radius:2.2};
+    const context=createCollisionContext();
+    Object.assign(context,{freeGround:true,clearance:ASSEMBLY_CLEARANCE,exclude,hingeLine});
+    rejectReason='';
+    const blocked=wholeAssemblyCollides(context),reason=blocked?rejectReason||'collision':'';
+    assemblyDiag=blocked?'Plateau tournant : gêné par '+reason+' (R : tourner)':'';
+    if(!blocked)showVariantBadge('Plateau tournant accroché · R : quart de tour');
+    return {parent,child,turn,smartAssembly:true,turntableSnap:true,exclude,hingeLine,assemblyPart:mate.m.index,collisionContext:context,...(blocked?{blocked:true,reason}:{})};
+  }
   function updateGhostImpl(){
     if(eyedropper){   // pipette armée : aucun fantôme, la visée sert à choisir une pièce
       if(!build)setEyedropper(false);
@@ -4454,7 +5183,7 @@ const RigidBody=(()=>{
     }
     if(slideDrag||ballDrag){if(ghost)ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);lastCandidate=null;return;}   // glissement Technic en cours
     const state=[
-      build,selectedId,COLORS[color],rot,rollStep,gripFlipStep,variantStep,holeStep,manualOn?manualQ.x.toFixed(4)+','+manualQ.y.toFixed(4)+','+manualQ.z.toFixed(4)+','+manualQ.w.toFixed(4):'',placementRevision,anchorLock?'L'+(anchorLock.object.userData.placementId||'?'):'',
+      build,linkRevision,selectedId,COLORS[color],rot,rollStep,gripFlipStep,variantStep,holeStep,manualOn?manualQ.x.toFixed(4)+','+manualQ.y.toFixed(4)+','+manualQ.z.toFixed(4)+','+manualQ.w.toFixed(4):'',placementRevision,anchorLock?'L'+(anchorLock.object.userData.placementId||'?'):'',
       mouse.x.toFixed(3),mouse.y.toFixed(3),
       cam.position.x.toFixed(3),cam.position.y.toFixed(3),cam.position.z.toFixed(3),
       cam.quaternion.x.toFixed(4),cam.quaternion.y.toFixed(4),
@@ -4469,6 +5198,10 @@ const RigidBody=(()=>{
     if(state===lastGhostState)return;
 
     const now=performance.now();
+    if(build&&selected&&pendingAssembly&&!anchorLock&&ghost&&ghostKey===selectedId+'/'+COLORS[color]&&assemblyGhosts.length>=BIG_ASSEMBLY){
+      if(state!==bigState){bigState=state;bigMoved=now;}
+      if(now-bigMoved<BIG_IDLE_MS){previewBigAssembly();return;}
+    }
     // Intervalle adaptatif : si le dernier recalcul a coûté X ms, on attend au moins ~2X avant le suivant
     // (≤ 1/3 du temps d'image consacré au fantôme), entre 30 et 160 ms. Sur un PC rapide rien ne change.
     if(now-lastGhostUpdate<Math.min(GHOST_MAX_INTERVAL,Math.max(GHOST_UPDATE_INTERVAL,ghostCost*2)))return;
@@ -4481,6 +5214,11 @@ const RigidBody=(()=>{
       if(ghost)ghost.visible=false;assemblyGhosts.forEach(e=>e.object.visible=false);
       lastCandidate=null;buildHint('');
       return;
+    }
+
+    if(linkMarks.size){
+      [...linkMarks.keys()].forEach(o=>{if(placed.get(o.userData.placementId)!==o)unmark(o);});
+      if(linkMarks.size>=2&&!pendingAssembly){assemblyGhosts.forEach(e=>e.object.visible=false);linkGhost();return;}
     }
 
     const tPick=performance.now();
@@ -4508,7 +5246,10 @@ const RigidBody=(()=>{
     const ghostSaved={p:ghost.position.clone(),q:ghost.quaternion.clone(),s:ghost.scale.clone()};
     searchDeadline=tCandidate+CANDIDATE_BUDGET_MS;
     try{
-    if(manualOn&&!target.locked&&(target.kind==='terrain'||target.kind==='brick'))candidate=groundRestPose(target);   // orientation libre sur le sol / une brique du monde : posé dessus, jamais dedans
+    if(pendingAssembly&&target.locked)candidate=lockedAssemblyCandidate(target);
+    if(!candidate&&pendingAssembly&&!target.locked)candidate=turntableCandidate();
+    if(!candidate&&manualOn&&!target.locked&&(target.kind==='terrain'||target.kind==='brick'))candidate=groundRestPose(target);   // orientation libre sur le sol / une brique du monde : posé dessus, jamais dedans
+    if(!candidate&&pendingAssembly&&!target.locked&&target.kind==='part')candidate=ballAssemblyCandidate(target);
     if(!candidate&&pendingAssembly&&assemblyGhosts.length&&!target.locked)candidate=chooseAssemblyCandidate(target);   // accroche par la pièce de l'assemblage qui s'y prête (barre dans pince…)
     if(pendingAssembly&&assemblyInfo){showVariantBadge(candidate&&candidate.smartAssembly&&!candidate.blocked?assemblyDiag:assemblyInfo+(assemblyDiag?' — '+assemblyDiag:''));if(assemblyInfo!==assemblyInfoLogged){assemblyInfoLogged=assemblyInfo;console.info('[Construction] accroche d\u2019assemblage : '+assemblyInfo+(assemblyDiag?' — '+assemblyDiag:''));}}
     if(!candidate)candidate=target.locked?chooseCandidateCore(target,ghost):chooseCandidate(target,ghost);
@@ -5036,7 +5777,7 @@ const RigidBody=(()=>{
 
 
   // Un assemblage / morceau saisi posé : l'orientation libre repart de zéro ; pour une pièce seule on la garde (poses répétées).
-  function place(){const wasAssembly=!!pendingAssembly,ok=placeImpl();if(ok&&wasAssembly)resetOrient();return ok;}
+  function place(){histMark(true);const wasAssembly=!!pendingAssembly,linked=!!(lastCandidate&&lastCandidate.candidate.linked),ok=placeImpl();if(ok&&linked)clearMarks();if(ok&&wasAssembly)resetOrient();return ok;}
   function placeImpl(){
     if(handEmpty&&!selected&&!pendingAssembly&&!grab){return !!grabAt(shiftHeld);}   // mains vides : le clic saisit le morceau visé
     if(pendingAssembly&&lastCandidate&&ghost&&ghost.visible){
@@ -5047,6 +5788,7 @@ const RigidBody=(()=>{
         context.freeGround=(!!pose.candidate.free&&!pose.candidate.surface)||!!pose.candidate.lifted;   // remonté : il ne repose plus sur le tenon visé
         // Même tolérance qu'à l'aperçu : sans elle, une accroche montrée libre (clic) était revalidée avec des boîtes plus strictes et refusée sans un mot.
         if(pose.candidate.smartAssembly)context.clearance=ASSEMBLY_CLEARANCE;
+        if(pose.candidate.turntableSnap){context.exclude=pose.candidate.exclude;context.hingeLine=pose.candidate.hingeLine;}
         const refuse=()=>{console.warn('[Construction] pose d\u2019assemblage refusée : '+(rejectReason||'collision'));buildHint('Pose refusée : '+(rejectReason||'collision'),2500);return false;};
         rejectReason='';
         if(pose.candidate.smartAssembly){const prev=context.freeGround;context.freeGround=true;const bad=collides(ghost,null,null,null,context);context.freeGround=prev;if(bad)return refuse();}
@@ -5073,7 +5815,8 @@ const RigidBody=(()=>{
       pendingAssembly=null;clearAssemblyGhosts();
       if(ghost)ghost.visible=false;
       lastCandidate=null;lastGhostState='';
-      addRemoteBatch(specs,{allowDuplicate:true}).then(results=>{
+      histAsync++;
+      addRemoteBatch(specs,{allowDuplicate:true}).finally(()=>histAsync--).then(results=>{
         const placedCount=results.filter(Boolean).length;
         if(placedCount!==count)console.error('[Construction] Assemblage incomplet : '+placedCount+'/'+count);
         placementRevision++;lastCandidate=null;lastGhostState='';
@@ -5149,6 +5892,7 @@ const RigidBody=(()=>{
   }
 
   function removeAt(){
+    histMark(true);
     rc.setFromCamera(mouse,cam);
 
     const roots=[...placed.values()];
@@ -5321,6 +6065,7 @@ const RigidBody=(()=>{
   }
 
   function clear(){
+    histReset();clearMarks();
     clearTimeout(settleTimer);settleTimer=0;settlePending=false;activeDynamic.clear();
     if(grab){grab.members.forEach(m=>disposeObject(m.object));grab=null;}   // la partie est vidée : rien à remettre
     cancelAssembly();
@@ -5339,7 +6084,7 @@ const RigidBody=(()=>{
   // plusieurs fois PAR IMAGE ; avant, chaque appel parcourait toutes les boîtes de toutes les pièces posées (O(pièces)).
   // L'index est reconstruit seulement quand les pièces changent (placementRevision). Les pièces hors du monde statique
   // (en chute, dans un assemblage) restent parcourues à part, comme avant, car leurs boîtes bougent sans changer de révision.
-  let playerIndex=null,playerIndexRevision=-1,playerIndexSize=-1;
+  let playerIndex=null,playerIndexRevision=-1,playerIndexSize=-1,playerQueryStamp=0;
   function currentPlayerIndex(){
     if(playerIndex&&playerIndexRevision===placementRevision&&playerIndexSize===placed.size)return playerIndex;
     const cells=new Map(),oversized=[],loose=[];
@@ -5349,7 +6094,7 @@ const RigidBody=(()=>{
       for(const entry of placedDataFor(object).entries){
         const b=entry.box;
         const x0=Math.floor(b.min.x/SUPPORT_CELL),x1=Math.floor(b.max.x/SUPPORT_CELL),z0=Math.floor(b.min.z/SUPPORT_CELL),z1=Math.floor(b.max.z/SUPPORT_CELL);
-        if(![x0,x1,z0,z1].every(Number.isFinite)||x1-x0>MAX_CELL_SPAN||z1-z0>MAX_CELL_SPAN){oversized.push(entry);continue;}
+        if(!Number.isFinite(x0)||!Number.isFinite(x1)||!Number.isFinite(z0)||!Number.isFinite(z1)||x1-x0>MAX_CELL_SPAN||z1-z0>MAX_CELL_SPAN){oversized.push(entry);continue;}
         for(let cx=x0;cx<=x1;cx++)for(let cz=z0;cz<=z1;cz++){
           const key=supportKey(cx,cz);let bucket=cells.get(key);
           if(!bucket){bucket=[];cells.set(key,bucket);}
@@ -5364,38 +6109,41 @@ const RigidBody=(()=>{
   function blocksPlayer(x,y,z){
     const player=_playerBox;
     player.min.set(x-R,y+STEP,z-R);player.max.set(x+R,y+playerHeight(),z+R);
-    const index=currentPlayerIndex();
-    const hits=entry=>entry.shrunk.intersectsBox(player)&&orientedBoxIntersectsAABB(entry.box,player,.015);
+    const index=currentPlayerIndex(),stamp=++playerQueryStamp;
     const cx1=Math.floor((x+R)/SUPPORT_CELL),cz1=Math.floor((z+R)/SUPPORT_CELL);
     for(let cx=Math.floor((x-R)/SUPPORT_CELL);cx<=cx1;cx++)for(let cz=Math.floor((z-R)/SUPPORT_CELL);cz<=cz1;cz++){
       const bucket=index.cells.get(supportKey(cx,cz));
-      if(bucket)for(const entry of bucket)if(hits(entry))return true;
+      if(bucket)for(const entry of bucket){if(entry.playerStamp===stamp)continue;entry.playerStamp=stamp;if(entry.shrunk.intersectsBox(player)&&orientedBoxIntersectsAABB(entry.box,player,.015))return true;}
     }
-    for(const entry of index.oversized)if(hits(entry))return true;
-    for(const object of index.loose)for(const entry of placedDataFor(object).entries)if(hits(entry))return true;
+    for(const entry of index.oversized){if(entry.shrunk.intersectsBox(player)&&orientedBoxIntersectsAABB(entry.box,player,.015))return true;}
+    for(const object of index.loose)for(const entry of placedDataFor(object).entries)if(entry.shrunk.intersectsBox(player)&&orientedBoxIntersectsAABB(entry.box,player,.015))return true;
     return false;
   }
 
   const _groundProbe=new THREE.Box3();
   function groundHeight(x,y,z,current){
     let top=current||0;
-    const index=currentPlayerIndex();
-    const test=box=>{
-      if(box.max.y>y+STEP+.001||box.max.y<=top)return;
-      if(!(x+R>box.min.x&&x-R<box.max.x&&z+R>box.min.z&&z-R<box.max.z))return;   // broad-phase : AABB monde
-      // Phase précise : comme blocksPlayer(), on teste la boîte ORIENTÉE. L'AABB d'une pièce tournée déborde sur les
-      // vides voisins (creux d'une voiture inclinée) et créait un faux « sol » invisible qui soulevait le joueur.
-      // On cherche si l'empreinte du joueur touche la face supérieure réelle (fine tranche sous max.y).
-      _groundProbe.min.set(x-R,box.max.y-.04,z-R);_groundProbe.max.set(x+R,box.max.y+.01,z+R);
-      if(orientedBoxIntersectsAABB(box,_groundProbe,.015))top=box.max.y;
-    };
+    const index=currentPlayerIndex(),stamp=++playerQueryStamp;
     const cx1=Math.floor((x+R)/SUPPORT_CELL),cz1=Math.floor((z+R)/SUPPORT_CELL);
     for(let cx=Math.floor((x-R)/SUPPORT_CELL);cx<=cx1;cx++)for(let cz=Math.floor((z-R)/SUPPORT_CELL);cz<=cz1;cz++){
       const bucket=index.cells.get(supportKey(cx,cz));
-      if(bucket)for(const entry of bucket)test(entry.box);
+      if(bucket)for(const entry of bucket){
+        if(entry.playerStamp===stamp)continue;entry.playerStamp=stamp;
+        const box=entry.box;if(box.max.y>y+STEP+.001||box.max.y<=top||!(x+R>box.min.x&&x-R<box.max.x&&z+R>box.min.z&&z-R<box.max.z))continue;
+        _groundProbe.min.set(x-R,box.max.y-.04,z-R);_groundProbe.max.set(x+R,box.max.y+.01,z+R);
+        if(orientedBoxIntersectsAABB(box,_groundProbe,.015))top=box.max.y;
+      }
     }
-    for(const entry of index.oversized)test(entry.box);
-    for(const object of index.loose)for(const box of placedDataFor(object).boxes)test(box);
+    for(const entry of index.oversized){
+      const box=entry.box;if(box.max.y>y+STEP+.001||box.max.y<=top||!(x+R>box.min.x&&x-R<box.max.x&&z+R>box.min.z&&z-R<box.max.z))continue;
+      _groundProbe.min.set(x-R,box.max.y-.04,z-R);_groundProbe.max.set(x+R,box.max.y+.01,z+R);
+      if(orientedBoxIntersectsAABB(box,_groundProbe,.015))top=box.max.y;
+    }
+    for(const object of index.loose)for(const box of placedDataFor(object).boxes){
+      if(box.max.y>y+STEP+.001||box.max.y<=top||!(x+R>box.min.x&&x-R<box.max.x&&z+R>box.min.z&&z-R<box.max.z))continue;
+      _groundProbe.min.set(x-R,box.max.y-.04,z-R);_groundProbe.max.set(x+R,box.max.y+.01,z+R);
+      if(orientedBoxIntersectsAABB(box,_groundProbe,.015))top=box.max.y;
+    }
     return top;
   }
 
@@ -6233,6 +6981,91 @@ const RigidBody=(()=>{
   const ballLever=(object,center)=>new THREE.Box3().setFromObject(object).getCenter(new THREE.Vector3()).sub(center);
   const ballLabel=(s,extra)=>'Rotule : X '+deg(s.x)+'° · Y '+deg(s.y)+'°'+(extra||'');
   // Un cran de molette : molette = haut / bas, Alt (ou défilement horizontal) = gauche / droite.
+  // ======================= Maj + molette : charnière sur axe / pion =======================
+  // Un pion dans un trou ne soude pas : on coupe UNE droite d'axe à la fois et on regarde si la pièce visée se détache du reste.
+  // Si oui, c'est le plus petit morceau (mâchoire, capot…) qui tourne autour de cette droite, même sans axe ni trou sur la pièce visée.
+  const HINGE_FREE_RADIUS=1.2;   // unités du jeu (24 LDU) : couvre un arrondi d'un tenon de large centré près de l'axe
+  // Tout le recouvrement des deux boîtes tient-il à moins de HINGE_FREE_RADIUS de la droite {point, dir} ?
+  function nearHingeLine(a,b,line){
+    const o=a.clone().intersect(b),v=new THREE.Vector3();
+    for(let i=0;i<8;i++){
+      v.set(i&1?o.max.x:o.min.x,i&2?o.max.y:o.min.y,i&4?o.max.z:o.min.z).sub(line.point);
+      v.addScaledVector(line.dir,-v.dot(line.dir));
+      if(v.length()>(line.radius||HINGE_FREE_RADIUS))return false;
+    }
+    return true;
+  }
+  function planLineHinge(object,point){
+    const objects=[...placed.values()].filter(o=>o.parent===scene&&!dynamicObjects.has(o)&&!activeDynamic.has(o));
+    if(!objects.includes(object))return null;
+    const lines=[];
+    for(const e of slideEdgesOf(objects)){
+      const mid=e.holeEnds[0].clone().add(e.holeEnds[1]).multiplyScalar(.5);
+      let line=lines.find(l=>Math.abs(l.dir.dot(e.dir))>.999&&mid.clone().sub(l.point).cross(l.dir).length()<.1);
+      if(!line)lines.push(line={dir:e.dir.clone().normalize(),point:mid,edges:[]});
+      line.edges.push(e);
+    }
+    if(!lines.length)return null;
+    const records=[];objects.forEach(o=>cachedConnectorRecords(o).forEach(r=>records.push(r)));
+    const grid=recordGrid(records),links=[];
+    records.forEach(a=>forNearbyRecords(grid,a.position,b=>{
+      const slide=(a.connector.rod&&b.connector.hole)||(a.connector.hole&&b.connector.rod);
+      if(a.object!==b.object&&!slide&&!isBallPair(a.connector,b.connector)&&recordsLinked(a,b,LINK_FLOOR,LINK_PAD))links.push({a:a.object,b:b.object,q:linkSloppiness(a,b)});
+      return false;
+    }));
+    links.sort((x,y)=>x.q-y.q);
+    const balls=ballEdgesOf(objects);
+    let best=null;
+    for(const line of lines){
+      const parent=new Map(objects.map(o=>[o,o]));
+      const find=o=>{while(parent.get(o)!==o){parent.set(o,parent.get(parent.get(o)));o=parent.get(o);}return o;};
+      const join=(a,b)=>parent.set(find(a),find(b));
+      const separates=(a,b)=>line.edges.some(e=>{const r=find(e.rodObject),h=find(e.holeObject);return (r===a&&h===b)||(r===b&&h===a);});
+      lines.forEach(l=>{if(l!==line)l.edges.forEach(e=>join(e.rodObject,e.holeObject));});
+      links.forEach(l=>{if(l.q<=FIRM_LINK||!separates(find(l.a),find(l.b)))join(l.a,l.b);});
+      const roots=new Set([find(object)]),side=()=>objects.filter(o=>roots.has(find(o)));
+      let moving=side();
+      const set=new Set(moving);
+      // La pièce visée doit tenir à cette droite, et un autre morceau percé doit rester de l'autre côté.
+      if(!line.edges.some(e=>set.has(e.rodObject)||set.has(e.holeObject))||!line.edges.some(e=>!set.has(e.holeObject)))continue;
+      // Ce qui pend du morceau par une rotule le suit.
+      for(let grew=true;grew;){
+        grew=false;
+        for(const b of balls){const x=find(b.ballObject),y=find(b.socketObject);if(roots.has(x)!==roots.has(y)){roots.add(x);roots.add(y);grew=true;}}
+      }
+      moving=side();
+      if(moving.length*2>objects.length||anchoredToTerrain(moving))continue;
+      const offset=point.clone().sub(line.point),distance=offset.addScaledVector(line.dir,-offset.dot(line.dir)).length();
+      if(!best||distance<best.distance)best={line,moving,distance};
+    }
+    if(!best)return null;
+    const {line,moving}=best,movingSet=new Set(moving);
+    const exclude=new Set([...moving,...line.edges.map(e=>e.rodObject)]);
+    const start=new Map(moving.map(o=>[o,o.matrixWorld.clone()]));
+    const base=createCollisionContext();
+    const contexts=new Map(moving.map(o=>[o,{...base,freeGround:true,exclude,hingeLine:line}]));
+    const setAngle=angle=>{
+      const c=line.point,m=new THREE.Matrix4().makeTranslation(c.x,c.y,c.z)
+        .multiply(new THREE.Matrix4().makeRotationAxis(line.dir,angle))
+        .multiply(new THREE.Matrix4().makeTranslation(-c.x,-c.y,-c.z));
+      moving.forEach(o=>{m.clone().multiply(start.get(o)).decompose(o.position,o.quaternion,o.scale);o.updateMatrix();o.updateMatrixWorld(true);});
+    };
+    const blocked=()=>{for(const o of moving){rejectReason='';if(collides(o,null,null,null,contexts.get(o)))return rejectReason||'collision';}return '';};
+    // Les pièces percées de cette droite qui touchent déjà le morceau au départ ne sont pas des obstacles.
+    setAngle(0);
+    if(blocked())line.edges.forEach(e=>{if(!movingSet.has(e.holeObject))exclude.add(e.holeObject);});
+    return {
+      objects:moving,
+      rotate(angle){
+        let done=0,why='';
+        const steps=Math.max(1,Math.ceil(Math.abs(angle)/BALL_TEST_STEP));
+        for(let i=1;i<=steps;i++){const next=angle*i/steps;setAngle(next);why=blocked();if(why)break;done=next;}
+        setAngle(done);
+        return {moved:done,why};
+      }
+    };
+  }
+
   function ballWheelTarget(event,sign,swing,map){
     const target={x:swing.x,y:swing.y};
     if(event.altKey||(!event.shiftKey&&Math.abs(event.deltaX)>Math.abs(event.deltaY)))target[map.h]+=sign*map.hs*BALL_WHEEL_STEP;
@@ -6361,7 +7194,7 @@ const RigidBody=(()=>{
       moving.forEach(o=>{all.clone().multiply(start.get(o)).decompose(o.position,o.quaternion,o.scale);o.updateMatrix();o.updateMatrixWorld(true);});
     };
     const base=createCollisionContext();
-    const ballZone={center:center.clone(),radius:BALL_ZONE,objects:new Set([main.ballObject,main.socketObject])};
+    const ballZone={center:center.clone(),radius:BALL_ZONE*ballScale(main.ball.connector||main.ball),objects:new Set([main.ballObject,main.socketObject])};
     const makeContexts=ignoreHost=>new Map(moving.map(o=>[o,{...base,freeGround:true,ballZone,
       obstacles:base.obstacles.filter(ob=>!movingSet.has(ob.object)&&(!ignoreHost||!(ob.object===main.ballObject||ob.object===main.socketObject)))}]));
     let contexts=makeContexts(false);
@@ -6593,12 +7426,25 @@ const RigidBody=(()=>{
     if(!onBar&&!onAxle&&!onBall){
       // Pièce sans axe ni trou : elle peut quand même être rigidement liée à un morceau Technic enfilé. Le test (mis en cache par état du modèle) évite de
       // refaire toute la recherche de liaisons à chaque cran de molette sur une brique ordinaire, ce qui ralentissait aussi le zoom de la caméra.
-      if(!slideCapableSet().has(object))return;
-      onAxle=true;
+      if(!rotate&&!slideCapableSet().has(object))return;
+      onAxle=slideCapableSet().has(object);
     }
     const brickHit=rayWorldBricks(slideRaycaster.ray,90),terrainHit=rayTerrain(slideRaycaster.ray,90);
     if((brickHit&&brickHit.t<hit.distance-.02)||(terrainHit&&terrainHit.t<hit.distance-.02))return;
     const blocked=text=>{hintHoldUntil=performance.now()+1200;buildHint(text,1200);};
+    if(rotate&&!onBar&&!connectors.some(c=>c.rod||isBallConn(c))){
+      let plan=null;
+      try{plan=planLineHinge(object,hit.point);}catch(error){console.warn('[Charnière axe] :',error&&error.message||error);}
+      if(plan){
+        event.preventDefault();event.stopImmediatePropagation();
+        const result=plan.rotate(sign*PIVOT_WHEEL_STEP);
+        if(!result.moved){blocked('Rotation bloquée par : '+result.why);return;}
+        plan.objects.forEach(o=>placedCollisionData.delete(o));
+        placementRevision++;lastCandidate=null;lastGhostState='';
+        settleSoon(60);
+        return;
+      }
+    }
     if(onBall){
       const plan=ballWheel(event,sign,object,hit.point);
       if(!plan.reason)return;
@@ -6772,7 +7618,7 @@ const RigidBody=(()=>{
     if(key==='backspace'&&build&&manualOn){resetOrient();showVariantBadge('Orientation réinitialisée');event.preventDefault();return;}
     if(key==='r'&&build&&!eyedropper&&manualOn){manualQ.premultiply(new THREE.Quaternion().setFromAxisAngle(UPV,Math.PI/2)).normalize();lastGhostState='';lastGhostUpdate=0;event.preventDefault();return;}   // R : quart de tour autour de la verticale
     if(key==='k'&&!eyedropper){crToggleAimed(event.shiftKey,event.altKey);event.preventDefault();return;}   // K : rendre vivante / figer la construction visée (Maj : inverser l'avant · Alt : essayer une autre orientation du haut)
-    if(key==='v'&&build&&!eyedropper){variantStep++;variantFlashUntil=performance.now()+2500;lastGhostState='';lastGhostUpdate=0;event.preventDefault();}
+    if(key==='v'&&build&&!eyedropper){variantStep+=event.shiftKey?-1:1;variantFlashUntil=performance.now()+2500;lastGhostState='';lastGhostUpdate=0;event.preventDefault();}
     if(key==='h'&&build&&!eyedropper){
       holeStep+=event.shiftKey?-1:1;holeFlashUntil=performance.now()+2500;lastGhostState='';lastGhostUpdate=0;event.preventDefault();
     }
@@ -7445,7 +8291,7 @@ const RigidBody=(()=>{
     describeBody,getWorld:currentWorld,RigidBody,
     toggleEyedropper(){setEyedropper(!eyedropper);return eyedropper;},isEyedropper(){return eyedropper;},
     renderOptions,refreshOptions,updateGhost,updatePhysics,
-    place,removeAt,serialize,addRemote,addRemoteBatch,preloadParts,updateRemote,removeRemote,prepareAssembly,cancelAssembly,clear,
+    place,removeAt,serialize,addRemote,addRemoteBatch,preloadParts,updateRemote,removeRemote,prepareAssembly,cancelAssembly,mirrorAssembly,mirrorSpecs,clear,
     emptyHand,toggleEmptyHand,grab:single=>!!grabAt(!!single),cancelGrab,isEmptyHand(){return handEmpty;},isHolding(){return !!grab;},
     blocksPlayer,groundHeight,holdSettle,flushSettle,isRigidMatrix,
     // --- Créatures vivantes (touche K) ---

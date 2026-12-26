@@ -1,5 +1,5 @@
 // ==========================================================================
-// Système d'argent à la LEGO : des tenons ronds (briques 1×1 rondes) flottent dans le monde,
+// Système d'argent à la LEGO : des tenons ronds (briques 1×1 rondes) tombent sur les surfaces du monde,
 // code couleur selon la valeur, et le compteur du HUD (au-dessus des cœurs) les additionne.
 //   gris argent = 10 · or = 100 · bleu = 1 000 · violet = 10 000
 // API : addStuds(n) pour gagner de l'argent, getStuds() pour le lire.
@@ -52,13 +52,11 @@
     return cam.position.clone().addScaledVector(direction,distance)
       .addScaledVector(right,x*halfHeight*cam.aspect).addScaledVector(up,y*halfHeight);
   }
-  const tierCss=i=>Palette.metalCss(Palette.hex(TIERS[i].color));
-  function setIcon(tier){iconEl.style.setProperty('--stud',tierCss(tier));iconEl.classList.remove('pop');void iconEl.offsetWidth;iconEl.classList.add('pop');}
+  function setIcon(tier){window.studIconTier=tier;}   // la pièce 3D est dessinée par hud.js
   const persistMoney=()=>{try{localStorage.setItem(MONEY_KEY,String(total));}catch(e){console.warn('[Sauvegarde] Argent indisponible :',e);}};
   window.addStuds=(n,tier)=>{total=Math.max(0,total+(n|0));persistMoney();if(tier!==undefined)setIcon(tier);};
   window.getStuds=()=>total;
   window.spendStuds=n=>{const amount=Math.max(0,Math.min(total,n|0));total-=amount;persistMoney();return amount;};
-  iconEl.style.setProperty('--stud',tierCss(0));
   countEl.textContent=fmt(total);
 
   // ================= Tenons dans le monde =================
@@ -78,7 +76,7 @@
       new THREE.Vector2(0,roof)
     ];
     const g=new THREE.LatheGeometry(profile,40);
-    g.translate(0,-(P+SH)/2,0);                       // centrée pour tourner et flotter autour de son milieu
+    g.translate(0,-(P+SH)/2,0);                       // centrée pour tourner autour de son milieu
     return g;
   }
   const coinGeo=roundPlate1x1();
@@ -91,9 +89,9 @@
   const pickTier=()=>{const sum=TIERS.reduce((a,x)=>a+x.w,0);let r=Math.random()*sum;for(let i=0;i<TIERS.length;i++){r-=TIERS[i].w;if(r<=0)return i;}return 0;};
 
   // Butin : chaque tenon jaillit de l'entité (avec un léger décalage entre deux pièces), rebondit sur le sol puis se pose
-  // et se met à flotter comme les autres. Un délai de ramassage évite de les rattraper aussitôt (et plus longtemps pour
+  // et reste posé au sol comme les autres. Un délai de ramassage évite de les rattraper aussitôt (et plus longtemps pour
   // celui qui vient de mourir : opts.owner==='player').
-  const GRAV=36,BOUNCE=.5,PLAYER_LOCK=2.8,DROP_LOCK=.55;
+  const GRAV=36,BOUNCE=.5,PLAYER_LOCK=2.8,DROP_LOCK=.55,DROP_LIFETIME=5,DROP_WARNING=1;
   function launchCoin(x,y,z,tier,opts,index){
     const tile=tileState==='ok',coin=new THREE.Mesh(tile?BrickTile.geometry:coinGeo,tierMat(tier)),m=new THREE.Group(),
       h=(tile?BrickTile.size.x/2:4*MM)+.1,ang=Math.random()*6.283,sp=2.4+Math.random()*4.4,py=y+1.5;
@@ -102,7 +100,7 @@
     items.push({m,coin,tier,y:py,h,ph:Math.random()*6.283,drop:true,px:x,py,pz:z,
       vx:Math.cos(ang)*sp,vy:6+Math.random()*5.5,vz:Math.sin(ang)*sp,spin:12+Math.random()*8,wob:Math.random()*6.283,
       wait:Math.min(.7,index*.045+Math.random()*.07),lock:opts.lock!==undefined?opts.lock:(opts.owner==='player'?PLAYER_LOCK:DROP_LOCK),
-      blinkOwner:opts.owner==='player'});
+      blinkOwner:opts.owner==='player',life:DROP_LIFETIME});
   }
   window.spawnStudDrop=(x,y,z,amount,opts)=>{
     opts=opts||{};let left=Math.max(0,Math.min(2000,Math.floor(amount/10)*10)),n=0;
@@ -147,10 +145,11 @@
     if(blocked(x,g+.1,z))return false;                                                 // pas dans une brique
     if(r<NEAR_POP&&onScreen(x,g+1,z))return false;                                     // jamais un tenon qui surgit sous les yeux du joueur
     const tier=pickTier(),m=new THREE.Group(),tile=tileState==='ok',
-          coin=new THREE.Mesh(tile?BrickTile.geometry:coinGeo,tierMat(tier)),y=g+(tile?BrickTile.size.x/2:4*MM)+.1;   // pièce debout : hauteur = diamètre
+          coin=new THREE.Mesh(tile?BrickTile.geometry:coinGeo,tierMat(tier)),h=(tile?BrickTile.size.x/2:4*MM)+.1,y=g+h+.1,py=y+1.2;   // la pièce tombe jusqu'au sol au lieu d'y flotter
     coin.castShadow=true;coin.receiveShadow=true;coin.rotation.x=Math.PI/2;
-    m.add(coin);m.position.set(x,y,z);m.rotation.y=Math.random()*6.283;scene.add(m);
-    items.push({m,coin,tier,y,ph:Math.random()*6.283});
+    m.add(coin);m.position.set(x,py,z);m.rotation.y=Math.random()*6.283;scene.add(m);
+    items.push({m,coin,tier,y:py,h,ph:Math.random()*6.283,drop:true,px:x,py,pz:z,
+      vx:0,vy:0,vz:0,spin:3.2,wob:Math.random()*6.283});
     return true;
   }
   function remove(i){
@@ -185,10 +184,12 @@
         continue;
       }
       if(it.wait>0){it.wait-=dt;if(it.wait<=0){m.visible=true;m.position.set(it.px,it.py,it.pz);}continue;}   // décalage entre deux pièces du butin
+      if(it.life!==undefined){it.life-=dt;if(it.life<=0){remove(i);continue;}}
       if(it.lock>0)it.lock-=dt;
       if(it.drop){if(!stepDrop(it,dt)){remove(i);continue;}}
-      else{m.rotation.y+=dt*3.2;m.position.y=it.y+Math.sin(t*3+it.ph)*.08;m.rotation.x*=Math.exp(-10*dt);}
-      if(it.blinkOwner&&it.lock>0)m.visible=it.lock>.9||Math.floor(t*16)%2===0;else m.visible=true;   // clignote juste avant de redevenir ramassable
+      else{m.rotation.y+=dt*3.2;m.position.y=it.y;m.rotation.x*=Math.exp(-10*dt);}
+      if(it.life!==undefined&&it.life<=DROP_WARNING)m.visible=Math.floor(t*12)%2===0;   // avertit avant la disparition du butin
+      else if(it.blinkOwner&&it.lock>0)m.visible=it.lock>.9||Math.floor(t*16)%2===0;else m.visible=true;   // clignote juste avant de redevenir ramassable
       const dx=m.position.x-pl.x,dz=m.position.z-pl.z,d2=dx*dx+dz*dz;
       if(d2>DESPAWN*DESPAWN){remove(i);continue;}
       if(!(it.lock>0)&&d2<PICK*PICK&&Math.abs((it.drop?it.py:it.y)-(pl.y+1))<2.8){

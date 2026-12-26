@@ -299,5 +299,7 @@
 
   ['inventory:open','inventory:close'].forEach(n=>addEventListener(n,()=>{try{refresh();}catch(_){}}));
 
-  window.CommandWheel=Object.freeze({open:()=>openWheel(true),close:closeWheel,refresh});
+  window.CommandWheel=Object.freeze({open:(stickyMode=true)=>openWheel(stickyMode),close:closeWheel,refresh,
+    controllerAim:(x,y)=>{if(!isOpen)return;layout();if(Math.hypot(x,y)<.22){setHover(-1);wheel.classList.remove('cancel');return;}const r=M.R*.72;updateHover(cx+x*r,cy+y*r);},
+    controllerChoose:()=>{if(!isOpen)return;choose(hover);}});
 })();

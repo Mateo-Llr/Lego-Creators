@@ -1,7 +1,7 @@
 // Trafic urbain : à charger APRÈS core.js et vehicle.js, AVANT la boucle du jeu (app.js).
 (()=>{
 'use strict';
-const N=14,VMAX=26,VTURN=13,LANE=8,STOP=CITY_HW+5,ACC=11,DEC=16;
+const N=14,VMAX=26,VTURN=13,LANE=8.75,STOP=CITY_HW+5,ACC=11,DEC=16;
 const V=THREE.Vector3,UP=new V(0,1,0);
 // ---------- Modèles : un fichier .json par voiture dans assets/world-assets/cars/ ----------
 const DIR='assets/world-assets/cars/';
@@ -89,7 +89,7 @@ async function merge(group){
   return out;
 }
 // Repère voiture : origine au sol entre les roues, +z vers l'avant (côté pare-brise, sinon volant).
-async function buildTemplate(data,reverse){
+async function buildTemplate(data,reverse,onProgress){
   const specs=(data.specs||[]).filter(s=>s.kind==='part'&&s.matrix);
   await BrickBuilder.preloadParts(specs.map(s=>s.id));
   const items=[];
@@ -97,6 +97,7 @@ async function buildTemplate(data,reverse){
     const s=specs[si],obj=await BrickBuilder.previewObject(s.id,s.color);
     new THREE.Matrix4().fromArray(s.matrix).decompose(obj.position,obj.quaternion,obj.scale);
     items.push(Object.assign({obj,pos:obj.position.clone(),m:s.matrix},await roleOf(s.id)));
+    if(onProgress)onProgress(.9*(si+1)/specs.length);
     if((si&7)===7)await new Promise(resolve=>requestAnimationFrame(resolve));
   }
   const wheelItems=items.filter(i=>i.wheel),marker=items.find(i=>i.screen)||items.find(i=>i.steering);
@@ -131,9 +132,11 @@ async function buildTemplate(data,reverse){
   for(const w of wheels){
     const center=w.box.getCenter(new V()),g=new THREE.Group();
     w.items.forEach(i=>{i.obj.position.sub(center);g.add(i.obj);});
-    const pivot=await merge(g);pivot.name='wheel';pivot.rotation.order='YXZ';
-    pivot.position.copy(center);pivot.position.y-=all.min.y;
-    pivot.userData.radius=(w.box.max.y-w.box.min.y)/2;root.add(pivot);
+    const pivot=await merge(g);pivot.name='wheel';pivot.rotation.order='XYZ';
+    const steerPivot=new THREE.Group();steerPivot.name='wheel-steer';
+    steerPivot.position.copy(center);steerPivot.position.y-=all.min.y;
+    pivot.position.set(0,0,0);pivot.userData.radius=(w.box.max.y-w.box.min.y)/2;
+    steerPivot.add(pivot);root.add(steerPivot);
   }
   // Place du conducteur : derrière le volant, posé sur la pièce qui se trouve dessous.
   const wheelItem=items.find(i=>i.steering&&!i.screen),sw=wheelItem?wheelItem.box.getCenter(new V()):new V(0,all.min.y+3,1);
@@ -142,30 +145,49 @@ async function buildTemplate(data,reverse){
   if(under.length)hip.y=Math.max(...under)+.23;
   hip.y-=all.min.y;
   const size=all.getSize(new V());
-  return {root,hip,half:size.z/2,width:size.x,height:size.y};
+  // Les mêmes pièces, exprimées dans le repère de la voiture : de quoi la transformer en construction ordinaire.
+  const frame=new THREE.Matrix4().makeTranslation(0,-all.min.y,0)
+    .multiply(new THREE.Matrix4().makeRotationFromQuaternion(yaw))
+    .multiply(new THREE.Matrix4().makeTranslation(-c.x,-c.y,-c.z))
+    .multiply(new THREE.Matrix4().makeRotationFromQuaternion(level));
+  const parts=specs.map(s=>({id:s.id,color:s.color,local:frame.clone().multiply(new THREE.Matrix4().fromArray(s.matrix))}));
+  return {parts,root,hip,half:size.z/2,width:size.x,height:size.y,hit:await hitBoxes(parts)};
+}
+// Forme de choc : les boîtes de collision de chaque pièce (les mêmes que pour les pièces physiques), regroupées exactement
+// comme celles du véhicule conduit (columnsOf). En cas d'échec, null : on garde les cases de voxelBoxes.
+async function hitBoxes(parts){
+  try{
+    const solids=await Promise.all(parts.map(async p=>({userData:{partBoxes:(await BrickBuilder.getPartInfo(p.id)).boxes},matrixWorld:p.local,updateMatrixWorld(){}})));
+    const out=columnsOf(new THREE.Group(),solids).map(k=>({x:k.cx,z:k.cz,w:k.hx*2,d:k.hz*2,y:k.y0,h:k.y1-k.y0}));
+    return out.length?out:null;
+  }catch(e){console.warn('[Trafic] forme de choc approchée :',e.message||e);return null;}
 }
 let loading=false;
 async function loadModels(){
   loading=true;
-  const list=await listCars();
+  const list=[...new Map((await listCars()).map(e=>[e.file||e,e])).values()].sort(()=>Math.random()-.5);
   if(!list.length)console.warn('[Trafic] aucune voiture trouvée : ajoutez '+DIR+'index.json');
-  for(const entry of list){
-    const file=entry.file||entry;
+  // Téléchargements en parallèle, puis assemblage un par un.
+  const files=list.map(entry=>{const file=entry.file||entry,data=fetch(DIR+encodeURIComponent(file)).then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();});data.catch(()=>{});return{entry,file,data};});
+  const progress=window.__trafficProgress={done:0,total:files.length};
+  for(const {entry,file,data} of files){
     try{
-      const r=await fetch(DIR+encodeURIComponent(file));if(!r.ok)throw new Error('HTTP '+r.status);
-      templates.push(await buildTemplate(await r.json(),entry.reverse));
+      const t=await buildTemplate(await data,entry.reverse,p=>progress.sub=p);t.name=file;templates.push(t);
+      console.info('[Trafic] '+file+' : longueur '+(t.half*2).toFixed(1)+(t.half>MAX_HALF?' (trop long pour un créneau)':''));
       await new Promise(resolve=>requestAnimationFrame(resolve));
     }catch(e){console.warn('[Trafic] '+file+' ignorée :',e.message||e);}
+    progress.done++;progress.sub=0;
   }
 }
 // Conducteurs : de vraies figurines LEGO, fabriquées par le même générateur que les PNJ puis réutilisées.
 const idle=[];
 function sit(c,fig){
-  const d=window.getCharacterDimensions?getCharacterDimensions():null,hipH=d&&d.hip!==undefined?d.hip:1.45;
-  fig.root.position.copy(c.hip);fig.root.position.y-=hipH;fig.root.rotation.set(0,0,0);
-  // Même figurine que les PNJ : les jambes sont pliées par les réglages uAL / uAR, les bras tendus vers le volant.
-  if(fig.uAL)fig.uAL.value=-Math.PI/2;
-  if(fig.uAR)fig.uAR.value=-Math.PI/2;
+  const d=window.getCharacterDimensions?getCharacterDimensions():null,hipH=Number.isFinite(fig.hipHeight)?fig.hipHeight:(d&&d.hip!==undefined?d.hip:1.45);
+  if(fig.baseY===undefined)fig.baseY=fig.root.position.y;   // hauteur des pieds quand il est debout
+  // Réutilise la convention d'assise du joueur (pivot des hanches + hauteur issue de characterDimensions).
+  if(window.VehicleSystem&&VehicleSystem.seatFigure)VehicleSystem.seatFigure(c.mesh,fig,c.hip);
+  else{fig.root.position.copy(c.hip);fig.root.position.y-=hipH;fig.root.rotation.set(0,0,0);}
+  // Les bras sont orientés dans le repère local de la voiture, et suivent donc exactement son mouvement.
   (fig.arms||[]).forEach(a=>a&&a.rotation.set(-1.28,0,0));
   // Le conducteur est une figurine complète (souvent >200 maillages), mais il est statique dans une voiture IA.
   // Il n'a pas besoin de projeter 200 ombres individuelles : la carrosserie conserve son ombre.
@@ -174,7 +196,7 @@ function sit(c,fig){
   c.mesh.add(fig.root);c.driver=fig;c.sh=null;   // les ombres de la carrosserie sont réglées à la prochaine pose
 }
 function hire(c){
-  if(c.hiring||c.noDriver)return;
+  if(c.hiring||c.noDriver||c.owner||c.park&&c.park.phase==='parked')return;
   if(idle.length)return sit(c,idle.pop());
   if(typeof window.createNpcFigure!=='function')return;
   c.hiring=true;
@@ -182,20 +204,88 @@ function hire(c){
     if(cars.includes(c))sit(c,fig);else idle.push(fig);
   }).catch(e=>{c.noDriver=true;console.warn('[Trafic] conducteur impossible à charger :',e);}).finally(()=>{c.hiring=false;});
 }
-function retire(c){if(c.driver){c.mesh.remove(c.driver.root);idle.push(c.driver);c.driver=null;}scene.remove(c.mesh);}
-function dress(c){
+function retire(c){freeSpot(c);if(c.driver){c.mesh.remove(c.driver.root);idle.push(c.driver);c.driver=null;}scene.remove(c.mesh);}
+const MAX_HALF=9.5;   // au-delà (bus, camions), le véhicule ne tient pas dans une place
+function pickTemplate(parking){
+  const total=window.__trafficProgress?window.__trafficProgress.total:templates.length,cap=Math.max(2,Math.ceil(26/Math.max(1,total)));
+  let best=null,score=cap;
+  for(const t of templates){
+    if(parking&&t.half>MAX_HALF)continue;
+    const n=cars.filter(c=>c.model===t.name).length;
+    if(n<cap&&n+Math.random()*.9<score){score=n+Math.random()*.9;best=t;}
+  }
+  return best;
+}
+function dress(c,parking){
 
-  const t=templates[Math.random()*templates.length|0];
-  c.mesh=t.root.clone(true);c.mesh.name='BrickTrafficVehicle';c.mesh.userData.isTrafficVehicle=true;c.boxes=t.boxes||(t.boxes=voxelBoxes(t.root));c.wheels=c.mesh.children.filter(o=>o.name==='wheel');
-  c.hip=t.hip;c.half=t.half;c.width=t.width;c.height=t.height;scene.add(c.mesh);place(c,0);
+  const t=pickTemplate(parking);if(!t)return false;
+  c.model=t.name;
+  c.mesh=t.root.clone(true);c.mesh.name='BrickTrafficVehicle';c.mesh.userData.isTrafficVehicle=true;c.boxes=t.boxes||(t.boxes=voxelBoxes(t.root));c.wheels=[];c.mesh.traverse(o=>{if(o.name==='wheel'){o.userData.steerPivot=o.parent;c.wheels.push(o);}});
+  c.parts=t.parts;c.hit=t.hit||c.boxes;c.hip=t.hip;c.pcache=c._b=null;
+  // Rectangle de présélection : il doit contenir toutes les boîtes, même si le modèle n'est pas centré sur ses roues.
+  c.hitHw=Math.max(...c.hit.map(q=>Math.abs(q.x)+q.w/2));c.hitHl=Math.max(...c.hit.map(q=>Math.abs(q.z)+q.d/2));
+  const axles=c.wheels.map(w=>w.userData.steerPivot.position.z);c.axF=Math.max(1,...axles);c.axR=Math.min(-1,...axles);
+  c.front=Math.max(t.half,...c.hit.map(q=>q.z+q.d/2));
+  c.half=t.half;c.width=t.width;c.height=t.height;scene.add(c.mesh);place(c,0);return true;
+}
+
+// ---------- Voler une voiture ----------
+// La voiture reste dans le trafic, avec son PNJ au volant, tant que le joueur n'appuie pas sur E. Ses pièces sont alors posées
+// comme une construction, le conducteur redevient un piéton, et la conduite ordinaire (vehicle.js) prend le relais.
+const TAKE_DIST=3;
+let converting=false;
+function nearCar(){
+  const BB=window.BrickBuilder;
+  if(converting||!BB||!BB.addRemoteBatch)return null;
+  let best=null,bd=TAKE_DIST;
+  for(const c of cars){
+    if(!c.parts||Math.abs(pl.y-roadY())>c.height+2)continue;
+    const dx=pl.x-c.x,dz=pl.z-c.z,cs=Math.cos(c.h),sn=Math.sin(c.h);
+    const d=Math.hypot(Math.max(0,Math.abs(dx*cs-dz*sn)-c.width/2),Math.max(0,Math.abs(dx*sn+dz*cs)-c.half));
+    if(d<bd){bd=d;best=c;}
+  }
+  return best;
+}
+function eject(c){
+  const fig=c.driver;if(!fig)return;
+  // Il descend du côté opposé au joueur.
+  const cs=Math.cos(c.h),sn=Math.sin(c.h),side=(pl.x-c.x)*cs-(pl.z-c.z)*sn>0?-1:1,off=side*(c.width/2+1.2);
+  unseat(c,c.x+cs*off,c.z-sn*off);
+}
+function unseat(c,x,z){
+  const fig=c.driver;
+  c.driver=null;c.mesh.remove(fig.root);
+  if(fig.uAL)fig.uAL.value=0;
+  if(fig.uAR)fig.uAR.value=0;
+  (fig.arms||[]).forEach(a=>a&&a.rotation.set(0,0,0));
+  fig.root.position.set(0,fig.baseY||0,0);fig.root.rotation.set(0,0,0);
+  fig.root.visible=true;fig.root.userData.isTrafficDriver=false;
+  fig.root.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}});
+  const n=window.NPCs&&NPCs.adopt&&NPCs.adopt(fig,{x,y:roadY(),z});
+  if(!n)idle.push(fig);
+  return n;
+}
+async function steal(c){
+  converting=true;
+  const BB=window.BrickBuilder;
+  const world=new THREE.Matrix4().makeRotationY(c.h).setPosition(c.x,roadY(),c.z);
+  const specs=c.parts.map(p=>({kind:'part',id:p.id,color:p.color,matrix:world.clone().multiply(p.local).toArray()}));
+  cars.splice(cars.indexOf(c),1);scene.remove(c.mesh);freeSpot(c);
+  let placed=0;
+  BB.holdSettle(true);   // rien ne tombe pendant la pose
+  try{placed=(await BB.addRemoteBatch(specs,{allowDuplicate:true})).filter(Boolean).length;BB.flushSettle();}
+  catch(e){console.warn('[Trafic] vol impossible :',e);}
+  finally{BB.holdSettle(false);converting=false;}
+  if(!placed){scene.add(c.mesh);cars.push(c);return false;}
+  eject(c);return true;
 }
 
 // ---------- Réseau routier (grille des villes de core.js) ----------
 const roadY=()=>CITY_LEVEL*P;
 const right=d=>[-d[1],d[0]];
 const at=(city,n,d,along,side)=>{const r=right(d);return [city.cx+n[0]*CITY_PITCH+d[0]*along+r[0]*side,city.cz+n[1]*CITY_PITCH+d[1]*along+r[1]*side];};
-function edgeOk(city,n,d){
-  for(let t=0;t<=CITY_PITCH;t+=19){const p=BrickCities.warp(city,...at(city,n,d,t,LANE));if(!BrickCities.isRoad(p[0],p[1]))return false;}
+function edgeOk(city,n,d){ return false;   // circulation en ville suspendue : elle suit encore l’ancien quadrillage ;
+  for(let t=0;t<=CITY_PITCH;t+=19){const p=smoothWarp(city,at(city,n,d,t,LANE));if(!BrickCities.isRoad(p[0],p[1]))return false;}
   return true;
 }
 function chooseDir(city,n,d){
@@ -205,106 +295,304 @@ function chooseDir(city,n,d){
   return (opts.find(o=>(r-=o[1])<0)||opts[0])[0];
 }
 // Une voiture suit : la ligne droite de son tronçon, puis une courbe dans le carrefour.
-function plan(c){
-  const {city,node:n,dir:d}=c,to=[n[0]+d[0],n[1]+d[1]],d2=chooseDir(city,to,d);
-  const a=at(city,n,d,STOP,LANE),b=at(city,to,d,-STOP,LANE),e=at(city,to,d2,STOP,LANE),uturn=d2[0]===-d[0]&&d2[1]===-d[1];
-  const straight=d2[0]===d[0]&&d2[1]===d[1],r=right(d),r2=right(d2),o=at(city,to,d,0,0);
-  const k=uturn?at(city,to,d,0,0):straight?[(b[0]+e[0])/2,(b[1]+e[1])/2]:[o[0]+(r[0]+r2[0])*LANE,o[1]+(r[1]+r2[1])*LANE];
-  let pts=[];for(let i=0;i<8;i++)pts.push([a[0]+(b[0]-a[0])*i/8,a[1]+(b[1]-a[1])*i/8]);pts.push(b);for(let i=1;i<=40;i++){const t=i/40,u=1-t;pts.push([u*u*b[0]+2*u*t*k[0]+t*t*e[0],u*u*b[1]+2*u*t*k[1]+t*t*e[1]]);}
-  pts=pts.map(p=>BrickCities.warp(city,p[0],p[1]));
-  const len=[0];for(let i=1;i<pts.length;i++)len.push(len[i-1]+Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]));
-  c.path={pts,len,stopAt:len[8],to,d2,turn:!straight,left:!straight&&!uturn&&d2[0]===d[1]&&d2[1]===-d[0]};
+// Courbure des rues SANS arrondi : cityOff (core.js) renvoie des entiers pour caler les tuiles, ce qui donnait aux
+// trajectoires des marches d'escalier d'un tenon et faisait zigzaguer les voitures, surtout en virage.
+// L'ordre compte : c'est l'inverse exact de cityUnwarp, qui sert à peindre la chaussée (d'abord z, puis x décalé selon ce z).
+// MID : la double ligne jaune couvre les cases [-1,0] et [1,2], l'axe réel de la chaussée est donc à +0,25 (moyenne avec les bords).
+const MID=.25;
+const smoothWarp=(city,[x,z])=>{const u=x-city.cx+MID,v=z-city.cz+MID,s=cityShift(u,v);return [city.cx+u+s[0],city.cz+v+s[1]];};
+const STRAIGHT=48,CURVE=48;
+// En ville : la voiture suit le graphe du plan, d'un carrefour au suivant, sur la voie de droite.
+function chainFrom(a,b){const out=[a,b];while(b.next.size===2&&out.length<200){const m=[...b.next].find(n=>n!==a);a=b;b=m;out.push(b);}return out;}
+function laneOf(city,chain){
+  const pts=[];
+  for(let i=1;i<chain.length;i++){
+    const a=chain[i-1],b=chain[i],l=Math.hypot(b.x-a.x,b.y-a.y),dx=(b.x-a.x)/l,dz=(b.y-a.y)/l,m=Math.max(1,Math.ceil(l/4));
+    for(let k=0;k<=m;k++)pts.push([city.cx+a.x+(b.x-a.x)*k/m-dz*LANE,city.cz+a.y+(b.y-a.y)*k/m+dx*LANE]);
+  }
+  const cut=Math.min(STOP,pts.length*1.2)/4|0;
+  return pts.length>2*cut+2?pts.slice(cut,pts.length-cut):pts;
 }
-function sample(path,s){
-  const {pts,len}=path;let i=1;while(i<len.length-1&&len[i]<s)i++;
+const snap=(x,z)=>Math.abs(x)>Math.abs(z)?[Math.sign(x),0]:[0,Math.sign(z)||1];
+function plan(c){
+  const chain=c.chain,end=chain[chain.length-1],prev=chain[chain.length-2];
+  const opts=[...end.next].filter(n=>n!==prev),nxt=opts.length?opts[Math.random()*opts.length|0]:prev;
+  const next=chainFrom(end,nxt),pts=laneOf(c.city,chain).slice(),to=[end.x,end.y];
+  const len=[0],push=p=>{const q=pts[len.length-1];len.push(len[len.length-1]+Math.hypot(p[0]-q[0],p[1]-q[1]));};
+  for(let i=1;i<pts.length;i++)len.push(len[i-1]+Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]));
+  const stopAt=len[len.length-1],a=pts[pts.length-1],b=laneOf(c.city,next)[0],k=[c.city.cx+end.x,c.city.cz+end.y];
+  for(let i=1;i<=16;i++){const s=i/16,q=[0,1].map(j=>(1-s)*(1-s)*a[j]+2*s*(1-s)*k[j]+s*s*b[j]);push(q);pts.push(q);}
+  const ix=end.x-prev.x,iz=end.y-prev.y,ox=nxt.x-end.x,oz=nxt.y-end.y,cos=(ix*ox+iz*oz)/(Math.hypot(ix,iz)*Math.hypot(ox,oz)),turn=cos<.8;
+  c.dir=snap(ix,iz);c.nextChain=next;
+  const junction=end.next.size>2?end:null,d0=Math.sqrt(Math.max(0,(a[0]-k[0])**2+(a[1]-k[1])**2-LANE*LANE));
+  c.path={pts,len,stopAt,junction,arm:junction?[...end.next].indexOf(prev):0,line:junction?stopAt+d0-(end.ch+12):0,to,d2:snap(ox,oz),uturn:nxt===prev,turn,left:turn&&ix*oz-iz*ox<0};
+}
+function startCity(city){
+  const list=cityGraph(city).filter(n=>{const d=Math.hypot(city.cx+n.x-pl.x,city.cz+n.y-pl.z);return d>60&&d<220&&n.next.size;});
+  const a=list[Math.random()*list.length|0];if(!a)return null;
+  return chainFrom(a,[...a.next][Math.random()*a.next.size|0]);
+}
+function sample(path,s){   // hors du tracé : prolonge le premier ou le dernier segment
+  const {pts,len}=path;let i=1,hi=len.length-1;
+  while(i<hi){const m=(i+hi)>>1;if(len[m]<s)i=m+1;else hi=m;}
   const t=(s-len[i-1])/(len[i]-len[i-1]||1),a=pts[i-1],b=pts[i];
   return [a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
+}
+// Position et cap à l'abscisse s, comme une vraie voiture : l'essieu arrière et l'essieu avant sont tous deux pris sur le
+// tracé (axR < 0 < axF, mesurés sur les roues du modèle). Juste après un carrefour, l'arrière est encore sur l'ancien tracé.
+function railPose(c,s){
+  const on=q=>q<0&&c.prev?sample(c.prev,c.prev.len[c.prev.len.length-1]+q):sample(c.path,q);
+  const back=on(s+c.axR),front=on(s+c.axF),h=Math.atan2(front[0]-back[0],front[1]-back[1]);
+  return {x:back[0]-Math.sin(h)*c.axR,z:back[1]-Math.cos(h)*c.axR,h};
+}
+
+// ---------- Stationnement en créneau ----------
+// Phases : approach (dépasse la place) → reverse (créneau) → parked (conducteur parti) → wait (remonté) → leave (déboîte).
+const rnd=(a,b)=>a+Math.random()*(b-a);
+// Les places sont tirées du tracé RÉEL des rues sinueuses (même décalage que le bitume peint dans core.js), pas de BrickParking.
+const taken=new Map(),SLOTS=[62,82,102,122],SIDE=21;   // distances depuis le carrefour, écart à l'axe de la rue
+function slot(city,n,d,along){
+  if(streetCH(city,d[0]?1:0,d[0]?n[1]:n[0])!==CITY_CH||Math.hypot((d[0]?n[1]:n[0])*CITY_PITCH,(Math.floor(((d[0]?n[0]:n[1])*CITY_PITCH+(d[0]||d[1])*along)/CITY_PITCH)+.5)*CITY_PITCH)>city.radius*CITY_MID)return null;   // rue étroite : pas de places
+  const [X,Z]=at(city,n,d,along,SIDE),u=X-city.cx,v=Z-city.cz,s=cityShift(u,v),x=city.cx+u+s[0],z=city.cz+v+s[1];
+  const key=Math.round(x)+','+Math.round(z);
+  return taken.has(key)||!BrickCities.isRoad(x,z)?null:{key,x,z};
+}
+// Prépare le créneau entre la voie (point A, devant la place) et la place ; faux si la géométrie ne convient pas.
+function aim(c,spot,sA){
+  if(sA>c.path.stopAt)return null;
+  const [ax,az]=sample(c.path,sA),a=sample(c.path,sA-3),b=sample(c.path,sA+3),h=Math.atan2(b[0]-a[0],b[1]-a[1]),
+    fx=Math.sin(h),fz=Math.cos(h),dx=spot.x-ax,dz=spot.z-az,lat=-dx*fz+dz*fx,run=-(dx*fx+dz*fz);
+  if(lat<8||lat>22||run<c.half+4)return null;   // trop près : elle boucherait la voie
+  const p={spot,sA,ax,az,h,fx,fz,lat,run,t:0,wait:.8};
+  return clearPark(c,p)?p:null;
+}
+// Refuse la place si la voiture devait traverser une voisine garée (ou en train de se garer) pendant le créneau.
+function clearPark(c,p){
+  const rect=(x,z,h,o)=>({x,z,fx:Math.sin(h),fz:Math.cos(h),hl:o.half,hw:o.width/2,y0:0,y1:1});
+  const near=cars.filter(o=>o!==c&&o.park&&Math.hypot(o.park.spot.x-p.spot.x,o.park.spot.z-p.spot.z)<50).map(o=>rect(o.park.spot.x,o.park.spot.z,o.park.h,o));
+  if(!near.length)return true;
+  for(let i=0;i<=24;i++){const q=curve(c,p,i/24),me=rect(q.x,q.z,q.h,c);if(near.some(o=>overlap(me,o,false)))return false;}
+  return true;
+}
+function freeSpot(c){if(c.park){taken.delete(c.park.spot.key);c.park=null;}}
+function findSpot(c){
+  if(c.half>MAX_HALF)return;
+  for(const along of SLOTS){
+    const ahead=along-STOP-c.s;
+    if(ahead<2||ahead>50)continue;
+    const spot=slot(c.city,c.node,c.dir,along);
+    if(!spot||cars.some(o=>o!==c&&Math.hypot(o.x-spot.x,o.z-spot.z)<c.half+o.half))continue;
+    const p=aim(c,spot,along-STOP+parkRun(c));
+    if(!p||!zoneFree(c,p))continue;   // manœuvre voisine, ou voiture derrière trop proche
+    p.phase='approach';c.park=p;taken.set(spot.key,c);return;
+  }
+}
+// ---------- Voitures déjà garées, propriétaires en balade ----------
+const PARKED=12;
+let parkedCd=0,filled=false,ownerBusy=false;
+function spawnParked(city){
+  const d=[[1,0],[-1,0],[0,1],[0,-1]][Math.random()*4|0],n=[Math.round((pl.x-city.cx)/CITY_PITCH)+(Math.random()*3|0)-1,Math.round((pl.z-city.cz)/CITY_PITCH)+(Math.random()*3|0)-1];
+  if(!edgeOk(city,n,d))return;
+  const along=SLOTS[Math.random()*4|0],spot=slot(city,n,d,along);
+  if(!spot)return;
+  const far=Math.hypot(spot.x-pl.x,spot.z-pl.z);
+  if(far<(filled?90:14)||far>200||cars.some(o=>Math.hypot(o.x-spot.x,o.z-spot.z)<14))return;   // après le démarrage : jamais sous les yeux
+  const c={city,node:n,dir:d,v:0,spin:0,h:0,stuck:0,ox:0,oz:0,oh:0,wreck:null,vmax:VMAX*(.8+Math.random()*.3),s:0};
+  plan(c);if(!dress(c,true))return;
+  const p=aim(c,spot,along-STOP+parkRun(c));
+  if(!p){scene.remove(c.mesh);return;}
+  p.phase='parked';p.t=1;c.park=p;c.s=p.sA;c.x=spot.x;c.z=spot.z;c.h=p.h;c.awaiting=true;
+  taken.set(spot.key,c);cars.push(c);pose(c,0,0);
+}
+function fillParked(city,dt){
+  if((parkedCd-=dt)<=0){
+    parkedCd=filled?3:0;
+    for(let i=0;i<(filled?1:4)&&cars.filter(c=>c.park).length<PARKED;i++)spawnParked(city);
+    if(cars.filter(c=>c.park).length>=PARKED)filled=true;
+  }
+  // un propriétaire à la fois : fabriquer une figurine coûte cher
+  const c=!ownerBusy&&window.NPCs&&NPCs.enabled&&typeof window.createNpcFigure==='function'&&cars.find(o=>o.awaiting&&o.park);
+  if(!c)return;
+  c.awaiting=false;ownerBusy=true;
+  createNpcFigure(window.getRandomNpcAppearance?getRandomNpcAppearance():{}).then(fig=>{
+    if(!cars.includes(c)||!c.park||c.driver){idle.push(fig);return;}
+    const door=doorOf(c),k=rnd(-12,12),n=NPCs.adopt(fig,{x:door.x+Math.sin(c.h)*k,y:roadY()+P,z:door.z+Math.cos(c.h)*k});
+    if(n)own(c,n,door,rnd(10,110));else idle.push(fig);
+  }).catch(e=>console.warn('[Trafic] propriétaire impossible à charger :',e)).finally(()=>{ownerBusy=false;});
+}
+
+// Créneau : l'essieu ARRIÈRE décrit deux arcs de cercle opposés (braquage à fond d'un côté, puis contre-braquage) et la
+// voiture reste toujours tangente à ce tracé, comme une vraie. t = 0 sur la voie (devant la place), t = 1 garée.
+const parkRun=c=>Math.max(22,c.half*2+12);   // recul nécessaire : assez long pour ne pas entrer trop en travers
+function curve(c,p,t){
+  const lat=Math.abs(p.lat)<.01?.01:p.lat,a=2*Math.atan2(lat,p.run),R=p.run/(2*Math.sin(a)),D=2*R*a,d=D*t,first=t<.5;
+  const phi=(first?d:D-d)/R;   // angle de la voiture par rapport à la rue
+  const back=first?R*Math.sin(phi):p.run-R*Math.sin(phi),side=first?R*(1-Math.cos(phi)):lat-R*(1-Math.cos(phi));
+  const h=p.h+phi,rx=p.ax+p.fx*(c.axR-back)-p.fz*side,rz=p.az+p.fz*(c.axR-back)+p.fx*side;
+  return {x:rx-Math.sin(h)*c.axR,z:rz-Math.cos(h)*c.axR,h,D,steer:(first?-1:1)*Math.atan((c.axF-c.axR)/R)};
+}
+function manoeuvre(c,dt){   // renvoie true quand la conduite normale ne doit pas s'appliquer
+  let p=c.park;
+  if(c.wreck){if(p&&!c.owner)freeSpot(c);return false;}
+  if(!p){
+    if(c.driver&&!c.owner&&(c.parkIn=(c.parkIn===undefined?rnd(0,5):c.parkIn)-dt)<=0){c.parkIn=.3;findSpot(c);}
+    return false;
+  }
+  c.stuck=0;
+  if(p.phase==='approach'){
+    const left=p.sA-c.s,ob=obstacle(c);
+    const want=Math.min(9,Math.sqrt(12*Math.max(0,left))+.4);
+    c.v=ob&&ob.gap<3?0:c.v>want?Math.max(want,c.v-DEC*dt):Math.min(want,c.v+ACC*dt);
+    c.s=Math.min(p.sA,c.s+c.v*dt);
+    if(c.s>=p.sA){
+      c.v=0;
+      if(!zoneFree(c,p)){if((p.hold=(p.hold||0)+dt)>PATIENCE){freeSpot(c);c.parkIn=rnd(20,40);}return true;}   // trop long : elle repart chercher ailleurs
+      p.hold=0;p.phase='reverse';p.ax=c.x;p.az=c.z;p.h=c.h;p.fx=Math.sin(c.h);p.fz=Math.cos(c.h);
+      const dx=p.spot.x-c.x,dz=p.spot.z-c.z;p.lat=-dx*p.fz+dz*p.fx;p.run=-(dx*p.fx+dz*p.fz);p.wait=.9;p.t=p.v=0;
+    }
+    return true;
+  }
+  if(p.phase==='parked')return true;
+  if(p.phase==='wait'){   // ne déboîte que si la voie est libre
+    if((p.wait-=dt)<=0&&zoneFree(c,p)){p.phase='leave';p.wait=.9;p.v=p.hold=0;}
+    return true;
+  }
+  const back=p.phase==='reverse',here=curve(c,p,p.t);
+  // À l'arrêt, le conducteur tourne d'abord son volant.
+  if((p.wait-=dt)>0){pose(c,dt,0,here.steer);return true;}
+  // Allure de manœuvre : départ en douceur, ralentit pour contre-braquer au milieu, puis pour s'arrêter.
+  const done=(back?p.t:1-p.t)*here.D,left=here.D-done;
+  p.v=Math.min(p.v+4*dt,4.5,1.6+Math.abs(done-here.D/2)*.6,Math.sqrt(8*left)+.3);
+  const t=Math.max(0,Math.min(1,p.t+(back?1:-1)*p.v*dt/here.D)),next=curve(c,p,t),{x,z}=next;
+  // Dernière sécurité : une voiture (ou le véhicule du joueur) sur le chemin, on attend.
+  const inWay=(ox,oz,r)=>Math.hypot(ox-x,oz-z)<Math.min(c.half+r,Math.hypot(ox-c.x,oz-c.z));
+  if(cars.some(o=>o!==c&&!still(o)&&inWay(o.x,o.z,o.half))||hazards().some(o=>inWay(o.center.x,o.center.z,o.halfWidth))){p.v=0;p.hold=(p.hold||0)+dt;pose(c,dt,0,here.steer);return true;}
+  p.hold=0;p.t=t;c.x=x;c.z=z;c.h=next.h;c.spin+=(back?-p.v:p.v)*dt;pose(c,dt,0,next.steer);
+  if(back&&t>=1)park(c);
+  else if(!back&&t<=0){c.s=p.sA;c.v=p.v;c.ox=c.oz=c.oh=0;freeSpot(c);c.parkIn=rnd(40,90);}
+  return true;
+}
+const doorOf=c=>{const off=c.width/2+1.2;return {x:c.x-Math.cos(c.h)*off,y:roadY(),z:c.z+Math.sin(c.h)*off};};   // côté trottoir
+function own(c,n,door,stay){
+  c.owner=n;
+  Object.assign(n,{door,stay,onBack:fig=>{
+    c.owner=null;
+    if(!cars.includes(c)||!c.park||c.wreck){idle.push(fig);return;}
+    sit(c,fig);c.park.phase='wait';c.park.wait=1.5;
+  }});
+}
+function park(c){
+  c.park.phase='parked';
+  if(!c.driver)return;
+  const door=doorOf(c),n=unseat(c,door.x,door.z);
+  if(n)own(c,n,door,rnd(45,120));else freeSpot(c);
 }
 
 // ---------- Feux ----------
 let clock=0;
-function light(n,axis){   // 0 = vert, 1 = orange, 2 = rouge ; cycle de 24 s
-  const t=((clock+(n[0]+n[1])*7+(axis?12:0))%24+24)%24;
-  return t<11?0:t<13?1:2;   // 11 s vert, 2 s orange, 11 s rouge
+const PHASE=9;
+function light(n,arm){   // 0 = vert, 1 = orange, 2 = rouge ; chaque branche du carrefour à son tour
+  const cycle=n.next.size*PHASE,now=((clock+Math.abs(Math.round(n.x*.37+n.y*.61)))%cycle+cycle)%cycle;
+  if(Math.floor(now/PHASE)!==arm)return 2;
+  const u=now%PHASE;return u<5.5?0:u<7?1:2;   // puis 2 s de rouge partout pour dégager
 }
-// Les feux sont ceux du jeu (asset « traffic_light », posé par props.js) : on repère leurs lampes par la couleur
-// et on allume ou éteint ces mêmes pièces LEGO.
-function lampKind(color){   // 0 vert · 1 orange · 2 rouge · -1 autre
-  const hsl={h:0,s:0,l:0};new THREE.Color(color).getHSL(hsl);const h=hsl.h*360;
-  if(hsl.s<.45||hsl.l<.15||hsl.l>.8)return -1;
-  return h<15||h>340?2:h<65&&h>25?1:h>85&&h<175?0:-1;
+// world-assets.js dessine les lentilles éteintes (plastique foncé). La lentille allumée est la même pièce, en couleur vive,
+// avec le même plastique éclairé que les briques et une lueur propre ; à peine agrandie pour recouvrir la version foncée.
+const LAMP_GROW=1.04,LAMP_GLOW=.55;
+const lampGroup=new THREE.Group(),lamps=new Map(),lampMats={};
+const lampMaterial=color=>lampMats[color]||(lampMats[color]=new THREE.MeshStandardMaterial({color:lin(color),emissive:lin(color),emissiveIntensity:LAMP_GLOW,roughness:.54,envMapIntensity:LOOK.envMap}));
+let scanT=0;
+function scanLamps(city){
+  if(!window.BrickSignalLenses)return;
+  const keep=new Set();
+  BrickSignalLenses.forEach((post,key)=>{
+    if(post.seed!==seed||Math.hypot(post.x-pl.x,post.z-pl.z)>260)return;
+    // Carrefour du poteau, une fois la courbure des rues retirée.
+    // Branche du carrefour servie par ce poteau : la position attendue la plus proche (voir props.js).
+    let node=null,arm=0,best=30;
+    for(const n of cityGraph(city)){
+      if(n.next.size<3||Math.hypot(city.cx+n.x-post.x,city.cz+n.y-post.z)>110)continue;
+      [...n.next].forEach((m,i)=>{
+        const l=Math.hypot(m.x-n.x,m.y-n.y),vx=(m.x-n.x)/l,vz=(m.y-n.y)/l;
+        const d=Math.hypot(city.cx+n.x+vx*(n.ch+6)+vz*(n.ch+3)-post.x,city.cz+n.y+vz*(n.ch+6)-vx*(n.ch+3)-post.z);
+        if(d<best){best=d;node=n;arm=i;}
+      });
+    }
+    if(!node)return;
+    keep.add(key);
+    const old=lamps.get(key);
+    if(old){if(old.userData.post===post)return;lampGroup.remove(old);}
+    const pole=new THREE.Group();
+    for(const l of post.lenses){
+      if(!l.geo)continue;
+      const mesh=new THREE.Mesh(l.geo,lampMaterial(l.color)),c=l.geo.boundingBox.getCenter(new THREE.Vector3());
+      mesh.scale.setScalar(LAMP_GROW);
+      mesh.position.set(l.x,l.y,l.z).addScaledVector(c,1-LAMP_GROW);   // agrandi autour de son centre
+      mesh.visible=false;mesh.userData.kind=l.state;pole.add(mesh);
+    }
+    // f pair : le feu regarde au nord ou au sud (voitures sur l'axe z), sinon axe x.
+    pole.userData={post,node,arm};lampGroup.add(pole);lamps.set(key,pole);
+  });
+  lamps.forEach((pole,key)=>{if(!keep.has(key)){lampGroup.remove(pole);lamps.delete(key);}});
+  if(lamps.size)report('feux','feux équipés : '+lamps.size);
 }
-// Pièces LEGO de l'asset, telles que le jeu les pose : {geo, color, x, y, z}. Aucune forme fabriquée ici.
-function assetPieces(a,X,Z,f,y){
-  const W=Math.max(1,Math.round(a.foot[0])),D=Math.max(1,Math.round(a.foot[1])),rw=f&1?D:W,rd=f&1?W:D,out=[];
-  const put=(w,d,h,x,py,z,color,key)=>{const geo=geoCache[key||w+'x'+d+'x'+h];if(geo)out.push({geo,color,x,y:py,z});};
-  if(a.specs&&a.specs.length){BrickWorldAssets.placeSpecs(a.id,X+rw/2,y,Z+rd/2,(4-f)%4,put);return out;}
-  // Asset en blocs ou modèles .dat : on demande au jeu de le poser, en interceptant les maillages (rien n'est ajouté au monde).
-  const names=['BrickWorldAddMesh','BrickWorldAddCollider','BrickWorldAddFar'],saved=names.map(n=>window[n]);
-  window.BrickWorldAddMesh=(m,x,py,z)=>out.push({geo:m.geometry,color:m.material.color.clone().convertLinearToSRGB().getHex(),x,y:py,z});
-  window.BrickWorldAddCollider=()=>{};window.BrickWorldAddFar=null;
-  try{BrickWorldAssets.emitCity(a,X,Z,f,y,0,put,{P,H,has:hasBrickGeo});}
-  finally{names.forEach((n,i)=>{window[n]=saved[i];});}
-  return out;
-}
-const glows={};
-function glow(color){   // matière LEGO du jeu (transparence comprise), rendue lumineuse
-  if(!glows[color]){
-    const base=richChunkMat(color),m=base.clone();m.onBeforeCompile=base.onBeforeCompile;
-    m.emissive=new THREE.Color(color).convertSRGBToLinear();m.emissiveIntensity=1.1;
-    if(m.transparent)m.opacity=Math.max(m.opacity,.92);
-    glows[color]=m;
-  }
-  return glows[color];
-}
-let warned=false;
-function buildLights(city,i,j){
-  const a=window.BrickWorldAssets&&BrickWorldAssets.catalog.assets.find(x=>x.id==='traffic_light');
-  if(!a||!a.foot)return null;
-  const g=new THREE.Group(),y=(CITY_LEVEL+1)*P,GROW=1.04;
-  for(const szn of[-1,1])for(const sxn of[-1,1]){
-    const f=sxn>0?(szn>0?2:1):(szn>0?3:0),rw=a.foot[f&1?1:0],rd=a.foot[f&1?0:1];
-    let X=city.cx+i*CITY_PITCH+(sxn>0?18:-18-rw),Z=city.cz+j*CITY_PITCH+(szn>0?18:-18-rd);// Même calcul que pour le poteau (props.js) : décalage pris au centre de l'emprise.
-    const o=cityOff(X-city.cx+rw/2);X+=cityOff(Z-city.cz+rd/2+o);Z+=o;
-    const post=(X+HALF)+','+(Z+HALF);
-    const pieces=assetPieces(a,X,Z,f,y);
-    if(!pieces.length)return null;   // pièces pas encore chargées : on réessaiera
-    pieces.forEach(p=>{
-      if(!p.geo.boundingBox)p.geo.computeBoundingBox();
-      p.size=p.geo.boundingBox.getSize(new V());p.vol=p.size.x*p.size.y*p.size.z;p.kind=lampKind(p.color);
-    });
-    const lamps=pieces.filter(p=>p.kind>=0);   // sur ce feu, seules les trois lampes sont colorées
-    if(!lamps.length&&!warned){warned=true;console.warn('[Trafic] aucune lampe rouge / orange / verte reconnue dans traffic_light');}
-    lamps.forEach(p=>{
-      // La même pièce LEGO, à peine agrandie autour de son centre pour recouvrir celle du décor.
-      const m=new THREE.Mesh(p.geo,glow(p.color)),c=p.geo.boundingBox.getCenter(new V());
-      m.scale.setScalar(GROW);m.position.set(p.x,p.y,p.z).addScaledVector(c,1-GROW);
-      m.userData={kind:p.kind,color:p.color,axis:sxn===szn?1:0,post};g.add(m);
-    });
-  }
-  return g;
-}
-const poles=new Map();
-let lightRev;
-function clearLights(){poles.forEach(g=>scene.remove(g));poles.clear();}
+function clearLights(){lampGroup.clear();lamps.clear();scanT=0;}
 function updateLights(city){
-  const rev=window.BrickWorldAssets&&BrickWorldAssets.revision;
-  if(rev!==lightRev){lightRev=rev;clearLights();}
-  const ci=Math.round((pl.x-city.cx)/CITY_PITCH),cj=Math.round((pl.z-city.cz)/CITY_PITCH),keep=new Set();
-  for(let i=ci-2;i<=ci+2;i++)for(let j=cj-2;j<=cj+2;j++){
-    const key=city.gx+','+city.gz+','+i+','+j;keep.add(key);
-    let g=poles.get(key);
-    if(!g){g=buildLights(city,i,j);if(!g)continue;scene.add(g);poles.set(key,g);}
-    g.children.forEach(o=>{o.visible=!!window.BrickSignals&&BrickSignals.has(o.userData.post)&&light([i,j],o.userData.axis)===o.userData.kind;});
-  }
-  poles.forEach((g,key)=>{if(!keep.has(key)){scene.remove(g);poles.delete(key);}});
+  if(!lampGroup.parent)scene.add(lampGroup);
+  const now=performance.now();
+  if(now>=scanT){scanT=now+1000;scanLamps(city);}
+  lamps.forEach(pole=>{
+    const u=pole.userData,on=light(u.node,u.arm);
+    if(u.on===on)return;   // rien à changer tant que la couleur reste la même
+    u.on=on;pole.children.forEach(l=>{l.visible=l.userData.kind===on;});
+  });
 }
 
 // ---------- Conduite ----------
 const cars=[];
 let hazards=()=>[],frameId=0;
 const speedOf=c=>c.wreck?Math.hypot(c.wreck.vx,c.wreck.vz):c.v;
+// ---------- Priorités pendant les créneaux ----------
+// Une voiture qui se gare ou déboîte réserve un tronçon de sa voie. Celles qui arrivent s'arrêtent avant ; elle-même ne commence
+// que si ce tronçon est vide et si les suivantes ont la distance pour freiner. Ainsi personne ne se retrouve coincé contre personne.
+const PATIENCE=12;   // secondes d'attente au-delà desquelles on renonce (place) ou on ne fait plus patienter les autres
+const busy=o=>!!o.park&&!o.wreck&&(o.park.phase==='approach'||o.park.phase==='reverse'||o.park.phase==='leave');
+const still=o=>!!o.park&&(o.park.phase==='parked'||o.park.phase==='wait');
+const zone=(o,p)=>[p.sA-p.run-o.half-2,p.sA+o.half+1];
+// Abscisse de q sur le tronçon de o (négative s'il arrive par le carrefour précédent), ou null s'il n'est pas concerné.
+function along(q,o){
+  if(q.city.gx!==o.city.gx||q.city.gz!==o.city.gz)return null;
+  if(q.node[0]===o.node[0]&&q.node[1]===o.node[1]&&q.dir[0]===o.dir[0]&&q.dir[1]===o.dir[1])return q.s;
+  const t=q.path;
+  return t&&t.to[0]===o.node[0]&&t.to[1]===o.node[1]&&t.d2[0]===o.dir[0]&&t.d2[1]===o.dir[1]?q.s-t.len[t.len.length-1]:null;
+}
+function zoneFree(o,p){
+  const [z0,z1]=zone(o,p);
+  return !cars.some(q=>{
+    if(q===o||q.wreck||still(q))return false;
+    const u=along(q,o);if(u===null)return false;
+    if(busy(q)){const [a,b]=zone(q,q.park);if(u===q.s&&a<z1&&b>z0)return true;}   // deux manœuvres ne se chevauchent pas
+    return u-q.half<=z1&&u+q.half+q.v*q.v/(2*DEC)>z0+1.5;   // dedans, ou trop lancée pour s'arrêter avant
+  });
+}
+const reservedAt=c=>cars.some(o=>{if(!busy(o))return false;const u=along(c,o);if(u===null)return false;const [a,b]=zone(o,o.park);return u+c.half>a&&u-c.half<b;});
+// Distance jusqu'à la zone réservée la plus proche devant c.
+function reserved(c){
+  let gap=Infinity;
+  for(const o of cars){
+    if(o===c||!busy(o)||(o.park.hold||0)>PATIENCE)continue;
+    const u=along(c,o);if(u===null)continue;
+    const d=zone(o,o.park)[0]-(u+c.half);
+    if(d>=-1.5&&d<60)gap=Math.min(gap,Math.max(.1,d+2));
+  }
+  return gap;
+}
 function obstacle(c){   // distance libre devant la voiture, et vitesse relative de l'obstacle
+  const near=blocker(c),gap=reserved(c);
+  c.queued=gap<(near?near.gap:Infinity);
+  return c.queued?{gap,v:0}:near;
+}
+function blocker(c){
   const others=cars.filter(o=>o!==c&&Math.hypot(o.x-c.x,o.z-c.z)<70).map(o=>({x:o.x,z:o.z,v:(o.wreck?Math.hypot(o.wreck.vx,o.wreck.vz):o.v)*Math.max(0,Math.cos(o.h-c.h)),r:(c.width+o.width)/2-.6,len:c.half+o.half}));
   const driving=!!(window.VehicleSystem&&VehicleSystem.isDriving&&VehicleSystem.isDriving());
   if(!driving&&Math.abs(pl.y-roadY())<4)others.push({x:pl.x,z:pl.z,v:0,r:c.width/2+1,len:c.half+1});
@@ -314,81 +602,85 @@ function obstacle(c){   // distance libre devant la voiture, et vitesse relative
     let v=0;try{const q=h.velocityAt&&h.velocityAt(h.center.x,h.center.y,h.center.z);if(q)v=Math.max(0,q[0]*Math.sin(c.h)+q[2]*Math.cos(c.h));}catch(_){}
     others.push({x:h.center.x,z:h.center.z,v,r:c.width/2+h.halfWidth,len:c.half+h.radius});
   });
-  if(!others.length)return null;
+  const built=nearbyBuilt(c.x,c.z,40);
+  if(!others.length&&!built.length)return null;
   const end=c.path.len[c.path.len.length-1];
   for(let d=2;d<=60;d+=2){
     if(c.s+d>end)break;
     const p=sample(c.path,c.s+d);
     for(const o of others)if(Math.hypot(o.x-p[0],o.z-p[1])<o.r)return {gap:Math.max(.1,d-o.len),v:o.v};
+    for(const {box} of built)if(Math.hypot(Math.max(box.min.x-p[0],0,p[0]-box.max.x),Math.max(box.min.z-p[1],0,p[1]-box.max.z))<c.width/2)return {gap:Math.max(.1,d-c.half),v:0};
   }
   return null;
 }
 function mustStop(c){
-  const dist=c.path.stopAt-c.half-c.s;   // l'avant s'arrête avant le passage piéton
-  if(dist<-.5||dist>65)return false;   // déjà engagée, ou encore loin
-  const state=light(c.path.to,c.dir[0]?0:1);
-  if(state===2||(state===1&&dist>c.v*c.v/(2*DEC)))return true;
-  // n'entre pas sur une voiture encore dans le carrefour ; à gauche, cède le passage à ceux d'en face
-  const d=dist,brakingZone=Math.max(8,c.v*c.v/(2*DEC)+6);
-  return cars.some(o=>{
-    if(o===c||o.wreck||o.city!==c.city||o.path.to[0]!==c.path.to[0]||o.path.to[1]!==c.path.to[1])return false;
-    const cross=!!o.dir[0]!==!!c.dir[0],opposite=o.dir[0]===-c.dir[0]&&o.dir[1]===-c.dir[1],ahead=o.path.stopAt-o.s;
-    if(d<brakingZone&&ahead<o.half-1&&(cross||opposite&&(o.path.left||c.path.left)))return true;
-    if(!opposite||!c.path.left)return false;
-    return o.path.left?c.dir[0]+c.dir[1]<0&&ahead<20:ahead<70;
-  });
+  c.atLight=false;
+  const n=c.path.junction;if(!n)return false;
+  const dist=c.path.line-c.front-c.s;
+  if(dist<-3||dist>70)return false;   // déjà engagée, ou encore loin
+  const state=light(n,c.path.arm);
+  if(state===2||(state===1&&dist>c.v*c.v/(2*DEC)))return c.atLight=true;
+  // au vert : n'entre pas tant qu'une voiture venue d'une autre branche occupe le carrefour
+  if(dist>Math.max(8,c.v*c.v/(2*DEC)+6))return false;
+  const x=c.city.cx+n.x,z=c.city.cz+n.y;
+  return cars.some(o=>o!==c&&!o.wreck&&!o.park&&Math.hypot(o.x-x,o.z-z)<n.ch+4&&!(o.path.junction===n&&o.path.arm===c.path.arm));
 }
 function drive(c,dt){
+  if(manoeuvre(c,dt))return;
   if(c.wreck)return;   // percutée : la physique a la main
   let vmax=c.vmax;
   if(Math.hypot(c.ox,c.oz)>1.5||Math.abs(c.oh)>.2)vmax=Math.min(vmax,7);   // regagne sa voie au pas
   // ralentit progressivement avant un virage, puis réaccélère à la sortie
-  if(c.path.turn)vmax=Math.min(vmax,Math.sqrt(VTURN*VTURN+DEC*Math.max(0,c.path.stopAt-6-c.s)));
+  if(c.path.turn){const vt=c.path.uturn?7:VTURN;vmax=Math.min(vmax,Math.sqrt(vt*vt+DEC*Math.max(0,c.path.stopAt-6-c.s)));}
   let brake=0;
   const see=(gap,v)=>{const want=2+c.v*.45+Math.max(0,c.v*(c.v-v)/(2*Math.sqrt(ACC*DEC)));brake=Math.max(brake,(want/Math.max(.2,gap))**2);};
   const ob=obstacle(c);if(ob)see(ob.gap,ob.v);
-  if(mustStop(c))see(c.path.stopAt-c.half-c.s+2,0);
+  if(mustStop(c))see(c.path.line-c.front-c.s+2,0);
   const a=Math.max(-3*DEC,ACC*(1-(c.v/vmax)**4-brake));
   c.v=Math.max(0,c.v+a*dt);c.s+=c.v*dt;
   const end=c.path.len[c.path.len.length-1];
-  if(c.s>=end){c.s-=end;c.node=c.path.to;c.dir=c.path.d2;plan(c);}
+  if(c.s>=end){c.s-=end;c.node=c.path.to;c.chain=c.nextChain;c.prev=c.path;plan(c);}
   // anti-blocage : immobile trop longtemps hors feu rouge → retirée, puis recréée ailleurs
-  c.stuck=c.v<.3?c.stuck+dt:0;
+  c.stuck=c.v<.3&&!c.queued&&!c.atLight?c.stuck+dt:0;   // patienter derrière un créneau n'est pas un blocage
 }
 function place(c,dt){
-  if(c.wreck){pose(c,dt,0);return;}
-  // Cap pris entre l'arrière et l'avant, puis amorti : la voiture braque et se redresse progressivement.
-  const p=sample(c.path,c.s),r=sample(c.path,c.s-3),q=sample(c.path,c.s+3),want=Math.atan2(q[0]-r[0],q[1]-r[1]);
-  const ph=dt&&Number.isFinite(c.ph)?c.ph+angle(want-c.ph)*(1-Math.exp(-10*dt)):want;
+  if(c.wreck||c.park&&c.park.phase!=='approach'){if(c.wreck||c.park.phase==='parked'||c.park.phase==='wait')pose(c,dt,0);return;}
+  const r=railPose(c,c.s);
   // Après un choc, l'écart à la voie ne se résorbe que lorsque la voiture roule.
   const keep=Math.exp(-c.v*dt*.15);c.ox*=keep;c.oz*=keep;c.oh*=keep;
-  const h=ph+c.oh,turn=dt?angle(h-c.h)/dt:0;
-  c.ph=ph;c.x=p[0]+c.ox;c.z=p[1]+c.oz;c.h=h;
+  const h=r.h+c.oh,turn=dt?angle(h-c.h)/dt:0;
+  c.x=r.x+c.ox;c.z=r.z+c.oz;c.h=h;
   c.spin+=c.v*dt;
   pose(c,dt,turn);
 }
-function pose(c,dt,turn){
+function pose(c,dt,turn,wheel){   // wheel : braquage imposé (manœuvres), sinon déduit du virage
   c.mesh.position.set(c.x,roadY(),c.z);c.mesh.rotation.y=c.h;
   // Les voitures lointaines ne sont plus dessinées, et seules les proches projettent une ombre : moins d'appels de dessin, moins de passes d'ombre.
   const dd=Math.hypot(c.x-pl.x,c.z-pl.z),sh=dd<70;
   // Hors de portée, la voiture sort de la scène : plus de matrices, d'ombres ni de dessin à calculer (la logique continue).
   if(dd>215){if(c.mesh.parent)scene.remove(c.mesh);return;}
   if(dd<200&&!c.mesh.parent)scene.add(c.mesh);
-  if(c.driver){const dv=dd<60;if(c.driver.root.visible!==dv)c.driver.root.visible=dv;}   // le conducteur est masqué plus tôt : à cette distance, il ne représente que quelques pixels
+  if(c.driver){
+    const dv=dd<60;if(c.driver.root.visible!==dv)c.driver.root.visible=dv;
+    if(window.VehicleSystem&&VehicleSystem.seatFigure)VehicleSystem.seatFigure(c.mesh,c.driver,c.hip);
+  }   // le conducteur reste aligné sur le même pivot d'assise que le joueur
   if(c.sh!==sh){c.sh=sh;c.mesh.traverse(o=>{if(o.isMesh)o.castShadow=sh;});}
   // pose() règle l'ombre de toute la voiture ; réaffirmer l'exception du conducteur après ce réglage.
   if(c.driver&&c.driver.root.visible)c.driver.root.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
-  c.wheels.forEach(w=>{w.rotation.x=c.spin/Math.max(.2,w.userData.radius);w.rotation.order='YXZ';const st=w.position.z>0?Math.max(-.6,Math.min(.6,turn*5/Math.max(3,c.v))):0;w.rotation.y+=(st-w.rotation.y)*(dt?1-Math.exp(-8*dt):1);});
+  c.wheels.forEach(w=>{w.rotation.x=c.spin/Math.max(.2,w.userData.radius);const steer=w.userData.steerPivot;if(steer){const st=steer.position.z>0?Math.max(-.6,Math.min(.6,wheel!==undefined?wheel:Math.atan((c.axF-c.axR)*turn/Math.max(2,c.v)))):0;steer.rotation.y+=(st-steer.rotation.y)*(dt?1-Math.exp(-(wheel!==undefined?5:10)*dt):1);}});
 }
 function spawn(city){
   const d=[[1,0],[-1,0],[0,1],[0,-1]][Math.random()*4|0];
   const n=[Math.round((pl.x-city.cx)/CITY_PITCH)+(Math.random()*5|0)-2,Math.round((pl.z-city.cz)/CITY_PITCH)+(Math.random()*5|0)-2];
-  if(!edgeOk(city,n,d))return;
+  const chain=startCity(city);if(!chain)return;
   const c={city,node:n,dir:d,v:0,spin:0,h:0,stuck:0,ox:0,oz:0,oh:0,wreck:null,vmax:VMAX*(.8+Math.random()*.3)};
-  plan(c);c.s=Math.random()*c.path.stopAt*.8;
+  c.chain=chain;c.node=[chain[0].x,chain[0].y];plan(c);c.s=Math.random()*c.path.stopAt*.8;
   const p=sample(c.path,c.s),far=Math.hypot(p[0]-pl.x,p[1]-pl.z);
   if(far<55||far>260||cars.some(o=>Math.hypot(o.x-p[0],o.z-p[1])<18))return;
-  dress(c);cars.push(c);
+  if(cityGraph(city).some(n=>n.next.size>2&&Math.hypot(city.cx+n.x-p[0],city.cz+n.y-p[1])<n.ch+18))return;
+  if(!dress(c))return;
+  if(reservedAt(c)){scene.remove(c.mesh);return;}   // jamais d'apparition au milieu d'une manœuvre
+  cars.push(c);
 }
 
 // ---------- Chocs ----------
@@ -411,10 +703,10 @@ function trafficBody(c,mass){
     push:(rx,rz,jx,jz)=>{knock(c);const k=c.wreck;k.vx+=jx*b.im;k.vz+=jz*b.im;k.w=Math.max(-5,Math.min(5,k.w+(rz*jx-rx*jz)*b.ii));},
     // Les briques de la coque (cases fusionnées de voxelBoxes) : le choc se calcule dessus, pas sur le rectangle englobant.
     parts(){
-      if(!c.boxes)return [b];
+      if(!c.hit)return [b];
       const pc=c.pcache;if(pc&&pc.x===c.x&&pc.z===c.z&&pc.h===c.h)return pc.list;
       const cs=Math.cos(c.h),sn=Math.sin(c.h),y=b.y0;
-      const list=c.boxes.map(q=>({x:c.x+q.x*cs+q.z*sn,z:c.z-q.x*sn+q.z*cs,fx:sn,fz:cs,hl:q.d/2,hw:q.w/2,y0:y+q.y,y1:y+q.y+q.h,r:Math.hypot(q.d,q.w)/2}));
+      const list=c.hit.map(q=>({x:c.x+q.x*cs+q.z*sn,z:c.z-q.x*sn+q.z*cs,fx:sn,fz:cs,hl:q.d/2,hw:q.w/2,y0:y+q.y,y1:y+q.y+q.h,r:Math.hypot(q.d,q.w)/2}));
       c.pcache={x:c.x,z:c.z,h:c.h,list};return list;
     },
     move(dx,dz){
@@ -424,7 +716,7 @@ function trafficBody(c,mass){
     }};
   const y=roadY();
   b.im=1/mass;b.ii=12/(mass*(c.width*c.width+4*c.half*c.half));
-  b.x=c.x;b.z=c.z;b.fx=Math.sin(c.h);b.fz=Math.cos(c.h);b.hl=c.half;b.hw=c.width/2;b.y0=y;b.y1=y+c.height;
+  b.x=c.x;b.z=c.z;b.fx=Math.sin(c.h);b.fz=Math.cos(c.h);b.hl=c.hitHl||c.half;b.hw=c.hitHw||c.width/2;b.y0=y;b.y1=y+c.height;
   return b;
 }
 // Le véhicule du joueur : son vrai corps rigide (celui de vehicle.js).
@@ -526,34 +818,29 @@ function columnsOf(root,objects){
 }
 // Contact moyen de toutes les paires de boîtes qui se chevauchent : normale pondérée par la profondeur, profondeur maximale.
 const _pa=[],_pb=[];
-function near(all,out,C){   // briques de `all` proches du corps C (liste réutilisée : pas d'allocation)
-  const R=Math.hypot(C.hl,C.hw)+1;out.length=0;
-  for(const b of all){const dx=b.x-C.x,dz=b.z-C.z,rr=R+(b.r||0);if(dx*dx+dz*dz<=rr*rr&&b.y1>C.y0&&b.y0<C.y1)out.push(b);}
+function near(all,out,C){   // boîtes de `all` qui entrent dans le rectangle du corps C (liste réutilisée : pas d'allocation)
+  out.length=0;
+  for(const b of all)if(overlap(b,C,false))out.push(b);
   return out;
 }
+// Seules les boîtes font le contact : deux rectangles englobants qui se croisent ne suffisent pas.
 function contact(A,O){
   if(!overlap(A,O,false))return null;
-  let pa=A.parts?A.parts():[A],pb=O.parts?O.parts():[O];
-  let W=0,nx=0,nz=0,px=0,pz=0,depth=0;
-  if(pb.length>12)pb=near(pb,_pb,A);
-  if(pa.length>12)pa=near(pa,_pa,O);
-  if(pa.length*pb.length>3000)return overlap(A,O);   // amas de voitures : on garde le rectangle plutôt que de tout croiser
+  const pa=near(A.parts?A.parts():[A],_pa,O),pb=near(O.parts?O.parts():[O],_pb,A);
+  let W=0,nx=0,nz=0,px=0,pz=0,depth=0,dnx=0,dnz=0;
   for(const a of pa){
     const ar=a.r||Math.hypot(a.hl,a.hw);
     for(const b of pb){
       const rr=ar+(b.r||Math.hypot(b.hl,b.hw)),dx=a.x-b.x,dz=a.z-b.z;
       if(dx*dx+dz*dz>rr*rr)continue;
       const h=overlap(a,b,false);if(!h)continue;
-      W+=h.depth;nx+=h.nx*h.depth;nz+=h.nz*h.depth;px+=h.px*h.depth;pz+=h.pz*h.depth;if(h.depth>depth)depth=h.depth;
+      W+=h.depth;nx+=h.nx*h.depth;nz+=h.nz*h.depth;px+=h.px*h.depth;pz+=h.pz*h.depth;
+      if(h.depth>depth){depth=h.depth;dnx=h.nx;dnz=h.nz;}
     }
   }
-  // Les voxels LDraw décrivent les pièces visibles, pas toujours une coque continue :
-  // certains véhicules ont des ouvertures entre les pièces (pare-chocs, ailes, passages de roues).
-  // Pour le choc joueur/voiture IA, le volume extérieur reste néanmoins solide : on retombe
-  // sur le rectangle orienté si les sous-boîtes ne se touchent pas, afin d'éviter de traverser la coque.
-  if(!W)return (A.player||O.player)?overlap(A,O):null;
-  const n=Math.hypot(nx,nz);
-  return n<1e-3?overlap(A,O):{nx:nx/n,nz:nz/n,depth,px:px/W,pz:pz/W};
+  if(!W)return null;
+  const n=Math.hypot(nx,nz);   // normales opposées qui s'annulent : on garde celle du contact le plus profond
+  return {nx:n<1e-3?dnx:nx/n,nz:n<1e-3?dnz:nz/n,depth,px:px/W,pz:pz/W};
 }
 // B = null côté « décor » : obstacle fixe.
 function collide(A,B,fixed){
@@ -561,7 +848,7 @@ function collide(A,B,fixed){
   if(A.player)report('joueur','choc entre ta voiture et le trafic');
   else if(B)report('trafic','choc entre deux voitures du trafic');
   const {nx,nz,depth}=h,ax=h.px-A.x,az=h.pz-A.z,bx=h.px-O.x,bz=h.pz-O.z;
-  const total=A.im+(B?B.im:0),move=depth*.8/total;
+  const total=A.im+(B?B.im:0),move=depth/total;
   A.move(-nx*move*A.im,-nz*move*A.im);if(B)B.move(nx*move*B.im,nz*move*B.im);
   const va=A.vel(ax,az),vb=B?B.vel(bx,bz):[0,0],rx=vb[0]-va[0],rz=vb[1]-va[1],vn=rx*nx+rz*nz;
   if(vn>=0)return;
@@ -597,16 +884,44 @@ function builtBox(o){   // boîte monde d'une pièce, recalculée seulement si l
 }
 // La liste des pièces posées n'est relue que 3 fois par seconde (elle ne change que quand le joueur construit).
 let pieceList=[],piecesAt=-1e9;
+const PIECE_CELL=32,pieceGrid=new Map(),pieceScratch=[];
+let pieceQueryId=0;
 function refreshPieces(BB,now){
   if(now-piecesAt<333)return;piecesAt=now;
-  const y=roadY()+1.2,list=[];
+  const y=roadY()+1.2,list=[];pieceGrid.clear();
   for(const o of BB.getPlacedObjects()){
-    if(!o.parent||!o.parent.isScene)continue;
+    if(!o.parent||!o.parent.isScene||BB.isDynamic(o))continue;
     const box=builtBox(o);if(box.max.y>y)list.push({o,box});
   }
   pieceList=list;
+  for(const item of list){
+    const b=item.box;
+    for(let x=Math.floor(b.min.x/PIECE_CELL);x<=Math.floor(b.max.x/PIECE_CELL);x++)
+      for(let z=Math.floor(b.min.z/PIECE_CELL);z<=Math.floor(b.max.z/PIECE_CELL);z++){
+        const key=x+','+z;let cell=pieceGrid.get(key);if(!cell)pieceGrid.set(key,cell=[]);cell.push(item);
+      }
+  }
+}
+function nearbyBuilt(x,z,r){
+  pieceScratch.length=0;
+  if(!pieceGrid.size)return pieceScratch;
+  const id=++pieceQueryId,minX=Math.floor((x-r)/PIECE_CELL),maxX=Math.floor((x+r)/PIECE_CELL),minZ=Math.floor((z-r)/PIECE_CELL),maxZ=Math.floor((z+r)/PIECE_CELL);
+  for(let ix=minX;ix<=maxX;ix++)for(let iz=minZ;iz<=maxZ;iz++){
+    const cell=pieceGrid.get(ix+','+iz);if(!cell)continue;
+    for(const item of cell){
+      if(item.queryId===id)continue;item.queryId=id;
+      const {o,box}=item;
+      if(o.parent&&o.parent.isScene&&!BrickBuilder.isDynamic(o)&&box.min.x<x+r&&box.max.x>x-r&&box.min.z<z+r&&box.max.z>z-r)pieceScratch.push(item);
+    }
+  }
+  return pieceScratch;
 }
 const rectOf=b=>({x:(b.min.x+b.max.x)/2,z:(b.min.z+b.max.z)/2,fx:0,fz:1,hl:(b.max.z-b.min.z)/2,hw:(b.max.x-b.min.x)/2,y0:b.min.y,y1:b.max.y});
+function solidOf(o){   // rectangle englobant pour la présélection, boîtes réelles de la pièce pour le contact
+  const rect=rectOf(builtBox(o)),boxes=o.userData.partBoxes;
+  if(boxes&&boxes.length){let list;rect.parts=()=>list||(list=boxes.map(q=>rectOf(new THREE.Box3(new V(...q.min),new V(...q.max)).applyMatrix4(o.matrixWorld))));}
+  return rect;
+}
 const hasWheels=o=>{const s=o.userData.partConnectorSummary;return !!s&&s.tyres+s.rims+s.wheelPins>0;};
 function hitBuilt(now){
   const BB=window.BrickBuilder;if(!BB||!BB.getPlacedObjects||!cars.length)return;
@@ -617,7 +932,7 @@ function hitBuilt(now){
     for(const {o,box} of pieceList){
       if(box.max.x<c.x-reach||box.min.x>c.x+reach||box.max.z<c.z-reach||box.min.z>c.z+reach)continue;
       if(!o.parent||!o.parent.isScene||BB.isDynamic(o))continue;   // projetée entre-temps, ou pièce du véhicule conduit
-      const rect=rectOf(box),A=trafficBody(c,volume(c));
+      const rect=solidOf(o),A=trafficBody(c,volume(c));
       if(!contact(A,rect))continue;
       const vel=A.vel(0,0),speed=Math.hypot(vel[0],vel[1]);
       const group=speed>2&&BB.pushAssembly?BB.getConnectedParts(o):[];
@@ -638,12 +953,16 @@ function hitBuilt(now){
   }
 }
 function recover(c){
+  if(c.owner)return;   // personne au volant
+  freeSpot(c);
   if(c.rcd>performance.now())return;   // échec récent : on ne recommence pas à chaque image
   const {pts,len}=c.path;let best=1e9,s=0;
   for(let d=0;d<=len[len.length-1];d+=2){const p=sample(c.path,d),e=Math.hypot(p[0]-c.x,p[1]-c.z);if(e<best){best=e;s=d;}}
-  const p=sample(c.path,s),r=sample(c.path,s-3),q=sample(c.path,s+3),ph=Math.atan2(q[0]-r[0],q[1]-r[1]),oh=angle(c.h-ph);
+  const p=railPose(c,s),oh=angle(c.h-p.h);
   if(best>14||Math.abs(oh)>1.75){c.rcd=performance.now()+2000;return;}   // trop loin ou à contresens : elle reste sur place
-  c.s=s;c.ph=ph;c.oh=oh;c.ox=c.x-p[0];c.oz=c.z-p[1];c.wreck=null;c.stuck=0;
+  const was=c.s;c.s=s;const ob=obstacle(c);
+  if(ob&&ob.gap<3){c.s=was;c.rcd=performance.now()+2000;return;}
+  c.oh=oh;c.ox=c.x-p.x;c.oz=c.z-p.z;c.wreck=null;c.stuck=0;
 }
 // Diagnostic : chaque type de choc est signalé une fois dans la console ; BrickTraffic.diag() donne l'état des liaisons.
 const seen=new Set();
@@ -655,8 +974,8 @@ function playerData(){
 }
 function diag(){
   const VS=window.VehicleSystem,BB=window.BrickBuilder,data=playerData();
-  return {version:'chocs-5-live-hull',vehicleAJour:!!(window.VehicleBody||(VS&&VS.getBody)),vehicleBodyDirect:!!window.VehicleBody,partBuilderAJour:!!(BB&&BB.pushAssembly),enConduite:!!data,
-    voitures:cars.length,distanceLaPlusProche:data?Math.round(Math.min(...cars.map(c=>Math.hypot(c.x-data.body.pos[0],c.z-data.body.pos[2])))):null,chocsVus:[...seen]};
+  return {version:'chocs-11-voies',vehicleAJour:!!(window.VehicleBody||(VS&&VS.getBody)),vehicleBodyDirect:!!window.VehicleBody,partBuilderAJour:!!(BB&&BB.pushAssembly),enConduite:!!data,
+    feux:lamps.size,voitures:cars.length,modeles:cars.reduce((m,c)=>(m[c.model]=(m[c.model]||0)+1,m),{}),enCreneau:cars.filter(c=>c.park&&c.park.phase==='reverse').length,garees:cars.filter(c=>c.park&&c.park.phase==='parked').length,distanceLaPlusProche:data?Math.round(Math.min(...cars.map(c=>Math.hypot(c.x-data.body.pos[0],c.z-data.body.pos[2])))):null,chocsVus:[...seen]};
 }
 let lastP=null;
 const shiftQ=(Q,sx,sz)=>{Q.x+=sx;Q.z+=sz;if(Q._p&&Q._p[0]!==Q)for(const p of Q._p){p.x+=sx;p.z+=sz;}};
@@ -693,7 +1012,8 @@ function physics(dt,now){
     }
   }
   for(let i=0;i<cars.length;i++)for(let j=i+1;j<cars.length;j++){
-    const a=cars[i],b=cars[j];
+    const a=cars[i],b=cars[j],A=a.park&&a.park.phase,B=b.park&&b.park.phase;
+    if(A&&B&&A!=='approach'&&B!=='approach')continue;   // créneau entre voitures garées : trajectoire imposée
     if(Math.hypot(a.x-b.x,a.z-b.z)<a.half+b.half+a.width)collide(trafficBody(a,volume(a)),trafficBody(b,volume(b)));
   }
   hitBuilt(now);
@@ -710,23 +1030,23 @@ let last=performance.now();
 function tick(now){
   requestAnimationFrame(tick);
   const dt=Math.min(.1,(now-last)/1000);last=now;
+  if(!loading&&window.__builderReady)loadModels();   // en parallèle de la génération du monde
   if(window.__worldLoading||typeof pl==='undefined'||!window.BrickCities)return;
   clock+=dt;frameId++;
   // Le streaming ne doit JAMAIS suspendre la simulation : auparavant, voitures ET collisions
   // étaient gelées dès que la file de chunks dépassait 25 éléments. Seuls le chargement des
   // modèles et les apparitions sont différés ; conduite, feux et physique continuent chaque image.
-  const streamingBusy=typeof chunkQueue!=='undefined'&&(chunkQueue.length>25||
-    (typeof objectQueue!=='undefined'&&objectQueue.length>0)||
-    (typeof decorQueue!=='undefined'&&decorQueue.length>0)||
-    (typeof disposeQueue!=='undefined'&&disposeQueue.length>0));
-  if(!streamingBusy&&!loading&&window.BrickBuilder)loadModels();
+  const streamingBusy=!!window.__bootLoading;   // le lointain qui se charge en fond ne retarde plus les voitures
   const city=cityInfo(pl.x,pl.z);
   for(let i=cars.length-1;i>=0;i--){
     const c=cars[i];
-    if(Math.hypot(c.x-pl.x,c.z-pl.z)>300||c.stuck>30||(c.wreck&&c.wreck.age>30&&Math.hypot(c.x-pl.x,c.z-pl.z)>60)||!city||c.city.gx!==city.gx||c.city.gz!==city.gz){retire(c);cars.splice(i,1);}
+    if(Math.hypot(c.x-pl.x,c.z-pl.z)>300||c.stuck>90||(c.wreck&&c.wreck.age>30&&Math.hypot(c.x-pl.x,c.z-pl.z)>60)||!city||c.city.gx!==city.gx||c.city.gz!==city.gz){retire(c);cars.splice(i,1);}
   }
-  if(!city){clearLights();return;}
-  if(!streamingBusy&&templates.length&&cars.length<N)spawn(city);
+  if(!city){clearLights();filled=false;return;}
+  if(!streamingBusy&&templates.length){
+    fillParked(city,dt);
+    if(cars.filter(c=>!c.park).length<N)spawn(city);
+  }
   cars.forEach(c=>{if(!streamingBusy&&!c.driver&&Math.hypot(c.x-pl.x,c.z-pl.z)<110)hire(c);drive(c,dt);});
   physics(dt,now);
   cars.forEach(c=>place(c,dt));
@@ -748,7 +1068,14 @@ if(VS){
     h.inv.makeRotationY(-c.h);const e=h.inv.elements;e[12]=-(co*c.x-si*c.z);e[13]=-y;e[14]=-(si*c.x+co*c.z);
     return h;
   };
-  window.VehicleSystem=Object.freeze(Object.assign({},VS,{getHazards:()=>{
+  // E près d'une voiture du trafic : on la vole, puis on monte avec la conduite ordinaire.
+  const enter=()=>{
+    if(VS.isDriving())return true;
+    const c=nearCar();if(!c)return VS.enter();
+    steal(c).then(ok=>{if(ok)VS.enter();});return true;
+  };
+  window.VehicleSystem=Object.freeze(Object.assign({},VS,{enter,toggle:()=>VS.isDriving()?VS.toggle():enter(),
+    canEnter:()=>!!nearCar()||VS.canEnter(),getHazards:()=>{
     if(all.f!==frameId){all.f=frameId;all.list=hazards().concat(cars.filter(c=>speedOf(c)>1).map(trafficHazard));}
     return all.list;
   }}));
@@ -791,13 +1118,14 @@ function voxelBoxes(root){
     if(!e)g.set(k,{x0,x1,z0,z1,y0:b.y,y1:b.y+b.h});
     else{e.x0=Math.min(e.x0,x0);e.x1=Math.max(e.x1,x1);e.z0=Math.min(e.z0,z0);e.z1=Math.max(e.z1,z1);e.y0=Math.min(e.y0,b.y);e.y1=Math.max(e.y1,b.y+b.h);}
   }
-  return [...g.values()].map(e=>({x:(e.x0+e.x1)/2,z:(e.z0+e.z1)/2,w:e.x1-e.x0,d:e.z1-e.z0,y:e.y0,h:e.y1-e.y0}));
+  const coarse=[...g.values()].map(e=>({x:(e.x0+e.x1)/2,z:(e.z0+e.z1)/2,w:e.x1-e.x0,d:e.z1-e.z0,y:e.y0,h:e.y1-e.y0}));
+  coarse.fine=merged;return coarse;
 }
 // Boîtes monde de chaque voiture : recalculées seulement quand elle a bougé (la grille est interrogée des centaines de fois par image).
 function worldBoxes(c){
   if(c.wbx===c.x&&c.wbz===c.z&&c.wbh===c.h&&c.wb)return c.wb;
   const cs=Math.cos(c.h),sn=Math.sin(c.h),y=roadY();
-  c.wb=c.boxes.map(b=>({x:c.x+b.x*cs+b.z*sn,y:y+b.y,z:c.z-b.x*sn+b.z*cs,w:b.w*Math.abs(cs)+b.d*Math.abs(sn),d:b.w*Math.abs(sn)+b.d*Math.abs(cs),h:b.h,dynamic:true}));
+  c.wb=(c.boxes.fine||c.boxes).map(b=>({x:c.x+b.x*cs+b.z*sn,y:y+b.y,z:c.z-b.x*sn+b.z*cs,w:b.w*Math.abs(cs)+b.d*Math.abs(sn),d:b.w*Math.abs(sn)+b.d*Math.abs(cs),h:b.h,dynamic:true}));
   c.wbx=c.x;c.wbz=c.z;c.wbh=c.h;return c.wb;
 }
 // Ajoute à la grille des briques les seules boîtes des voitures qui touchent la zone demandée.
@@ -811,6 +1139,6 @@ function worldBoxes(c){
   }
 });
 window.BrickTraffic={cars,diag};
-console.info('[Trafic] chocs-5-live-hull chargé');
+console.info('[Trafic] voies-11 chargé');
 requestAnimationFrame(tick);
 })();

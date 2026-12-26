@@ -10,7 +10,8 @@
 //     (c'est elle qui remplace le choix de l'item par la touche I).
 //   · Items : voir items.js (constructions exportées, pièces individuelles, modèles LDraw). Les icônes sont de vrais rendus 3D,
 //     faits avec le moteur du jeu (même méthode que les icônes de la roue des commandes).
-//   · Butin : un PNJ tué peut donner des items (tables de butin dans items.js).
+//   · Butin : un PNJ tué peut laisser tomber des items (tables de butin dans items.js), posés au sol
+//     à l'endroit du décès : jamais crédités directement dans l'inventaire du joueur.
 //
 // À charger APRÈS app.js et wheel.js, et APRÈS items.js :
 //   items.js → inventory.js
@@ -36,12 +37,12 @@
 //                         THREE.Object3D centré, à taille réelle. cancelable : appeler e.preventDefault() pour fixer
 //                         `object` soi-même à la main du personnage (l'inventaire n'affiche alors rien de plus).
 //     'inventory:change'  le contenu a changé          'inventory:open' / 'inventory:close'
-//     'inventory:loot'    {table, items:[{id,n}]}      butin reçu
+//     'inventory:loot'    {table, items:[{id,n}], dropped}   butin généré (dropped : déposé au sol)
 //   Entrées :
-//     window.dispatchEvent(new CustomEvent('npc:killed',{detail:{type:'pnj'}}))   → tire la table de butin 'pnj'
+//     window.dispatchEvent(new CustomEvent('npc:killed',{detail:{type:'pnj',x,y,z}}))   → tire la table de butin 'pnj' au sol
 //   API : window.Inventory = {
 //     open, close, toggle, isOpen,
-//     give(id,n), take(id,n), count(id), has(id), dropLoot(tableId),
+//     give(id,n), take(id,n), count(id), has(id), dropLoot(tableId,position),
 //     select(i), held() → {id,n}|null, heldItem() → définition de l'item en main,
 //     heldData() → Promise du JSON exporté (tel quel) si l'item en main est une construction,
 //     createObject(id) → Promise<Object3D|null>   (modèle 3D de n'importe quel item, taille réelle)
@@ -61,7 +62,7 @@
     menuSelectors:['#buildMenu','#build-menu','#buildPanel','#build-panel','.build-menu','.build-panel','[data-game-menu]'],wheelSelect:false,
     storageKey:'lego-inventory-v1',
     startItems:[{id:'minikit',n:1}],
-    partDirs:['assets/items/','assets/ldraw/official/parts/','assets/tiles/','assets/heads/'],
+    partDirs:['assets/tiles/','assets/ldraw/official/parts/','assets/items/','assets/heads/'],
     library:'official',
     getHandAnchor:null,isBlocked:null,
     heldOffset:{x:.62,y:-.52,z:-1.4},heldYaw:-.55,heldViewSize:.62,heldScale:1,
@@ -1170,23 +1171,30 @@
     if(left>0)toast('Inventaire plein');
     return got;
   }
-  function dropLoot(tableId){
+  function dropLoot(tableId,position){
     const table=Catalog.lootTables[tableId],got=[];
     if(!table)return got;
+    // Le butin est toujours posé dans le monde (à l'endroit du décès, ou aux pieds
+    // du joueur si la position manque) : jamais crédité directement à l'inventaire.
+    const spot=position&&Number.isFinite(position.x)&&Number.isFinite(position.z)?position:
+      (typeof pl!=='undefined'?{x:pl.x,y:pl.y,z:pl.z}:null);
     for(const e of table){
       if(!def(e.item)||Math.random()>=e.chance)continue;
-      const n=e.min+Math.floor(Math.random()*(e.max-e.min+1)),k=give(e.item,n);
-      if(k>0)got.push({id:e.item,n:k});
+      const n=e.min+Math.floor(Math.random()*(e.max-e.min+1));
+      if(spot){
+        for(let i=0;i<n;i++)spawnWorldDrop(e.item,spot);
+        got.push({id:e.item,n});
+      }
     }
-    if(got.length)emit('inventory:loot',{table:tableId,items:got});
+    if(got.length)emit('inventory:loot',{table:tableId,items:got,dropped:!!spot});
     return got;
   }
-  addEventListener('npc:killed',e=>{const d=e.detail||{},t=d.loot||d.type;if(t)dropLoot(t);});
+  addEventListener('npc:killed',e=>{const d=e.detail||{},t=d.loot||d.type;if(t)dropLoot(t,d);});
 
   // Objets lâchés : K dépose un véritable modèle dans le monde. E permet
   // ensuite de le ramasser, avec la même définition/catalogue que l'inventaire.
   const worldDrops=[];
-  async function spawnWorldDrop(id){
+  async function spawnWorldDrop(id,worldPosition){
     const item=def(id);if(!item||!HAS3D||typeof pl==='undefined')return false;
     const token={id,item,object:null,ready:false};worldDrops.push(token);
     try{
@@ -1206,24 +1214,32 @@
       // Les pièces isolées ont souvent leur origine sur un tenon, contrairement
       // aux assemblages centrés : normaliser le pivot pour poser chaque item au sol.
       object.position.sub(center);
-      const yaw=(typeof fig!=='undefined'&&fig.rotation?fig.rotation.y:0);
-      const distance=1.35;
-      object.position.add(new THREE.Vector3(pl.x+Math.sin(yaw)*distance,pl.y+Math.max(.18,size.y*.5),pl.z+Math.cos(yaw)*distance));
+      const yaw=worldPosition?Math.random()*Math.PI*2:(typeof fig!=='undefined'&&fig.rotation?fig.rotation.y:0);
+      if(worldPosition){
+        const px=worldPosition.x+(Math.random()-.5)*.8,pz=worldPosition.z+(Math.random()-.5)*.8;
+        const floor=typeof ground==='function'?ground(px,worldPosition.y||0,pz):(worldPosition.y||0);
+        object.position.add(new THREE.Vector3(px,floor+Math.max(.12,size.y*.5),pz));
+      }else{
+        const distance=1.35;
+        object.position.add(new THREE.Vector3(pl.x+Math.sin(yaw)*distance,pl.y+Math.max(.18,size.y*.5),pl.z+Math.cos(yaw)*distance));
+      }
       object.rotation.set(0,yaw,0);
       object.userData=object.userData||{};object.userData.inventoryWorldDrop=true;
       scene.add(object);object.updateMatrixWorld(true);token.ready=true;
-      if(window.Interactions&&typeof window.Interactions.register==='function'){
-        // Le type est enregistré une seule fois ; les objets disponibles sont
-        // recherchés dans worldDrops pour éviter de modifier le scanner de pièces.
-      }
       return true;
     }catch(error){worldDrops.splice(worldDrops.indexOf(token),1);console.warn('[Inventaire] Dépôt impossible :',error);return false;}
   }
   if(window.Interactions&&typeof window.Interactions.register==='function'){
+    // Nettoyage des dépôts très éloignés : les PNJ tués par des véhicules générés
+    // sur la map peuvent laisser des objets partout ; on ne garde que ceux à portée de marche.
+    const DROP_DESPAWN=215,_dp=new THREE.Vector3();
     window.Interactions.register({id:'inventory-drop',priority:180,find(ctx){
       let best=null;
-      for(const d of worldDrops){if(!d.ready||!d.object||d.object.parent!==scene)continue;
-        const p=d.object.getWorldPosition(new THREE.Vector3()),dist=p.distanceTo(ctx.player);
+      for(let i=worldDrops.length-1;i>=0;i--){
+        const d=worldDrops[i];
+        if(!d.ready||!d.object||d.object.parent!==scene){worldDrops.splice(i,1);continue;}
+        const p=d.object.getWorldPosition(_dp),dist=p.distanceTo(ctx.player);
+        if(dist>DROP_DESPAWN){scene.remove(d.object);worldDrops.splice(i,1);continue;}
         if(dist<=3.2&&(!best||dist<best.distance))best={drop:d,distance:dist,label:'Ramasser '+d.item.name};
       }
       return best?[{kind:'inventory-drop',distance:best.distance,label:best.label,run(){

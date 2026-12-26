@@ -73,6 +73,7 @@ var gfxAuto=true,gfxEnv=true;
 // SSAO à demi-résolution (passe de normales, calcul et flou) : l'occlusion est un effet doux et déjà flouté, la différence est
 // imperceptible, mais le coût en pixels est divisé par 4 (c'est de loin l'effet le plus cher). L'image de base reste en pleine résolution.
 const SSAO_HALF=true;
+const SSAO_AUTORISE=true;    // les réglages graphiques et le préréglage Élevé gardent le SSAO actif
 const DAYFX={envT:99,white:new THREE.Color(.98,.91,.79),dusk:new THREE.Color(1,.52,.26),moon:new THREE.Color(.50,.64,1),
   skyDusk:new THREE.Color(1,.74,.72),skyNight:new THREE.Color(.20,.28,.56),ground:new THREE.Color(0x9bb26a),groundDusk:new THREE.Color(.62,.44,.34),
   fillDusk:new THREE.Color(.70,.55,.95),fogWarm:new THREE.Color(0xFFB27F),fogNight:new THREE.Color(0x080D24).convertSRGBToLinear(),
@@ -135,7 +136,14 @@ function setupFX(){
         const k=Math.max(Math.sqrt(e[0]*e[0]+e[1]*e[1]+e[2]*e[2]),Math.sqrt(e[4]*e[4]+e[5]*e[5]+e[6]*e[6]),Math.sqrt(e[8]*e[8]+e[9]*e[9]+e[10]*e[10]));
         return (x-px)*fx+(y-py)*fy+(z-pz)*fz-s.radius*k>lim;
       };
-      const SS={frames:0,hiddenTier:0,hiddenDepth:0,keptTier0:0,calls:0,tris:0,ms:0,cullDepth:0,fadeOn:ssaoFadeOn};   // mesure réelle de CETTE passe : window.BrickSSAOStats()
+      const standaloneCull={px:0,py:0,pz:0,fx:0,fy:0,fz:0,lim:0};
+      const cullStandalone=m=>{
+        if(!m.isMesh||!m.visible||(m.userData&&m.userData.__brickChunkObject))return;
+        if(beyond(m,standaloneCull.px,standaloneCull.py,standaloneCull.pz,standaloneCull.fx,standaloneCull.fy,standaloneCull.fz,standaloneCull.lim)){
+          m.visible=false;hiddenMeshes.push(m);SS.hiddenStandalone++;
+        }
+      };
+      const SS={frames:0,hiddenTier:0,hiddenDepth:0,hiddenStandalone:0,keptTier0:0,calls:0,tris:0,ms:0,cullDepth:0,fadeOn:ssaoFadeOn};   // mesure réelle de CETTE passe : window.BrickSSAOStats()
       window.BrickSSAOStats=()=>{console.table(SS);return SS;};
       const hideList=(list,far,px,py,pz,fx,fy,fz,lim)=>{
         if(!list)return;
@@ -146,15 +154,29 @@ function setupFX(){
           else SS.keptTier0++;}
       };
       ssao.renderOverride=function(){
-        hiddenMeshes.length=0;SS.hiddenTier=SS.hiddenDepth=SS.keptTier0=0;
+        hiddenMeshes.length=0;SS.hiddenTier=SS.hiddenDepth=SS.hiddenStandalone=SS.keptTier0=0;
         const chunks=window.__brickChunks||(typeof extensionChunks!=='undefined'?extensionChunks:null);
         SS.chunks=chunks?chunks.size:-1;
         window.__aoSwapMaxTier=(chunks&&ssaoFadeOn)?SSAO_SKIP_TIER-1:1;   // sans tri fiable, on garde l'échange d'origine (niveaux 0 et 1)
+        const e=cam.matrixWorld.elements,fx=-e[8],fy=-e[9],fz=-e[10],px=e[12],py=e[13],pz=e[14],lim=ssaoFadeOn?SSAO_CULL_DEPTH():Infinity;
+        standaloneCull.px=px;standaloneCull.py=py;standaloneCull.pz=pz;standaloneCull.fx=fx;standaloneCull.fy=fy;standaloneCull.fz=fz;standaloneCull.lim=lim;
+        // zones lointaines regroupées (core.js) : exclues de la passe de normales, comme leurs chunks
+        if(window.__brickFarRegions)for(const r of window.__brickFarRegions.values())if(r.mesh&&r.mesh.visible){r.mesh.visible=false;hiddenMeshes.push(r.mesh);}
         if(chunks){
-          const e=cam.matrixWorld.elements,fx=-e[8],fy=-e[9],fz=-e[10],px=e[12],py=e[13],pz=e[14],lim=ssaoFadeOn?SSAO_CULL_DEPTH():Infinity;
           for(const c of chunks.values()){
             if(c.tier>=SSAO_SKIP_TIER){hideList(c.meshes,true);if(ssaoFadeOn)hideList(c.batches,true);}
             else if(ssaoFadeOn){hideList(c.meshes,false,px,py,pz,fx,fy,fz,lim);hideList(c.batches,false,px,py,pz,fx,fy,fz,lim);}
+          }
+        }
+        // Le fondu du SSAO vaut zéro au-delà de lim. Appliquer le même test aux
+        // objets hors chunks (assemblages et trafic) évite de les redessiner dans
+        // la passe de normales, tout en les gardant intacts dans l'image principale.
+        if(ssaoFadeOn&&chunks){
+          const roots=scene.children;
+          for(let i=0;i<roots.length;i++){
+            const root=roots[i],ud=root.userData||{};
+            if(!root.visible||root.isLight||ud.__brickChunkRoot||ud.__brickChunkObject)continue;
+            root.traverse(cullStandalone);
           }
         }
         if(typeof aoNormalPassSwap==='function')aoNormalPassSwap();   // pièces instanciées en variante légère pendant cette passe seulement (voir core.js)
@@ -186,12 +208,19 @@ function setupFX(){
       const baseSetSize=ssao.setSize.bind(ssao);
       ssao.setSize=function(w,h){baseSetSize(Math.max(1,Math.ceil(w/2)),Math.max(1,Math.ceil(h/2)));this.beautyRenderTarget.setSize(w,h);this.width=w;this.height=h;};
     }
+    // Anti-aliasing matériel (MSAA 4x) de l'image de base : avec le compositeur, l'option « antialias » du renderer ne lisse pas la scène.
+    const beauty=ssao.beautyRenderTarget;
+    if(window.__brickAA===true&&renderer.capabilities.isWebGL2&&THREE.WebGLMultisampleRenderTarget&&beauty&&!beauty.depthTexture){
+      const msaa=new THREE.WebGLMultisampleRenderTarget(beauty.width,beauty.height,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,format:THREE.RGBAFormat});
+      msaa.samples=4;beauty.dispose();ssao.beautyRenderTarget=msaa;
+    }
     // Passe de secours : sur une machine trop lente on retire d'abord le SSAO seul (étalonnage, bloom et FXAA restent : l'image
     // garde ses couleurs) ; avant, on coupait TOUS les effets d'un coup, ce qui changeait complètement l'image.
     const sceneFallback=new THREE.RenderPass(scene,cam);sceneFallback.enabled=false;
     composer.addPass(sceneFallback);
     composer.addPass(ssao);
     fxApi={stage:0,set(n){this.stage=n;ssao.enabled=n===0;sceneFallback.enabled=n>=1;}};
+    if(!SSAO_AUTORISE)fxApi.set(1);
 
     // Étalonnage final : épaule douce sur le canal le plus fort (la teinte est conservée, contrairement à l'ACES par canal qui
     // désaturait), gamma, saturation, léger contraste en S, ombres froides / lumières chaudes, vignettage discret.
@@ -219,7 +248,7 @@ gl_FragColor=vec4(clamp(c,0.,1.),1.);}`});
 
     // Bloom conservé avec ses réglages d'origine : il n'était pas nécessaire
     // de le supprimer pour corriger le décalage de la passe SSAO.
-    bloomPass=new THREE.UnrealBloomPass(new THREE.Vector2(Math.ceil(innerWidth/2),Math.ceil(innerHeight/2)),.17,.55,.86);
+    bloomPass=new THREE.UnrealBloomPass(new THREE.Vector2(Math.ceil(innerWidth/2),Math.ceil(innerHeight/2)),.17,.55,.96);
     composer.addPass(bloomPass);
     fxaa=new THREE.ShaderPass(THREE.FXAAShader);
     composer.addPass(fxaa);
@@ -228,7 +257,7 @@ gl_FragColor=vec4(clamp(c,0.,1.),1.);}`});
     composer=null;
     window.__brickSSAONormalMaterial=null;
   }
-  window.__brickRecreateFX=function(){setupFX();};   // recréer le compositeur (nouveau renderer, nouveaux rendertargets) après un changement d'anti-aliasing
+  window.__brickRecreateFX=function(){setupFX();resize();};   // recréer le compositeur (nouveau renderer, nouveaux rendertargets) après un changement d'anti-aliasing
 }
 function resize(ratioChanged){   // ratioChanged : composer.setPixelRatio redimensionne déjà les cibles (avant : deux réallocations à chaque ajustement)
   renderer.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();
@@ -299,7 +328,7 @@ async function restoreWorldSave(){
     if(latest&&latest.seed===(typeof data.seed==='number'?data.seed:null)&&[latest.x,latest.y,latest.z].every(Number.isFinite))data.player={x:latest.x,y:latest.y,z:latest.z,heading:latest.heading};
   }catch(e){}
   try{
-    if(Number.isFinite(data.seed))generateWorld(data.seed);
+    if(Number.isFinite(data.seed)){bootStage(.6,'Création du relief et des villes');await bootPaint();generateWorld(data.seed);}
     // Le joueur est placé (et figé, voir la boucle) dès que le bon monde existe : plus de passage par un spawn aléatoire.
     if(data.player&&[data.player.x,data.player.y,data.player.z].every(Number.isFinite)){
       pl.x=data.player.x;pl.y=data.player.y;pl.z=data.player.z;pl.vy=0;if(Number.isFinite(data.player.heading))pl.heading=data.player.heading;
@@ -310,6 +339,7 @@ async function restoreWorldSave(){
     if(Array.isArray(data.parts)){
       // Chaque pièce est chargée isolément : un fichier .dat manquant n'interrompt plus la restauration. Les pièces non
       // chargées sont gardées (orphanSpecs) et réécrites à chaque sauvegarde, au lieu d'être effacées.
+      bootStage(.8,'Reconstruction de tes constructions ('+data.parts.length+' pièces)');await bootPaint();
       BrickBuilder.holdSettle(true);   // pas de chute pendant que la structure se reconstruit
       try{
         await restoreParts(data.parts);
@@ -321,18 +351,18 @@ async function restoreWorldSave(){
   }catch(error){console.warn('[Sauvegarde] Restauration partielle :',error);}
 }
 if(window.BrickBuilder){
-  BrickBuilder.initialize().then(async()=>{await partsReady;await restoreWorldSave();worldSaveReady=true;window.__worldLoading=false;ui();saveWorldNow();})
-    .catch(error=>{console.error('Catalogue de construction indisponible :',error);typeOptions.textContent='Impossible de charger les pièces : '+error.message;
+  BrickBuilder.initialize().then(async()=>{window.__builderReady=true;bootStage(.35,'Chargement des pièces du monde');await partsReady;await restoreWorldSave();worldSaveReady=true;window.__worldLoading=false;ui();saveWorldNow();})
+    .catch(error=>{window.__trafficProgress={done:0,total:0};console.error('Catalogue de construction indisponible :',error);typeOptions.textContent='Impossible de charger les pièces : '+error.message;
       window.__worldLoading=false;if(!worldReady&&typeof startRandomWorld==='function')partsReady.then(()=>startRandomWorld()).catch(()=>{});});   // secours : jamais de page sans monde
 }
 window.addEventListener('beforeunload',saveWorldNow);
 window.addEventListener('pagehide',saveWorldNow);   // iOS / PWA : beforeunload n'est pas déclenché de façon fiable
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')saveWorldNow();});   // requestAnimationFrame s'arrête en arrière-plan : la sauvegarde périodique (2 s) aussi
-renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;   // mise à jour manuelle : rafraîchie une image sur deux ; le réglage « ombres » de gfx-settings.js la coupe ou la réduit
+renderer.shadowMap.autoUpdate=true;   // recalcul des ombres à chaque image pour suivre les animations sans saccades
 // Qualité FIXE (pas d'adaptatif qui floute l'écran)
   const PR_MAX=Math.min(devicePixelRatio,1.2);
   renderer.setPixelRatio(PR_MAX);
-  const SHADOW_SIZE=2048;
+  const SHADOW_SIZE=1536;
   function setShadowSize(n){
     const s=sun.shadow;if(s.mapSize.x===n)return;
     s.mapSize.set(n,n);
@@ -348,7 +378,7 @@ renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;   // mi
 // Le monde n'est plus généré qu'avec de vraies pièces LDraw (world-parts.js) : on attend leur chargement avant la première génération.
 const partsReady=window.WorldParts?WorldParts.ready():Promise.reject(new Error('world-parts.js non chargé'));
 function startRandomWorld(){generateWorld((Math.random()*2147483647)|0);syncExtensionChunks(true);}
-partsReady.then(()=>{if(initialSeed===null)startRandomWorld();})
+partsReady.then(async()=>{if(initialSeed===null){bootStage(.6,'Création du relief et des villes');await bootPaint();startRandomWorld();}})
   .catch(error=>{window.__worldLoading=false;console.error('[Monde] Pièces LDraw indisponibles, monde non généré :',error);const el=document.getElementById('seed');if(el)el.textContent='Pièces LDraw introuvables : lancer node tools/fetch-parts.mjs';});
 const vel={x:0,z:0},lerpK=(r,dt)=>1-Math.exp(-r*dt);
 const characterDimensions=()=>window.getCharacterDimensions?window.getCharacterDimensions():{height:4.9,offset:0};
@@ -454,6 +484,7 @@ function doAttack(){
   const fx=fig.rotation.y,ax=pl.x+Math.sin(fx)*1.45,az=pl.z+Math.cos(fx)*1.45;
   let hit=false;
   if(window.NPCs&&typeof NPCs.damageAt==='function')hit=NPCs.damageAt(ax,az,1,2.25);
+  if(window.Animals&&Animals.damageAt(ax,az,1,2.25))hit=true;
   if(window.BrickNetwork&&typeof BrickNetwork.attack==='function')BrickNetwork.attack(pl.x,pl.z,fx);
   if(hit&&typeof puff==='function')puff(3,1.4,1);
 }
@@ -536,24 +567,78 @@ window.perfReport=function(){
   console.log('[Perf] appels de dessin (dernière passe) :',i.render.calls,'· triangles :',i.render.triangles,'· géométries :',i.memory.geometries,'· textures :',i.memory.textures,'· programmes :',i.programs?i.programs.length:'?');
   console.table(tiers);return {calls:i.render.calls,triangles:i.render.triangles,tiers};
 };
+// Cache des pièces et bibliothèques entre deux parties (voir sw.js ; localhost ou https seulement).
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(e=>console.warn('[Cache] indisponible :',e.message));
+
+// ---------- Chargement ----------
+// Pas de menu : le jeu s'affiche tout de suite. Le joueur reste en place (caméra libre) tant que le sol proche n'est pas prêt,
+// et un petit indicateur discret montre le travail qui continue en fond.
+const BOOT={hold:true,busy:true,start:performance.now(),ui:0,max:0,shown:0,key:null,pos:null,view:new THREE.Vector3(),el:document.createElement('div')};
+window.__bootLoading=true;
+const bootCss=document.createElement('style');
+bootCss.textContent='#loadPill{position:fixed;left:50%;top:calc(env(safe-area-inset-top,0px) + 8px);transform:translateX(-50%);z-index:9998;display:flex;align-items:center;gap:8px;padding:5px 12px 5px 8px;border-radius:99px;background:#14202ecc;color:#fff;font:12px system-ui,sans-serif;white-space:nowrap;pointer-events:none;transition:opacity .6s}#loadPill i{width:10px;height:10px;border-radius:50%;border:3px solid #ffcf3344;border-top-color:#ffcf33;animation:loadSpin .8s linear infinite}@keyframes loadSpin{to{transform:rotate(360deg)}}';
+BOOT.el.id='loadPill';BOOT.el.setAttribute('role','status');
+BOOT.el.innerHTML='<i></i><span>Chargement des pièces…</span>';
+document.head.append(bootCss);document.body.append(BOOT.el);
+function bootText(t){const el=BOOT.el.lastChild;if(el.textContent!==t)el.textContent=t;}
+function bootUpdate(){
+  const now=performance.now();if(now-BOOT.ui<250)return;BOOT.ui=now;
+  const jobs=chunkQueue.concat(objectQueue,decorQueue),view=cam.getWorldDirection(BOOT.view);view.y=0;const len=Math.hypot(view.x,view.z)||1;
+  const near=jobs.filter(j=>{const c=j.chunk||j;return c.tier<2&&chunkPropsInView(c,view.x/len,view.z/len);}).length;
+  const ready=worldReady&&!window.__worldLoading&&extensionChunks.size>0;
+  const close=jobs.some(j=>{const c=j.chunk||j;return c.tier<1&&chunkPropsInView(c,view.x/len,view.z/len);});
+  if(BOOT.hold&&ready&&(!close||now-BOOT.start>45000)){
+    const floor=ground(pl.x,pl.y,pl.z);
+    if(Number.isFinite(floor)&&pl.y<floor+.08)pl.y=floor+.08;
+    pl.vy=0;BOOT.pos=[pl.x,pl.y,pl.z];BOOT.hold=false;
+  }
+  window.__bootLoading=BOOT.hold;
+  if(BOOT.busy){
+    BOOT.max=Math.max(BOOT.max,near);
+    if(ready&&!near)BOOT.busy=false;   // les voitures arrivent en fond : elles ne retiennent pas le chargement
+    BOOT.shown=ready&&!near?100:Math.max(BOOT.shown,ready&&BOOT.max?Math.floor(100*(1-Math.min(BOOT.max,near)/BOOT.max)):0);
+    bootText(BOOT.hold?(window.__bootText||'Chargement des pièces')+'…':'Le monde se construit… '+BOOT.shown+' %');
+  }
+  if(!BOOT.busy){BOOT.el.style.opacity=0;}   // indicateur réservé au démarrage
+}
+function bootStage(p,text){window.__bootText=text;bootText(text+'…');}
+function bootPaint(){return new Promise(r=>requestAnimationFrame(()=>setTimeout(r,0)));}   // laisse l'indicateur s'afficher avant un long calcul
+function streamBudget(dt){
+  bootUpdate();
+  if(BOOT.hold)return 14;   // joueur en attente : on avance vite, la caméra reste fluide
+  const moving=Math.hypot(vel.x,vel.z)>1;
+  if(BOOT.busy)return moving?6:14;   // chargement initial : finir vite, même si les images ralentissent
+  if(dt>.045)return 4;
+  return moving?2:5;
+}
+// Garde le joueur en place tant que le sol n'est pas prêt (nouvelle capture quand le monde vient d'être généré).
+function bootFreeze(){
+  if(!BOOT.hold)return;
+  if(BOOT.key!==worldReady){BOOT.key=worldReady;BOOT.pos=[pl.x,pl.y,pl.z];}
+  if(!window.__worldLoading){pl.x=BOOT.pos[0];pl.y=BOOT.pos[1];pl.z=BOOT.pos[2];}
+  pl.vy=0;vel.x=vel.z=0;
+}
+const headBrickScratch=[];
 (function loop(){
   requestAnimationFrame(loop);const rawDt=clock.getDelta(),dt=Math.min(.05,rawDt);
   if(window.__worldLoading&&window.__loadPos){pl.x=__loadPos.x;pl.y=__loadPos.y;pl.z=__loadPos.z;pl.vy=0;vel.x=vel.z=0;}
+  bootFreeze();
 ST.t+=dt;perfEma+=(Math.min(.2,rawDt)-perfEma)*.04;worldSaveClock+=dt;if(worldSaveClock>=2){worldSaveClock=0;saveWorldNow();}
 attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt);
   if(window.BrickBuilder&&typeof BrickBuilder.updatePhysics==='function')BrickBuilder.updatePhysics(dt);
   if(window.VehicleSystem)VehicleSystem.update(dt);
 
   if(camKey.up)pitch=Math.max(CAM_PITCH_MIN,pitch-1.6*dt);if(camKey.down)pitch=Math.min(CAM_PITCH_MAX,pitch+1.6*dt);   // Page ↑ : camera vers le bas (regard relevé) · Page ↓ : caméra vers le haut (regard vers le sol)
-  if(window.touchInput&&touchInput.look){yaw-=touchInput.lx*2.6*dt;pitch=Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,pitch+touchInput.ly*1.5*dt));}   // joystick droit : caméra
+  if(window.touchInput&&touchInput.look){yaw-=touchInput.lx*2.6*dt;pitch=Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,pitch+touchInput.ly*1.5*dt));}   // joystick tactile droit : caméra
+  const GP=window.GamepadState;if(GP&&GP.connected){yaw-=GP.lookX*2.6*dt;pitch=Math.max(CAM_PITCH_MIN,Math.min(CAM_PITCH_MAX,pitch+GP.lookY*1.5*dt));}
   if(window.Shooter)Shooter.update(dt);
   const aiming=!!(window.Shooter&&Shooter.active),aimS=window.Shooter?Shooter.k:0;
   let ix=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0), iz=(k.z||k.w||k.arrowup?1:0)-(k.s||k.arrowdown?1:0);
-  if(window.VehicleSystem&&VehicleSystem.isDriving())ix=iz=0;
-  const TI=window.touchInput,ta=!!(TI&&TI.active);if(ta){ix=TI.x;iz=TI.z;}if(window.VehicleSystem&&VehicleSystem.isDriving())ix=iz=0;   // joystick gauche : déplacement analogique
+  if((window.VehicleSystem&&VehicleSystem.isDriving()||window.Animals&&Animals.isRiding()))ix=iz=0;
+  const TI=window.touchInput,ta=!!(TI&&TI.active);if(ta){ix=TI.x;iz=TI.z;}if(GP&&GP.connected&&Math.hypot(GP.moveX,GP.moveY)>.18){ix=GP.moveX;iz=-GP.moveY;}if((window.VehicleSystem&&VehicleSystem.isDriving()||window.Animals&&Animals.isRiding()))ix=iz=0;   // joystick gauche : déplacement analogique
   const sy=Math.sin(yaw),cy=Math.cos(yaw);
   let mx=-sy*iz+cy*ix, mz=-cy*iz-sy*ix;const il=Math.hypot(mx,mz);if(il>0){mx/=il;mz/=il;}
-  const run=!!k.shift||(ta&&TI.run), maxV=!ST.dead&&il>0?(run?11:6.8)*(ta?Math.min(1,il/.8):1):0, y0=pl.y;
+  const run=!!k.shift||(ta&&TI.run)||(GP&&GP.connected&&GP.run), maxV=!ST.dead&&il>0?(run?11:6.8)*(ta?Math.min(1,il/.8):1):0, y0=pl.y;
   let g=ground(pl.x,pl.y,pl.z);
   const grounded=pl.y<=g+.02&&pl.vy<=0;
   ST.coyote=grounded?.1:ST.coyote-dt;
@@ -564,13 +649,13 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   const nz=pl.z+vel.z*dt;if(!blocked(pl.x,pl.y,nz))pl.z=nz;else vel.z=0;
   g=ground(pl.x,pl.y,pl.z);
   // saut : tampon d'appui, coyote time, hauteur variable
-  const jd=!(window.VehicleSystem&&VehicleSystem.isDriving())&&!ST.dead&&!!k[' '];if(jd&&!ST.held)ST.buf=.12;ST.held=jd;ST.buf-=dt;
+  const jd=!((window.VehicleSystem&&VehicleSystem.isDriving()||window.Animals&&Animals.isRiding()))&&!ST.dead&&(!!k[' ']||!!(GP&&GP.connected&&GP.jump));if(jd&&!ST.held)ST.buf=.12;ST.held=jd;ST.buf-=dt;
   if(ST.buf>0&&ST.coyote>0){pl.vy=10.5;ST.buf=0;ST.coyote=0;ST.cut=false;puff(4,2.2,1.2);}
   if(!jd&&pl.vy>0&&!ST.cut){pl.vy*=.5;ST.cut=true;}
   if(ST.wasG&&pl.vy<=0&&g<pl.y&&pl.y-g<=STEP+.01)pl.y=g;                                          // descente de marche : on reste collé au sol
   pl.vy-=(pl.vy>0?26:40)*dt;pl.vy=Math.max(pl.vy,-34);pl.y+=pl.vy*dt;
    const _cd=characterDimensions();const characterHeight=_cd.height;
-  if(pl.vy>0&&bricksNear(pl.x-R,pl.z-R,pl.x+R,pl.z+R).some(b=>pl.x+R>b.x-b.w/2&&pl.x-R<b.x+b.w/2&&pl.z+R>b.z-b.d/2&&pl.z-R<b.z+b.d/2&&b.y>=pl.y+characterHeight-.4&&b.y<pl.y+characterHeight-.1+pl.vy*dt))pl.vy=0;
+  if(pl.vy>0){const candidates=bricksNear(pl.x-R,pl.z-R,pl.x+R,pl.z+R,headBrickScratch);for(let i=0;i<candidates.length;i++){const b=candidates[i];if(pl.x+R>b.x-b.w/2&&pl.x-R<b.x+b.w/2&&pl.z+R>b.z-b.d/2&&pl.z-R<b.z+b.d/2&&b.y>=pl.y+characterHeight-.4&&b.y<pl.y+characterHeight-.1+pl.vy*dt){pl.vy=0;break;}}}
   let hit=0;if(pl.y<=g){hit=-pl.vy;pl.y=g;pl.vy=0;}
   const onG=pl.y<=g+.02;
   if(hit>6){ST.sq=-Math.min(.2,hit*.012);ST.shake=Math.min(.12,hit*.004);puff(hit>12?9:5,3,1.6);}
@@ -605,7 +690,7 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
     arms[0].rotation.set(carryX,0,-.10);
     arms[1].rotation.set(carryX,0,.10);
   }
-  if(typeof upperBody!=='undefined'&&!(window.VehicleSystem&&VehicleSystem.isDriving())){
+  if(typeof upperBody!=='undefined'&&!((window.VehicleSystem&&VehicleSystem.isDriving()||window.Animals&&Animals.isRiding()))){
     const punchTw=attackTime>0?Math.sin((1-attackTime/.28)*Math.PI)*.55:0;
     ST.twist=(ST.twist||0)+((-sw*.16*(1-A)*Math.min(1,sf)+punchTw)-(ST.twist||0))*lerpK(16,dt);
     upperBody.rotation.y=ST.twist;
@@ -626,6 +711,7 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   fig.scale.set(1-sc*.5,1+sc,1-sc*.5);
   fig.position.set(pl.x,pl.y+_cd.offset+ST.step+Math.abs(Math.sin(ST.phase))*.07*sf*(1-A),pl.z);
   if(window.VehicleSystem&&VehicleSystem.isDriving())VehicleSystem.applyDriverPose();
+  if(window.Animals)Animals.applyRiderPose(dt);
   if(window.Shooter)Shooter.poseGun();   // pistolet : repos dans la main ou calé sur la visée
   updateDeath(dt);
   if(!ST.dead){
@@ -717,10 +803,10 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   hemi.intensity=.2+(LOOK.hemi-.1)*daylight;
   hemi.color.setHSL(.57,.34,.66+daylight*.12).lerp(DAYFX.skyDusk,warm*.45).lerp(DAYFX.skyNight,nightK*.8);
   hemi.groundColor.copy(DAYFX.ground).lerp(DAYFX.groundDusk,warm*.4).multiplyScalar(1-nightK*.6);
-  fill.intensity=LOOK.fill*(1-nightK*.55);fill.color.set(0x9cc8ff).lerp(DAYFX.fillDusk,warm*.6);
+  fill.intensity=LOOK.fill*(1-nightK*.55);fill.color.set(0xdde9ff).lerp(DAYFX.fillDusk,warm*.6);
   // brume = couleur de l'horizon du ciel (chaude à l'heure dorée, bleu nuit la nuit) : aucune cassure à l'horizon
   scene.fog.color.set(LOOK.fogDay).lerp(DAYFX.fogWarm,warm*.5).convertSRGBToLinear().lerp(DAYFX.fogNight,nightK*.94);
-  skyMat.uniforms.sun.value.set(cA,sA,.25).normalize();skyMat.uniforms.night.value=nightK;skyMat.uniforms.warm.value=warm;skyMesh.position.copy(cam.position);
+  skyMat.uniforms.sun.value.set(cA,sA,.25).normalize();skyMat.uniforms.night.value=nightK;skyMat.uniforms.warm.value=warm;// Le ciel est rendu en direction de caméra (sans translation) : aucune poursuite de position, donc aucun saut/parallaxe.
   skyMat.uniforms.time.value=ST.t;   // dérive des nuages procéduraux (shader du ciel)
   if(gradePass){                     // éblouissement du soleil, heure dorée et nuit dans l'étalonnage final
     const u=gradePass.uniforms;cam.updateMatrixWorld();
@@ -751,25 +837,27 @@ attackCooldown=Math.max(0,attackCooldown-dt);attackTime=Math.max(0,attackTime-dt
   // Streaming anti-saccades : ne lance aucun travail de chunk après une image déjà lente ;
   // réduit le budget sur les images intermédiaires et laisse au plus 1 étape lourde sur les images rapides.
   // Un chunk reste indivisible, mais on évite d'enchaîner terrain + objets + décor dans la même image.
-  processChunkQueue(dt>.028?0:(dt>.020?1.2:2.2));
+  processChunkQueue(streamBudget(dt));
   updateGhost();
   moneyUpdate(dt);
-  if(window.NPCs&&!window.__worldLoading){const streamingBusy=chunkQueue.length>25||objectQueue.length>0||decorQueue.length>0||disposeQueue.length>0;NPCs.update(dt,streamingBusy);}   // simulation PNJ continue pendant le streaming ; apparitions et pathfinding sont différés
-  frameN++;if((frameN&3)===0)updateStudVisibility();
+  if(window.NPCs&&!window.__worldLoading){const streamingBusy=!!window.__bootLoading;NPCs.update(dt,streamingBusy);}
+  if(window.Animals&&!window.__worldLoading)Animals.update(dt);   // simulation PNJ continue pendant le streaming ; apparitions et pathfinding sont différés
+  frameN++;
+  if((frameN&3)===0)updateStudVisibility();
   updateChunkFrustumVisibility();
-  // Les ombres dynamiques sont rafraîchies une image sur deux : la passe ne bloque plus chaque image.
-  if((frameN&1)===0)renderer.shadowMap.needsUpdate=true;
   // PERF : scene.updateMatrixWorld() visitait ~3 000 objets statiques par image pour ne rien faire (matrixAutoUpdate=false, aucun changement en attente).
   // On ne descend que dans les objets qui peuvent changer : même résultat, sans le parcours.
   if(scene.matrixWorldNeedsUpdate||scene.matrixAutoUpdate)scene.updateMatrixWorld();
   else{const ch=scene.children;for(let i=0;i<ch.length;i++){const o=ch[i];if(o.visible&&(o.matrixAutoUpdate||o.matrixWorldNeedsUpdate||(o.children.length&&!o.userData.__brickChunkRoot)))o.updateMatrixWorld(false);}}
   sceneMatricesFresh=true;   // unique mise à jour des matrices pour le rendu principal (voir core.js)
+  if(!SSAO_AUTORISE&&fxApi&&fxApi.stage===0)fxApi.set(1);
   if(composer&&useFX){
     try{composer.render(dt);}catch(e){composer=null;ui();renderer.render(scene,cam);}
     // Machine lente (moyenne lissée sous ~28 i/s pendant plus de 1,2 s après le démarrage, hors chargement) : d'abord on retire le SSAO seul, puis, si
     // cela ne suffit pas, tous les effets. Une machine rapide ne passe jamais ici. Réactiver « effets » repart du niveau complet.
-    if(gfxAuto&&ST.t>1.5&&!window.__worldLoading){
-      perfSlow=perfEma>.036?perfSlow+rawDt:Math.max(0,perfSlow-rawDt*2);
+    if(gfxAuto&&ST.t>1.5&&!window.__worldLoading&&!BOOT.busy&&chunkQueue.length+objectQueue.length+decorQueue.length+interiorQueue.length<20){
+      perfSlow=perfEma>(fxApi&&fxApi.stage===0?.022:.036)?   // SSAO gardé tant que le jeu tient environ 45 i/s
+        perfSlow+rawDt:Math.max(0,perfSlow-rawDt*2);
       if(perfSlow>1.2){
         perfSlow=0;perfEma=.025;
         if(fxApi&&fxApi.stage===0){fxApi.set(1);if(window.GFX)GFX.sync();console.info('[Rendu] machine lente : SSAO retiré (étalonnage conservé).');}

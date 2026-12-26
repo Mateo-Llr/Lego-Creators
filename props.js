@@ -69,6 +69,21 @@
   function resolve(slot,variant,style){let n=variant[slot]||slot;if(style&&style[n])n=style[n];return hex(n);}   // emplacement → variante → style de la maison → nom BrickLink
   // Pose un asset : (X,Z) = coin nord-ouest de l'empreinte tournée de f quarts de tour ; wr convertit un pavé en coin monde
   function emitAsset(ctx,a,variant,style,f,X,Z,wr,baseY,lift){
+    // LOD distant/horizon : un seul volume de silhouette par prop, fusionné ensuite
+    // avec le chunk. Les assets détaillés restent inchangés à proximité.
+    if(ctx.tier>=3||(ctx.tier>=1&&a.indoor)){   // le mobilier urbain garde sa forme jusqu'au niveau « far » (simplifiée par world-assets.js)
+      const parts=a.external&&a.external.asset&&a.external.asset.parts||[];
+      let h=ctx.env.H*2,col='Dark Bluish Gray';
+      for(const p of parts){
+        const ph=(Number(p.y)||0)+(Number(p.h)||ctx.env.H)*(Math.max(1,Number(p.repeat)||1));
+        if(ph>h)h=ph;
+        if(p.color&&!String(p.color).startsWith('@'))col=p.color;
+      }
+      h=Math.max(ctx.env.P,Math.min(h,ctx.env.H*10));
+      const r=footRot(a,f),w=r[0],d=r[1],q=wr(X,Z,w,d);   // empreinte tournée comme à courte distance
+      ctx.put(w,d,h,q[0]+w/2,baseY,q[1]+d/2,resolve(col,variant,style));
+      return;
+    }
     const specs=a.external.asset.specs,wa=window.BrickWorldAssets;
     if(a.indoor){
       const y=a.flat?0:lift||0;
@@ -326,18 +341,51 @@
     return out;
   }
   const rectsHit=(a,b)=>a[0]<b[0]+b[2]&&a[0]+a[2]>b[0]&&a[1]<b[1]+b[3]&&a[1]+a[3]>b[1];
-  function doorBlocked(env,c,x0,z0,w,d){   // le rectangle (en cases) est-il devant la porte d'un bâtiment voisin ?
+  // Mobilier de rue d'une ville, calculé une fois : [objet, x, z, face] relatifs au centre, espacés globalement.
+  const furnitureCache=new WeakMap();
+  function furniture(graph,hash){
+    let list=furnitureCache.get(graph);if(list)return list;
+    list=[];const cells=new Map();
+    const face=(x,z)=>Math.abs(z)>Math.abs(x)?(z>0?2:0):(x>0?1:3);
+    const add=(id,x,z,f,gap)=>{
+      const i=Math.floor(x/64),j=Math.floor(z/64);
+      for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(const o of cells.get((i+a)*4096+j+b)||[]){
+        const need=id==='street_lamp'&&o[0]===id?48:gap;if(Math.hypot(o[1]-x,o[2]-z)<need)return;}
+      const item=[id,x,z,f],k=i*4096+j;list.push(item);if(!cells.has(k))cells.set(k,[]);cells.get(k).push(item);
+    };
+    const arms=n=>[...n.next].map(m=>{const l=Math.hypot(m.x-n.x,m.y-n.y);return [(m.x-n.x)/l,(m.y-n.y)/l,l,m];});
+    for(const n of graph){   // carrefours d'abord : feux, puis une borne d'incendie
+      if(n.next.size<3)continue;
+      const all=arms(n);
+      if(n.ch>=15)for(const [vx,vz] of all)add('traffic_light',n.x+vx*(n.ch+6)+vz*(n.ch+3),n.y+vz*(n.ch+6)-vx*(n.ch+3),face(vx,vz),16);
+      const [vx,vz]=all[0];add('hydrant',n.x+vx*(n.ch+14)-vz*(n.ch+4),n.y+vz*(n.ch+14)+vx*(n.ch+4),face(-vz,vx),10);
+    }
+    const EXTRA=['bench','bench','bench','trash_bin','trash_bin','trash_bin','planter','mailbox','street_tree','street_tree'];
+    for(const n of graph)for(const [vx,vz,l,m] of arms(n)){
+      if(m.x<n.x||(m.x===n.x&&m.y<n.y))continue;   // chaque tronçon une seule fois
+      for(let t=0;t<l;t+=8){
+        const q=Math.round((n.x*vx+n.y*vz+t)/8),r=(q%8+8)%8;if(r!==0&&r!==4)continue;
+        const x=n.x+vx*t,z=n.y+vz*t,h=hash(Math.round(x),Math.round(z),3300),s=r===0?((q&8)?1:-1):(h<.5?1:-1),nx=-vz*s,nz=vx*s;
+        if(r===0)add('street_lamp',x+nx*(n.ch+4),z+nz*(n.ch+4),face(nx,nz),12);
+        else if(h*7%1<.6){const id=EXTRA[Math.floor(h*97%1*EXTRA.length)],off=n.ch+5+Math.floor(h*31%1*4);add(id,x+nx*off,z+nz*off,face(nx,nz),18);}
+      }
+    }
+    furnitureCache.set(graph,list);return list;
+  }
+
+  function doorBlocked(env,c,x0,z0,w,d,lotsAt){   // le rectangle (en cases) est-il devant la porte d'un bâtiment voisin ?
     const P=env.pitch,cix=c.cx+env.HALF,ciz=c.cz+env.HALF,r=[x0,z0,w,d];
     const bi0=Math.floor((x0-12-cix)/P),bi1=Math.floor((x0+w+12-cix)/P),bj0=Math.floor((z0-12-ciz)/P),bj1=Math.floor((z0+d+12-ciz)/P);
-    for(let bj=bj0;bj<=bj1;bj++)for(let bi=bi0;bi<=bi1;bi++)for(const l of env.lots(c,bi,bj)){
-      const xc=l.x0+(l.w>>1),zf=l.doorSouth?l.z0+l.d:l.z0;
+    for(let bj=bj0;bj<=bj1;bj++)for(let bi=bi0;bi<=bi1;bi++)for(const l of lotsAt(bi,bj)){
+      const xc=l.x0+(l.door??(l.w>>1)),zf=l.doorSouth?l.z0+l.d:l.z0;
       if(rectsHit(r,[xc-7,l.doorSouth?zf-1:zf-12,14,13]))return true;
     }
     return false;
   }
-  function cityDecor(env,c,cx,cz,tier,put){
+  function* cityDecor(env,c,cx,cz,tier,put){
     const HALF=env.HALF,PI=env.pitch,HW=env.hw,CH=env.ch,CS=env.CS,B=env.block,Pl=env.P;
     const cix=c.cx+HALF,ciz=c.cz+HALF,sx=cx*CS,sz=cz*CS,ctx={put,env,tc:GTC(),tier},baseY=env.level*Pl,walkY=(env.walk===undefined?env.level:env.walk)*Pl;
+    const lotCache=new Map(),lotsAt=(bi,bj)=>{const key=bi+','+bj;let lots=lotCache.get(key);if(!lots){lots=env.lots(c,bi,bj);lotCache.set(key,lots);}return lots;};
     const wr=(x,z)=>[x-HALF,z-HALF];
     const own=(x,z,w,d)=>{const mx=x+w/2,mz=z+d/2;return mx>=sx&&mx<sx+CS&&mz>=sz&&mz<sz+CS;};
     const cellsOk=(x,z,w,d,fn)=>{for(let zz=z;zz<z+d;zz++)for(let xx=x;xx<x+w;xx++)if(!fn(xx,zz))return false;return true;};   // TOUTES les cases de l'empreinte (plus d'échantillons : un prop ne déborde plus du trottoir)
@@ -346,57 +394,58 @@
       if(!a)return null;
       const r=footRot(a,f),rw=r[0],rd=r[1];
       // Positions calculées sur la trame droite, puis déplacées avec la rue courbe.
-      const o=env.off(x0+rw/2-cix);x0+=env.off(z0+rd/2-ciz+o);z0+=o;
+      const s=env.shift(x0+rw/2-cix,z0+rd/2-ciz);x0+=Math.round(s[0]);z0+=Math.round(s[1]);
       const rect=[x0,z0,rw,rd];
       if(placed.some(p=>rectsHit(p,rect)))return null;
       if(!cellsOk(x0,z0,rw,rd,valid))return null;
-      if(doorBlocked(env,c,x0,z0,rw,rd))return null;
+      if(doorBlocked(env,c,x0,z0,rw,rd,lotsAt))return null;
       placed.push(rect);
-      // Les lumières ne s'allument que là où un poteau a réellement été posé.
-      if(a.id==='traffic_light'&&own(x0,z0,rw,rd))(window.BrickSignals=window.BrickSignals||new Set()).add(x0+','+z0);
-      if(own(x0,z0,rw,rd))emitAsset(ctx,a,variant,STREET_STYLE,f,x0,z0,wr,by===undefined?baseY:by,0);
+      if(own(x0,z0,rw,rd))emitAsset(ctx,a,variant,STREET_STYLE,f,x0,z0,wr,by===undefined?env.yAt(x0,z0):by,0);
       return rect;
     }
     const sidewalk=(ix,iz)=>env.sidewalk(ix,iz);
     const i0=Math.floor((sx-cix)/PI)-1,i1=Math.floor((sx+CS-cix)/PI)+1,j0=Math.floor((sz-ciz)/PI)-1,j1=Math.floor((sz+CS-ciz)/PI)+1;
     const hs=(a,b,k)=>Math.floor(env.hash(a*977+c.gx*31,b*1013+c.gz*17,k)*4294967295)>>>0;
-    for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++){
-      const u0=cix+i*PI,v0=ciz+j*PI,rnd=prng(hs(i,j,3100)),placed=[];
-      const pickV=a=>a&&a.pal[Math.floor(rnd()*a.pal.length)];
-      // ---- angles du carrefour : feu tricolore au bord du trottoir, borne d'incendie ou poubelle côté façade ----
-      for(const szn of[-1,1])for(const sxn of[-1,1]){
-        // Un feu par approche, face avant tournée vers les voitures qui arrivent (SE : sud, SO : ouest, NO : nord, NE : est).
-        const tl=propAsset('traffic_light'),tf=sxn>0?(szn>0?2:1):(szn>0?3:0),r=tl?footRot(tl,tf):[0,0];
-        tryPut(tl,sxn>0?u0+CH+2:u0-CH-2-r[0],szn>0?v0+CH+2:v0-CH-2-r[1],tf,pickV(tl),sidewalk,placed,walkY);
-        const a=pickW(streetPool('corner'),rnd()),f=rnd()<.5?0:2,rr=a?footRot(a,f):[0,0];
-        tryPut(a,sxn>0?u0+HW-rr[0]:u0-HW,szn>0?v0+HW-rr[1]:v0-HW,f,pickV(a),sidewalk,placed,walkY);
-      }
-      // ---- les deux rues qui partent de ce carrefour (vers l'est : axe x ; vers le sud : axe z), côtés nord/ouest (−1) et sud/est (+1) ----
-      for(const axis of['x','z'])for(const s of[-1,1]){
-        const frontF=axis==='x'?(s>0?2:0):(s>0?1:3);               // face avant tournée vers la chaussée
-        const lampSlot=n=>((n+(s>0?1:0))&1)===0;
-        const shelterAt=rnd()<.22?1+Math.floor(rnd()*2):-1;
-        for(let n=0;n<4;n++){
-          const t=10+24*n+2*Math.floor(rnd()*2);                    // position le long de la rue (cases depuis le carrefour)
-          const put1=(a,lane)=>{                                    // lane : 'kerb' (bord de chaussée) ou 'wall' (côté façade)
-            if(!a)return null;
-            const f=frontF,r=footRot(a,f),rw=r[0],rd=r[1];let x0,z0;
-            if(axis==='x'){x0=u0+HW+t;z0=lane==='kerb'?(s>0?v0+CH+2:v0-CH-2-rd):(s>0?v0+HW-rd:v0-HW);}
-            else{z0=v0+HW+t;x0=lane==='kerb'?(s>0?u0+CH+2:u0-CH-2-rw):(s>0?u0+HW-rw:u0-HW);}
-            return tryPut(a,x0,z0,f,pickV(a),sidewalk,placed,walkY);
-          };
-          if(n===shelterAt){put1(propAsset('bus_shelter'),'wall');continue;}
-          if(lampSlot(n))put1(propAsset('street_lamp'),'kerb');
-          else{const k=pickW(streetPool('kerb','street_lamp'),rnd());if(rnd()<.4)put1(k,'kerb');}   // mobilier d'appoint : plus rare, pour des trottoirs lisibles
-          if(rnd()<.3){const w=pickW(streetPool('wall'),rnd());put1(w,'wall');}
+          // Mobilier posé le long des routes du plan de ville.
+      const rnd=prng(hs(Math.floor(sx/CS),Math.floor(sz/CS),3100)),placed=[],pickV=a=>a&&a.pal[Math.floor(rnd()*a.pal.length)];
+      const putAt=(a,x,z,f)=>{if(!a||x<sx-12||x>=sx+CS+12||z<sz-12||z>=sz+CS+12)return;const r=footRot(a,f),px=Math.round(x-r[0]/2),pz=Math.round(z-r[1]/2);
+        for(let i=-1;i<=r[0];i++)for(let j=-1;j<=r[1];j++)if(!sidewalk(px+i,pz+j))return;
+        tryPut(a,px,pz,f,pickV(a),sidewalk,placed,walkY);};
+      const face=(x,z)=>Math.abs(z)>Math.abs(x)?(z>0?2:0):(x>0?1:3);
+      // Mobilier d'appoint : rare, adossé à un mur latéral d'un bâtiment (jamais côté porte), tourné vers l'extérieur.
+      // Au plus un petit ensemble par bâtiment, sur environ un bâtiment sur six.
+      for(let bj=Math.floor((sz-ciz)/PI);bj<=Math.floor((sz+CS-ciz)/PI);bj++)
+        for(let bi=Math.floor((sx-cix)/PI);bi<=Math.floor((sx+CS-cix)/PI);bi++){
+          for(const l of lotsAt(bi,bj)){
+            if(l.x0>sx+CS+8||l.x0+l.w<sx-8||l.z0>sz+CS||l.z0+l.d<sz)continue;
+            const r=prng(hs(l.x0,l.z0,3200));
+            if(r()>.25)continue;
+            const west=r()<.5,f=west?1:3,set=r()<.6?['bench','trash_bin']:['planter','planter'];
+            let z=l.z0+6+Math.floor(r()*Math.max(1,l.d-24));
+            for(const id of set){
+              const a=propAsset(id);if(!a)continue;
+              const fr=footRot(a,f);
+              putAt(a,west?l.x0-1-fr[0]/2:l.x0+l.w+1+fr[0]/2,z+fr[1]/2,f);
+              z+=fr[1]+1;
+            }
+            yield;
+          }
         }
+      let done=0;
+      for(const [id,u,v,f] of furniture(env.graph(c),env.hash)){
+        const x=cix+u,z=ciz+v;
+        if(x<sx-12||x>=sx+CS+12||z<sz-12||z>=sz+CS+12)continue;
+        putAt(propAsset(id),x,z,f);
+        if(++done%4===0)yield;
       }
-    }
     // ---- îlots : parcs et jardins (hors des bâtiments, des trottoirs et des routes) ----
     const bi0=Math.floor((sx-cix)/PI)-1,bi1=Math.floor((sx+CS-cix)/PI)+1,bj0=Math.floor((sz-ciz)/PI)-1,bj1=Math.floor((sz+CS-ciz)/PI)+1;
     for(let bj=bj0;bj<=bj1;bj++)for(let bi=bi0;bi<=bi1;bi++){
-      const lots=env.lots(c,bi,bj),park=lots.length===0&&lots.pattern==='park';
+      const lots=lotsAt(bi,bj),park=lots.length===0&&lots.pattern==='park';
       if(!park&&!lots.length)continue;
+      const sample=prng(hs(bi,bj,3250));
+      const keep=tier>=3?.05:tier===2?.16:tier===1?.5:1;
+      if(sample()>keep)continue;
       const bx=cix+bi*PI+HW,bz=ciz+bj*PI+HW,rnd=prng(hs(bi,bj,3200)),placed=[];
       const ground=(ix,iz)=>env.ground(c,ix,iz);
       const hit=r=>lots.some(l=>rectsHit([r[0]-2,r[1]-2,r[2]+4,r[3]+4],[l.x0,l.z0,l.w,l.d]));
@@ -410,11 +459,13 @@
       if(park){
         const fo=propAsset('fountain');if(fo)put2(fo,bx+((B-fo.foot[0])>>1),bz+((B-fo.foot[1])>>1),0);
         const zone=outdoorPool('park');
-        for(let q=0;zone.length&&q<46;q++){const a=pickW(zone,rnd()),f=Math.floor(rnd()*4),r=footRot(a,f);put2(a,bx+1+Math.floor(rnd()*(B-2-r[0])),bz+1+Math.floor(rnd()*(B-2-r[1])),f);}
+        for(let q=0;zone.length&&q<46;q++){const a=pickW(zone,rnd()),f=Math.floor(rnd()*4),r=footRot(a,f);put2(a,bx+1+Math.floor(rnd()*(B-2-r[0])),bz+1+Math.floor(rnd()*(B-2-r[1])),f);if((q&3)===3)yield;}
       }else{
         const tries=lots.pattern==='houses'||lots.pattern==='row'?16:9,zone=outdoorPool('garden');
-        for(let q=0;zone.length&&q<tries;q++){const a=pickW(zone,rnd()),f=Math.floor(rnd()*4),r=footRot(a,f);put2(a,bx+1+Math.floor(rnd()*(B-2-r[0])),bz+1+Math.floor(rnd()*(B-2-r[1])),f);}
+        for(let q=0;zone.length&&q<tries;q++){const a=pickW(zone,rnd()),f=Math.floor(rnd()*4),r=footRot(a,f);put2(a,bx+1+Math.floor(rnd()*(B-2-r[0])),bz+1+Math.floor(rnd()*(B-2-r[1])),f);if((q&3)===3)yield;}
       }
+      // Un îlot par tranche, sans retirer ni simplifier aucun élément.
+      yield;
     }
   }
   // Pose un asset isolé (outil, essais, constructions du joueur) : coordonnées monde, y = hauteur du sol

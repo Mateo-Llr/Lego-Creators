@@ -10,7 +10,7 @@ if(typeof THREE==='undefined'||typeof scene==='undefined'||typeof ground!=='func
 // joueur et apparaissait presque sous ses yeux. Désormais : tirage UNIFORME PAR SURFACE entre SPAWN_MIN et SPAWN_MAX (la densité est la même partout :
 // plus la zone est grande, moins il y en a par endroit), et ils ne sont replacés que s'ils s'éloignent au-delà de LEASH.
 // NEAR_POP : en dessous de cette distance, on ne fait jamais apparaître quelqu'un à l'écran ; au-delà, un PNJ minuscule qui surgit n'est pas remarqué.
-const MAX_NPC=12,CITY_MAX_NPC=26,SPAWN_MIN=28,SPAWN_MAX=260,LEASH=320,NEAR_POP=110,MIN_GAP=3;
+const MAX_NPC=5,CITY_MAX_NPC=26,SPAWN_MIN=28,SPAWN_MAX=260,LEASH=320,NEAR_POP=110,MIN_GAP=3;
 const populationLimit=()=>window.BrickCities&&BrickCities.inCity(pl.x,pl.z)?CITY_MAX_NPC:MAX_NPC;
 // Vitesses calquées sur le joueur (marche 6,8 · course 11) : flâner ≈ marcher, fuir ≈ courir.
 const WALK_MIN=4.6,WALK_MAX=6.6,RUN_MIN=9.4,RUN_MAX=10.8,JUMP_V=10.5;
@@ -25,7 +25,21 @@ const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
 // ---------- Population ----------
 const list=[],_v=new THREE.Vector3(),hitRedMaterial=new THREE.Color(0xff1717);
 const npcDeathSound=new Audio('assets/break.mp3');npcDeathSound.preload='auto';
-function playNpcDeathSound(){try{npcDeathSound.pause();npcDeathSound.currentTime=0;npcDeathSound.play().catch(()=>{});}catch(e){}}
+function playNpcDeathSound(x,y,z){
+  try{
+    const distance=Math.hypot((x||0)-pl.x,(z||0)-pl.z,((y||0)-(pl.y||0))*.45);
+    const maxDistance=95,refDistance=12;
+    if(distance>=maxDistance)return;
+    // Atténuation physique (≈ 1/d² au-delà de refDistance) : plein volume tout près,
+    // nettement plus faible à quelques dizaines d'unités, fondu vers 0 avant maxDistance.
+    const inverse=1/(1+Math.pow(distance/refDistance,2));
+    const fade=Math.min(1,(maxDistance-distance)/12);
+    const volume=clamp(inverse*fade,0,1);
+    if(volume<.01)return;
+    const sound=npcDeathSound.cloneNode();sound.volume=volume;
+    sound.play().catch(()=>{});
+  }catch(e){}
+}
 let enabled=true,started=false,lastSeed=null,spawnCd=0,firstBatch=true;
 try{if(localStorage.getItem('brickworld.npc')==='0')enabled=false;}catch(e){}
 
@@ -41,7 +55,8 @@ function spotHeight(x,z){   // hauteur du sol si le point convient (terre ferme,
   return g;
 }
 function findSpot(self,minD,force){
-  for(let i=0;i<18;i++){
+  const t0=performance.now();
+  for(let i=0;i<18&&(!i||performance.now()-t0<SPOT_MS);i++){
     // Distance tirée par SURFACE (racine d'un tirage uniforme sur d²) : tirer d uniformément concentrait tout près du joueur (densité ∝ 1/d).
     const a=Math.random()*6.2832,d=Math.sqrt(rand(minD*minD,SPAWN_MAX*SPAWN_MAX)),x=pl.x+Math.cos(a)*d,z=pl.z+Math.sin(a)*d;
     const g=spotHeight(x,z);if(g===null||jay(x,z))continue;
@@ -84,7 +99,7 @@ const _rp=new THREE.Vector3();
 function rigHead(n){
   try{
     if(n.upper){n.root.updateMatrixWorld(true);n.waist=waistPoint(n);if(n.waist)n.waist.x=n.upper.position.x,n.waist.z=n.upper.position.z;n.upperRest=n.upper.position.clone();}
-    if(!n.head||!n.upper)return;
+    if(!n.head||!n.upper||n.headPivot)return;   // déjà articulée (conducteur qui redescend)
     n.root.updateMatrixWorld(true);
     const box=new THREE.Box3().setFromObject(n.head);if(box.isEmpty())return;
     const neck=neckJunction(n.head);
@@ -112,6 +127,13 @@ function spawn(force){
   const randomLook=typeof window.getRandomNpcAppearance==='function'?window.getRandomNpcAppearance():{skinColor:pick(NPC_SKINS),hairColor:pick(NPC_HAIRS)};
   window.createNpcFigure(randomLook).then(fig=>{
     if(!enabled||reservation.generation!==spawnGeneration){fig.mats.forEach(m=>m.dispose());return;}
+    adopt(fig,s);
+  }).catch(error=>console.warn('[PNJ] Chargement de la figurine LEGO impossible :',error)).finally(()=>{
+    const index=pending.indexOf(reservation);if(index>=0)pending.splice(index,1);
+  });
+  return true;
+}
+function adopt(fig,s){
     const n=Object.assign(fig,{x:0,y:0,z:0,vy:0,vis:0,h:0,th:0,sp:0,pace:rand(WALK_MIN,WALK_MAX),state:'idle',timer:0,phase:Math.random()*6.28,
       lean:0,roll:0,stuck:0,turnLock:0,wave:0,waveK:0,waved:false,interest:true,t:Math.random()*10,hp:3,maxHp:3,hitFlash:0,
       lookYaw:0,lookPitch:0,glanceT:rand(.3,2),glanceYaw:0,glancePitch:0,watch:0,airK:0,air:false,jumpCd:0,jumpTries:0,sq:0,st:0,
@@ -119,14 +141,20 @@ function spawn(force){
     n.upperBaseY=n.upper?n.upper.position.y:0;n.brain=window.CharAnim?CharAnim.createBrain({auto:true,waitMin:1.4,waitMax:4.5,firstMin:.8,firstMax:2.6}):null;n.reactT=0;n.reactId=0;n.greetCooldown=rand(0,12);n.baseColors=n.mats.map(m=>m.color&&m.color.clone());
     n.offY=n.root.position.y;n.root.rotation.order='YXZ';   // décalage pieds/sol calculé par la figurine : on le conserve
     rigHead(n);placeAt(n,s);scene.add(n.root);list.push(n);
-  }).catch(error=>console.warn('[PNJ] Chargement de la figurine LEGO impossible :',error)).finally(()=>{
-    const index=pending.indexOf(reservation);if(index>=0)pending.splice(index,1);
-  });
-  return true;
+}
+// Le conducteur remonte : la figurine quitte la foule et retrouve sa pose de repos.
+function board(n){
+  list.splice(list.indexOf(n),1);scene.remove(n.root);
+  if(n.upper){n.upper.rotation.set(0,0,0);if(n.upperRest)n.upper.position.copy(n.upperRest);}
+  if(n.headPivot)n.headPivot.rotation.set(0,0,0);
+  n.root.scale.set(1,1,1);n.root.rotation.set(0,0,0);n.root.visible=true;
+  const back=n.onBack;n.onBack=null;n.returning=n.boarding=n.sleeping=false;n.goal=n.path=null;
+  back(n);
 }
 function clearAll(){
-  spawnGeneration++;pending.length=0;
+  spawnGeneration++;pending.length=0;search=null;
   list.forEach(n=>{scene.remove(n.root);n.mats.forEach(m=>m.dispose());});list.length=0;
+  debris.forEach(disposePiece);debris.length=0;
 }
 
 function walkable(x,y,z,air){   // hauteur du sol si le PNJ peut s'y tenir (pas d'eau, pas d'obstacle, pas de chute), sinon null
@@ -183,23 +211,38 @@ function updateLook(n,dt,dxp,dzp,dp){   // la tête se tourne seule : curiosité
 // ---------- Routine : courses le jour, lit la nuit, chemin calculé autour des murs ----------
 const DAY=360,isNight=()=>(performance.now()/1000)%DAY>240;
 let planFrame=0;
-function findPath(n,g){   // A* sur une grille de 1,5 tenon ; rend le chemin vers le point le plus proche du but
-  const S=1.5,start={i:0,j:0,y:n.y,c:0,f:0,h:Math.hypot(g.x-n.x,g.z-n.z)},open=[start],seen=new Set(['0,0']);let best=start;
-  for(let k=0;k<2500&&open.length;k++){
-    let m=0;for(let q=1;q<open.length;q++)if(open[q].f<open[m].f)m=q;
-    const a=open.splice(m,1)[0];if(a.h<best.h)best=a;if(a.h<2)break;
-    for(const [di,dj] of [[1,0],[-1,0],[0,1],[0,-1]]){
-      const i=a.i+di,j=a.j+dj,key=i+','+j;if(seen.has(key))continue;seen.add(key);
-      const x=n.x+i*S,z=n.z+j*S,y=walkable(x,a.y,z);if(y===null||y-a.y>1.05||(jay(x,z)&&!jay(a.x??n.x,a.z??n.z)))continue;
-      const h=Math.hypot(g.x-x,g.z-z);open.push({i,j,x,z,y,c:a.c+S,h,f:a.c+S+h*1.3,p:a});
+let search=null;   // calcul d'itinéraire en cours, étalé sur plusieurs images
+const PATH_MS=1.5,SPOT_MS=2;   // budget par image : itinéraire / recherche d'un point d'apparition
+function* findPath(n,g){   // A* avec tas binaire : extraction O(log n), sans scan/splice quadratique.
+  const S=1.5,ox=n.x,oz=n.z,start={i:0,j:0,x:n.x,z:n.z,y:n.y,c:0,h:Math.hypot(g.x-n.x,g.z-n.z),f:Math.hypot(g.x-n.x,g.z-n.z)},open=[start],seen=new Set(['0,0']);let best=start;
+  const push=a=>{let i=open.length;open.push(a);while(i){const p=(i-1)>>1;if(open[p].f<=a.f)break;open[i]=open[p];i=p;}open[i]=a;};
+  const pop=()=>{const top=open[0],last=open.pop();if(open.length){let i=0;while(true){let c=i*2+1;if(c>=open.length)break;if(c+1<open.length&&open[c+1].f<open[c].f)c++;if(open[c].f>=last.f)break;open[i]=open[c];i=c;}open[i]=last;}return top;};
+  // Budget borné : évite qu'un PNJ bloque une image entière si une zone est très encombrée.
+  for(let k=0;k<720&&open.length;k++){
+    if(k&&!(k&3))yield;
+    const a=pop();if(a.h<best.h)best=a;if(a.h<2)break;
+    for(let d=0;d<4;d++){
+      const di=d===0?1:d===1?-1:0,dj=d===2?1:d===3?-1:0,i=a.i+di,j=a.j+dj,key=i+','+j;
+      if(seen.has(key))continue;seen.add(key);
+      const x=ox+i*S,z=oz+j*S,y=walkable(x,a.y,z);
+      if(y===null||y-a.y>1.05||(jay(x,z)&&!jay(a.x,a.z)))continue;
+      const h=Math.hypot(g.x-x,g.z-z),c=a.c+S;push({i,j,x,z,y,c,h,f:c+h*1.3,p:a});
     }
   }
   const path=[];for(let a=best;a.p;a=a.p)path.unshift(a);return path;
 }
+let claimedGoals=null;
 function pickGoal(n,night){
   const src=night?window.BrickBeds:window.BrickAisles;if(!src)return null;
-  const near=[...src.values()].filter(g=>Math.hypot(g.x-n.x,g.z-n.z)<90&&!list.some(o=>o!==n&&o.goal===g));
-  return near.length?pick(near):null;
+  let best=null,bestD=90*90;
+  // Un seul parcours, sans tableau temporaire ni recherche imbriquée dans tous les PNJ.
+  for(const g of src.values()){
+    if(!g||claimedGoals&&claimedGoals.has(g))continue;
+    const dx=g.x-n.x,dz=g.z-n.z,d=dx*dx+dz*dz;
+    if(d<bestD){bestD=d;best=g;}
+  }
+  if(best&&claimedGoals)claimedGoals.add(best);
+  return best;
 }
 function routine(n,allowPlan=true){
   const night=isNight();
@@ -212,8 +255,11 @@ function routine(n,allowPlan=true){
       return false;
     }
     if(!allowPlan)return false;
-    if(planFrame===frameNo)return false;planFrame=frameNo;   // un seul calcul par image
-    n.path=findPath(n,n.goal);
+    if(!n.planned||n.planned.goal!==n.goal){
+      if(!search)search={n,goal:n.goal,steps:findPath(n,n.goal)};
+      return false;
+    }
+    n.path=n.planned.path;n.planned=null;
     if(!n.path.length||++n.tries>6){n.goal=null;n.restT=performance.now()+2800;return false;}
   }
   const w=n.path[0],d=Math.hypot(w.x-n.x,w.z-n.z);n.state='walk';
@@ -228,6 +274,13 @@ function asleep(n){
   n.root.rotation.x=-Math.PI/2;n.root.position.set(n.goal.x,n.goal.y+.6,n.goal.z);n.root.rotation.y=n.goal.h;return true;
 }
 function updateNpc(n,dt,allowPlan=true){
+  if(n.onBack){   // conducteur sorti de sa voiture : balade, puis retour
+    if(!n.returning&&(n.stay-=dt)<=0){n.returning=true;n.sleeping=false;n.lost=0;n.path=null;}
+    if(n.returning){
+      n.goal=n.door;n.restT=0;n.lost+=dt;
+      if(Math.hypot(n.door.x-n.x,n.door.z-n.z)<3.5||(n.lost>90&&!n.root.visible))n.boarding=true;
+    }
+  }
   n.t+=dt;n.hitFlash=Math.max(0,(n.hitFlash||0)-dt);n.greetCooldown=Math.max(0,(n.greetCooldown||0)-dt);
   n.jumpCd=Math.max(0,n.jumpCd-dt);n.flinch=Math.max(0,n.flinch-dt*2.2);n.hazardCd=Math.max(0,n.hazardCd-dt);n.dodgeT=Math.max(0,n.dodgeT-dt);
   if(n.knockTime>0){
@@ -381,6 +434,14 @@ function reactToPlayerEmote(){   // le joueur fait coucou / danse / applaudit : 
     n.reactId=CharAnim.emoteId(answer);n.reactT=rand(.5,1.6);
   }
 }
+function advanceSearch(){
+  if(!search)return;
+  const {n,goal,steps}=search;
+  if(n.dead||n.goal!==goal||!list.includes(n)){search=null;return;}
+  const t0=performance.now();let r;
+  do r=steps.next();while(!r.done&&performance.now()-t0<PATH_MS);
+  if(r.done){n.planned={goal,path:r.value};search=null;}
+}
 function update(dt,streamingBusy=false){
   updateDebris(dt);if(!started||!enabled)return;
   reactToPlayerEmote();
@@ -391,10 +452,18 @@ function update(dt,streamingBusy=false){
     if(list.length+pending.length>=populationLimit())firstBatch=false;
   }
   const hazards=collectHazards();
-  if(hazards.length)for(const n of list.slice())hazardInteract(n,hazards,dt);   // véhicules & co : esquive, choc, dégâts
+  // Parcours inverse : hazardInteract peut tuer/retirer un PNJ. Pas de copie list.slice() par image.
+  if(hazards.length)for(let i=list.length-1;i>=0;i--)hazardInteract(list[i],hazards,dt);
+  // Réservation des destinations en O(N+M), au lieu de list.some() pour chaque destination de chaque PNJ.
+  claimedGoals=new Set();for(const n of list)if(n.goal)claimedGoals.add(n.goal);
   frameNo++;
+  advanceSearch();
+  for(let i=list.length-1;i>=0;i--)if(list[i].boarding)board(list[i]);
+  let moved=false;   // au plus un PNJ replacé par image
   for(let i=0;i<list.length;i++){
-    const n=list[i],dd=Math.hypot(n.x-pl.x,n.z-pl.z),screen=onScreen(n.x,n.y,n.z),show=screen||dd<45;
+    const n=list[i],dx=n.x-pl.x,dz=n.z-pl.z,dd2=dx*dx+dz*dz,dd=Math.sqrt(dd2);
+    // Une projection caméra n'est utile que dans la zone où un PNJ peut être affiché.
+    const show=dd2<2025&&(dd2<900||onScreen(n.x,n.y,n.z));
     // Un PNJ hors du frustum n'a rien à soumettre au rendu ni à la passe d'ombres.
     // Sa simulation continue à cadence réduite ; il redevient visible dès que la caméra le recadre.
     if(n.root.visible!==show)n.root.visible=show;
@@ -417,23 +486,191 @@ function update(dt,streamingBusy=false){
     // tous les matériaux de tous les PNJ à chaque image
     if(n.hitFlash>0){n.flashed=true;const t=n.hitFlash/.34;n.mats.forEach((m,j)=>{if(!m.color)return;if(!n.baseColors[j])n.baseColors[j]=m.color.clone();m.color.copy(n.baseColors[j]).lerp(hitRedMaterial,Math.min(1,t*1.7));});}
     else if(n.flashed&&n.baseColors){n.flashed=false;n.mats.forEach((m,j)=>{if(m.color&&n.baseColors[j])m.color.copy(n.baseColors[j]);});}
-    const far=Math.hypot(n.x-pl.x,n.z-pl.z)>LEASH;
-    if(!streamingBusy&&(far||n.stuck>1)){
+    const far=dd2>LEASH*LEASH;
+    n.relocateCd=Math.max(0,(n.relocateCd||0)-dt);
+    if(!moved&&!streamingBusy&&!n.onBack&&n.relocateCd<=0&&(far||n.stuck>1)){
+      moved=true;
+      n.relocateCd=far?1.0:.65;
       const s=findSpot(n,SPAWN_MIN,false)||(n.stuck>3?findSpot(n,SPAWN_MIN,true):null);   // hors champ si possible
       if(s)placeAt(n,s);
     }
   }
 }
 
-const debris=[];
+// ---------- Mort : la figurine se démonte en pièces ----------
+const debris=[],MAX_DEBRIS=160,DEBRIS_LIFE=4,FADE=.6,GRAVITY=26;
 let frameNo=0;
-function breakNpc(n){
-  n.root.updateMatrixWorld(true);
-  n.root.traverse(mesh=>{if(!mesh.isMesh||!mesh.visible)return;const center=new THREE.Vector3();mesh.geometry.computeBoundingBox();mesh.geometry.boundingBox.getCenter(center);const part=mesh.clone();part.geometry=mesh.geometry.clone();if(part.geometry.attributes.aLegMask)part.geometry.deleteAttribute('aLegMask');part.geometry.translate(-center.x,-center.y,-center.z);part.material=Array.isArray(mesh.material)?mesh.material.map(m=>m.clone()):mesh.material.clone();(Array.isArray(part.material)?part.material:[part.material]).forEach(m=>{m.transparent=true;m.depthWrite=false;});part.position.copy(center.applyMatrix4(mesh.matrixWorld));mesh.matrixWorld.decompose(new THREE.Vector3(),part.quaternion,part.scale);scene.add(part);debris.push({mesh:part,vx:(Math.random()-.5)*5,vy:3+Math.random()*4,vz:(Math.random()-.5)*5,rx:(Math.random()-.5)*9,ry:(Math.random()-.5)*9,rz:(Math.random()-.5)*9,life:2.4});});
+const _box=new THREE.Box3(),_c=new THREE.Vector3(),_m=new THREE.Matrix4(),_q=new THREE.Quaternion(),_ax=new THREE.Vector3(),_up=new THREE.Vector3(0,1,0),_near=[];
+
+// Range les maillages par PIÈCE (tête, cheveux, casque, bras, torse, hanches, jambes) au lieu d'un débris par maillage.
+function collectPieces(n,all){
+  const groups=new Map(),inv=new THREE.Matrix4().copy(n.root.matrixWorld).invert(),headBox=new THREE.Box3(),torso=[];
+  const add=(key,mesh)=>{let g=groups.get(key);if(!g)groups.set(key,g=[]);g.push(mesh);};
+  const visit=o=>{
+    if(!all&&o!==n.root&&!o.visible)return;   // les variantes masquées (et leurs enfants) ne tombent pas
+    if(o.isMesh&&o.geometry&&o.geometry.attributes.position){
+      let key=null;
+      for(let p=o;p&&p!==n.root&&!key;p=p.parent){
+        if(p===n.hair)key='hair';else if(p===n.helmet)key='helmet';else if(p===n.head)key='head';
+        else if(p===n.arms[0])key='arm0';else if(p===n.arms[1])key='arm1';else if(p===n.upper)key='torso';
+      }
+      if(key==='torso')torso.push(o);
+      else if(key){add(key,o);if(key==='head')headBox.expandByObject(o);}
+      else{   // jambes : gauche, droite ou hanches selon la position dans la figurine
+        if(!o.geometry.boundingBox)o.geometry.computeBoundingBox();
+        _box.copy(o.geometry.boundingBox).applyMatrix4(_m.multiplyMatrices(inv,o.matrixWorld));
+        add(_box.max.x<.08?'legL':_box.min.x>-.08?'legR':'hips',o);
+      }
+    }
+    for(const child of o.children)visit(child);
+  };
+  visit(n.root);
+  if(!headBox.isEmpty())headBox.expandByScalar(.1);
+  for(const mesh of torso){   // un décalque de visage rattaché au buste reste avec la tête
+    _box.setFromObject(mesh).getCenter(_c);
+    add(!headBox.isEmpty()&&headBox.containsPoint(_c)?'head':'torso',mesh);
+  }
+  return groups;
 }
-function updateDebris(dt){for(let i=debris.length-1;i>=0;i--){const o=debris[i],m=o.mesh;o.life-=dt;o.vy-=22*dt;m.position.x+=o.vx*dt;m.position.y+=o.vy*dt;m.position.z+=o.vz*dt;m.rotation.x+=o.rx*dt;m.rotation.y+=o.ry*dt;m.rotation.z+=o.rz*dt;const floor=ground(m.position.x,m.position.y,m.position.z)+.12;if(m.position.y<floor){m.position.y=floor;if(o.vy<=0){o.vy=-o.vy*.2;o.vx*=.7;o.vz*=.7;}}if(o.life<.45){const ms=Array.isArray(m.material)?m.material:[m.material];ms.forEach(a=>a.opacity=Math.max(0,o.life/.45));}if(o.life<=0){scene.remove(m);m.geometry.dispose();(Array.isArray(m.material)?m.material:[m.material]).forEach(a=>a.dispose());debris.splice(i,1);}}}
+function debrisMaterial(source,isLeg){
+  const material=source.clone();
+  // Les jambes sont animées dans le shader : on retire ce patch. Les autres pièces gardent leur rendu d'origine.
+  if(!isLeg){material.onBeforeCompile=source.onBeforeCompile;material.customProgramCacheKey=source.customProgramCacheKey;}
+  return material;
+}
+function makePiece(meshes){
+  const holder=new THREE.Group(),parts=[],total=new THREE.Box3();
+  for(const mesh of meshes){
+    try{
+      const geometry=mesh.geometry.clone();
+      geometry.applyMatrix4(mesh.matrixWorld);
+      const isLeg=!!geometry.attributes.aLegMask;
+      if(isLeg)geometry.deleteAttribute('aLegMask');
+      geometry.computeBoundingBox();geometry.computeBoundingSphere();
+      const sources=Array.isArray(mesh.material)?mesh.material:[mesh.material];
+      const materials=sources.map(source=>debrisMaterial(source,isLeg));
+      if(mesh.matrixWorld.determinant()<0)materials.forEach(m=>{m.side=THREE.DoubleSide;});   // pièce en miroir
+      const part=new THREE.Mesh(geometry,Array.isArray(mesh.material)?materials:materials[0]);
+      part.castShadow=mesh.castShadow;part.receiveShadow=mesh.receiveShadow;
+      parts.push(part);total.union(geometry.boundingBox);
+    }catch(e){console.warn('[PNJ] Pièce ignorée à la mort :',e);}
+  }
+  if(!parts.length)return null;
+  total.getCenter(holder.position);
+  for(const part of parts){
+    part.geometry.translate(-holder.position.x,-holder.position.y,-holder.position.z);
+    holder.add(part);
+  }
+  const half=total.getSize(new THREE.Vector3()).multiplyScalar(.5);
+  return {obj:holder,half};
+}
+function disposePiece(o){
+  scene.remove(o.obj);
+  for(const m of o.obj.children){m.geometry.dispose();(Array.isArray(m.material)?m.material:[m.material]).forEach(a=>a.dispose());}
+}
+// Figurine sans géométrie accessible : des briques aux couleurs de ses matériaux.
+function fallbackPieces(n){
+  const colors=n.mats.filter(m=>m.color).map(m=>m.color);
+  return [[0,4,1,1],[0,2.8,1.6,1.4],[-1,2.8,.4,1.2],[1,2.8,.4,1.2],[0,1.7,1.6,.4],[-.4,.8,.7,1.4],[.4,.8,.7,1.4]].map(([x,y,w,h],i)=>{
+    const obj=new THREE.Group(),c=Math.cos(n.h||0),s=Math.sin(n.h||0);
+    obj.add(new THREE.Mesh(new THREE.BoxGeometry(w,h,.7),new THREE.MeshStandardMaterial({color:colors.length?colors[i%colors.length]:0xFAC80A,roughness:.4})));
+    obj.position.set(n.x+x*c,n.y+y,n.z-x*s);
+    return {obj,half:new THREE.Vector3(w/2,h/2,.35)};
+  });
+}
+function breakNpc(n){
+  // Retire la teinte rouge du coup et l'étirement d'animation avant de copier les pièces.
+  if(n.baseColors)n.mats.forEach((m,j)=>{if(m.color&&n.baseColors[j])m.color.copy(n.baseColors[j]);});
+  n.root.scale.set(1,1,1);
+  n.root.updateMatrixWorld(true);
+  const kx=(n.knockX||0)*.45,kz=(n.knockZ||0)*.45;
+  let pieces=[...collectPieces(n).values()].map(makePiece).filter(Boolean);
+  if(!pieces.length){   // secours : un PNJ tombe toujours en morceaux
+    let meshes=0,hidden=0;n.root.traverse(o=>{if(o.isMesh){meshes++;if(!o.visible)hidden++;}});
+    console.warn('[PNJ] aucun maillage visible à la mort (maillages : '+meshes+', masqués : '+hidden+')');
+    pieces=[...collectPieces(n,true).values()].map(makePiece).filter(Boolean);
+    if(!pieces.length)pieces=fallbackPieces(n);
+  }
+  for(const piece of pieces){
+    const p=piece.obj.position,ox=p.x-n.x,oz=p.z-n.z,h=Math.max(0,p.y-n.y);
+    scene.add(piece.obj);
+    debris.push(Object.assign(piece,{
+      vx:kx+ox*2.5+rand(-2,2),vy:rand(2.5,5)+h*.7,vz:kz+oz*2.5+rand(-2,2),
+      spin:new THREE.Vector3(rand(-7,7),rand(-7,7),rand(-7,7)),life:DEBRIS_LIFE,fading:false}));
+  }
+  console.info('[PNJ] débris :',debris.length,'pièces actives');
+  while(debris.length>MAX_DEBRIS)disposePiece(debris.shift());
+}
+// Demi-dimensions, dans le repère du monde, de la boîte d'une pièce une fois tournée.
+function extents(o){
+  const e=_m.makeRotationFromQuaternion(o.obj.quaternion).elements,h=o.half,a=Math.abs;
+  o.ex=a(e[0])*h.x+a(e[4])*h.y+a(e[8])*h.z;
+  o.ey=a(e[1])*h.x+a(e[5])*h.y+a(e[9])*h.z;
+  o.ez=a(e[2])*h.x+a(e[6])*h.y+a(e[10])*h.z;
+}
+const terrainTop=(x,z)=>{const L=cellL(Math.floor(x+HALF),Math.floor(z+HALF));return L>=1?L*P:0;};
+function floorAt(x,z,r,bottom){
+  let g=terrainTop(x,z);
+  for(const b of bricksNear(x-r,z-r,x+r,z+r,_near)){
+    const t=b.y+b.h;
+    if(t>g&&t<=bottom+STEP&&x+r>b.x-b.w/2&&x-r<b.x+b.w/2&&z+r>b.z-b.d/2&&z-r<b.z+b.d/2)g=t;
+  }
+  if(window.BrickBuilder)g=BrickBuilder.groundHeight(x,bottom,z,g);
+  return g;
+}
+function wallAt(x,z,r,y0,y1){
+  if(terrainTop(x,z)>y0+STEP)return true;
+  for(const b of bricksNear(x-r,z-r,x+r,z+r,_near)){
+    if(b.y+b.h>y0+STEP&&b.y<y1&&x+r>b.x-b.w/2&&x-r<b.x+b.w/2&&z+r>b.z-b.d/2&&z-r<b.z+b.d/2)return true;
+  }
+  return false;
+}
+function stepPiece(o,dt){
+  const p=o.obj.position,q=o.obj.quaternion,speed=o.spin.length();
+  if(speed>.01)q.premultiply(_q.setFromAxisAngle(_ax.copy(o.spin).divideScalar(speed),speed*dt)).normalize();
+  extents(o);
+  const bottom=p.y-o.ey,r=Math.max(.08,Math.min(o.ex,o.ez)*.7);
+  // murs : un axe à la fois, avec rebond (sans bloquer une pièce déjà coincée)
+  const stuck=wallAt(p.x,p.z,r,bottom,p.y+o.ey);
+  const nx=p.x+o.vx*dt;
+  if(!stuck&&wallAt(nx+Math.sign(o.vx)*r,p.z,r,bottom,p.y+o.ey))o.vx*=-.35;else p.x=nx;
+  const nz=p.z+o.vz*dt;
+  if(!stuck&&wallAt(p.x,nz+Math.sign(o.vz)*r,r,bottom,p.y+o.ey))o.vz*=-.35;else p.z=nz;
+  o.vy=Math.max(-30,o.vy-GRAVITY*dt);p.y+=o.vy*dt;
+  const floor=floorAt(p.x,p.z,r,Math.max(bottom,p.y-o.ey));
+  if(p.y-o.ey<=floor){
+    p.y=floor+o.ey;
+    if(o.vy<-3){o.vy*=-.3;o.vx*=.7;o.vz*=.7;o.spin.multiplyScalar(.6);}
+    else{   // au sol : frottement, puis la pièce se couche à plat
+      o.vy=0;const drag=Math.exp(-7*dt);o.vx*=drag;o.vz*=drag;o.spin.multiplyScalar(Math.exp(-10*dt));
+      const e=_m.makeRotationFromQuaternion(q).elements;
+      let best=0;for(const i of [4,8])if(Math.abs(e[i+1])>Math.abs(e[best+1]))best=i;
+      _ax.set(e[best],e[best+1],e[best+2]);if(_ax.y<0)_ax.negate();
+      _q.setFromUnitVectors(_ax,_up);
+      q.premultiply(_q.slerp(new THREE.Quaternion(),Math.exp(-10*dt))).normalize();
+      extents(o);p.y=floor+o.ey;
+    }
+  }
+}
+function updateDebris(dt){
+  dt=Math.min(dt,.1);
+  const steps=Math.max(1,Math.ceil(dt*60));
+  for(let i=debris.length-1;i>=0;i--){
+    const o=debris[i];o.life-=dt;
+    if(o.life<=0){disposePiece(o);debris.splice(i,1);continue;}
+    for(let s=0;s<steps;s++)stepPiece(o,dt/steps);
+    if(o.life<FADE){   // transparence seulement pendant le fondu final
+      for(const m of o.obj.children)for(const a of Array.isArray(m.material)?m.material:[m.material]){
+        if(!o.fading){a.transparent=true;a.depthWrite=false;a.needsUpdate=true;}
+        a.opacity=o.life/FADE;
+      }
+      o.fading=true;
+    }
+  }
+}
 // Inflige des dégâts : (x,z) = origine du coup (sert à la fuite) ; opt = {kx,kz,kt,launch} pour un choc plus violent (véhicule…).
 function hurt(target,damage,x,z,opt){
+  if(target.dead)return;
   opt=opt||{};
   target.hp=Math.max(0,(target.hp==null?3:target.hp)-damage);
   target.hitFlash=.34;
@@ -448,11 +685,14 @@ function hurt(target,damage,x,z,opt){
   }
   if(target.hp<=0){
     target.dead=true;
-    playNpcDeathSound();
-    if(window.spawnStudDrop)window.spawnStudDrop(target.x,target.y,target.z,100+Math.floor(Math.random()*10)*100,{owner:'npc'});
+    const idx=list.indexOf(target);if(idx>=0)list.splice(idx,1);
+    // La figurine se démonte d'abord : un souci de butin ou de son ne doit pas la laisser debout.
+    try{breakNpc(target);}catch(e){console.error('[PNJ] Démontage impossible :',e);}
+    scene.remove(target.root);
+    playNpcDeathSound(target.x,target.y,target.z);
+    try{if(window.spawnStudDrop)window.spawnStudDrop(target.x,target.y,target.z,100+Math.floor(Math.random()*10)*100,{owner:'npc'});}catch(e){console.warn('[PNJ] Butin :',e);}
     try{window.dispatchEvent(new CustomEvent('npc:killed',{detail:{type:'pnj',x:target.x,y:target.y,z:target.z}}));}catch(e){}   // butin : géré par inventory.js (table « pnj » dans items.js)
-    breakNpc(target);const idx=list.indexOf(target);if(idx>=0)list.splice(idx,1);
-    scene.remove(target.root);target.mats.forEach(m=>{try{m.dispose();}catch(e){}});
+    target.mats.forEach(m=>{try{m.dispose();}catch(e){}});
   }
 }
 function damageAt(x,z,damage=1,range=2.35){
@@ -518,7 +758,7 @@ function setEnabled(on){
   const t=document.getElementById('npcToggle');if(t)t.checked=enabled;
 }
 
-window.NPCs={update,damageAt,addHazardSource:f=>{if(typeof f==='function')hazardSources.push(f);},setEnabled,get enabled(){return enabled;},get count(){return list.length;}};
+window.NPCs={adopt:(fig,s)=>{if(!enabled)return false;adopt(fig,s);return fig;},update,damageAt,addHazardSource:f=>{if(typeof f==='function')hazardSources.push(f);},setEnabled,get enabled(){return enabled;},get count(){return list.length;}};
 
 const toggle=document.getElementById('npcToggle');
 if(toggle){toggle.checked=enabled;toggle.addEventListener('change',()=>setEnabled(toggle.checked));}

@@ -109,7 +109,7 @@
 
   // Construction exportée du jeu : le fichier est copié tel quel dans assets/items/builds/.
   assembly('Minikit.json',{
-    id:'minikit',name:'Minikit',nameLocked:true,rarity:'rare',carryStyle:'two-hand',
+    id:'minikit',name:'Minikit',nameLocked:true,rarity:'rare',carryStyle:'two-hand',stack:10,
     description:'Une petite machine à levier, avec son bouton vert et son bouton rouge. Se porte à deux mains.'
   });
 
@@ -131,8 +131,8 @@
   // ========================================================================
   //  BUTIN
   // ========================================================================
-  // Utilisation côté PNJ : window.dispatchEvent(new CustomEvent('npc:killed',{detail:{type:'pnj'}}))
-  //                    ou  Inventory.dropLoot('pnj')
+  // Utilisation côté PNJ : window.dispatchEvent(new CustomEvent('npc:killed',{detail:{type:'pnj',x,y,z}}))
+  //                    ou  Inventory.dropLoot('pnj',{x,y,z})   → objets posés au sol (jamais crédités directement)
   setLoot('pnj',[
     {item:'minikit',chance:.2}
   ]);

@@ -13,18 +13,19 @@
     console.warn('[Performances] dépendances manquantes : charger gfx-settings.js après app.js.');return;
   }
   const KEY='brickworld.gfx.v1';
-  const DEFAULTS={res:'high',ssao:true,bloom:true,coat:true,shadows:'high',env:true,auto:true,aa:false};
+  const DEFAULTS={res:'high',renderDistance:24,ssao:true,bloom:true,coat:true,shadows:'high',env:true,auto:true,aa:false};
   const PRESETS={
     high:{...DEFAULTS},
     balanced:{res:'normal',ssao:true,bloom:true,coat:false,shadows:'normal',env:true,auto:true,aa:false},
     eco:{res:'normal',ssao:false,bloom:false,coat:false,shadows:'normal',env:false,auto:true,aa:false}
   };
   const RES={high:1.2,normal:1,low:.75};          // plafond du ratio de pixels (jamais au-dessus de celui de l'écran)
-  const SHADOW_SIZE={high:2048,normal:1024};
+  const SHADOW_SIZE={high:1536,normal:1024};
+  const RENDER_DISTANCES=[8,12,16,20,24];
   const $=id=>document.getElementById(id);
-  const ui={preset:$('gfxPreset'),res:$('gfxRes'),shadows:$('gfxShadows'),ssao:$('gfxSSAO'),bloom:$('gfxBloom'),coat:$('gfxCoat'),env:$('gfxEnv'),auto:$('gfxAuto')};
+  const ui={preset:$('gfxPreset'),res:$('gfxRes'),renderDistance:$('gfxRenderDistance'),shadows:$('gfxShadows'),ssao:$('gfxSSAO'),bloom:$('gfxBloom'),coat:$('gfxCoat'),env:$('gfxEnv'),auto:$('gfxAuto')};
 
-  const valid=(k,v)=>k==='res'?v in RES:k==='shadows'?(v==='off'||v in SHADOW_SIZE):typeof v==='boolean';
+  const valid=(k,v)=>k==='res'?v in RES:k==='renderDistance'?RENDER_DISTANCES.includes(Number(v)):k==='shadows'?(v==='off'||v in SHADOW_SIZE):typeof v==='boolean';
   let state={...DEFAULTS};
   try{
     const saved=JSON.parse(localStorage.getItem(KEY)||'null');
@@ -37,6 +38,7 @@
     // résolution de rendu
     const ratio=Math.min(window.devicePixelRatio||1,RES[s.res]);
     if(Math.abs(renderer.getPixelRatio()-ratio)>1e-3){renderer.setPixelRatio(ratio);if(typeof resize==='function')resize(true);}
+    if(typeof window.BrickWorldSetRenderDistance==='function')window.BrickWorldSetRenderDistance(s.renderDistance);
     // occlusion ambiante : le niveau 0 de fxApi est « SSAO + étalonnage + bloom + FXAA », le niveau 1 retire le SSAO seul
     if(typeof fxApi!=='undefined'&&fxApi){fxApi.set(s.ssao?0:1);if(typeof perfSlow!=='undefined')perfSlow=0;}
     // lueur
@@ -59,12 +61,13 @@
 
   // ---------- interface ----------
   function presetOf(s){
-    for(const name of Object.keys(PRESETS)){const p=PRESETS[name];if(Object.keys(p).every(k=>p[k]===s[k]))return name;}
+    for(const name of Object.keys(PRESETS)){const p=PRESETS[name];if(Object.keys(p).filter(k=>k!=='renderDistance').every(k=>p[k]===s[k]))return name;}
     return 'custom';
   }
   function show(s){
     if(ui.preset)ui.preset.value=presetOf(s);
     if(ui.res)ui.res.value=s.res;
+    if(ui.renderDistance)ui.renderDistance.value=String(s.renderDistance);
     if(ui.shadows)ui.shadows.value=s.shadows;
     ['ssao','bloom','coat','env','auto','aa'].forEach(k=>{if(ui[k])ui[k].checked=!!s[k];});
   }
@@ -81,8 +84,9 @@
     show(shown);
   }
 
-  if(ui.preset)ui.preset.onchange=()=>{const p=PRESETS[ui.preset.value];if(p)set({...p});};
+  if(ui.preset)ui.preset.onchange=()=>{const p=PRESETS[ui.preset.value];if(p)set({...p,renderDistance:state.renderDistance});};
   if(ui.res)ui.res.onchange=()=>set({res:ui.res.value});
+  if(ui.renderDistance)ui.renderDistance.onchange=()=>set({renderDistance:Number(ui.renderDistance.value)});
   if(ui.shadows)ui.shadows.onchange=()=>set({shadows:ui.shadows.value});
   [['ssao','gfxSSAO'],['bloom','gfxBloom'],['coat','gfxCoat'],['env','gfxEnv'],['auto','gfxAuto'],['aa','gfxAA']].forEach(([k])=>{
     if(ui[k])ui[k].onchange=()=>set({[k]:ui[k].checked});

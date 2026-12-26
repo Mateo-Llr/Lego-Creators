@@ -96,12 +96,6 @@ const faceTexture=new THREE.CanvasTexture(fc);faceTexture.encoding=THREE.sRGBEnc
 const face=new THREE.Mesh(new THREE.CylinderGeometry(.675,.675,.65,48,1,true,-.4,.8),
   new THREE.MeshBasicMaterial({map:faceTexture,transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2}));
 face.position.set(0,4.275,-.025);
-const backFace=new THREE.Mesh(new THREE.CylinderGeometry(.675,.675,.65,48,1,true,-.4,.8),
-  new THREE.MeshBasicMaterial({transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2}));
-backFace.position.set(0,4.275,.025);backFace.rotation.y=Math.PI;
-// Plaque arrière : sans texture, c'est un MeshBasicMaterial BLANC (le « petit carré blanc » derrière la tête). Elle n'est jamais utilisée :
-// elle reste définie pour les appels existants, mais n'est ni rendue ni ajoutée à la scène.
-backFace.visible=false;backFace.material.visible=false;
 let customImg=null,fscale=1;
 function loadFace(file){
   if(!file||!file.type.startsWith('image/'))return;
@@ -133,7 +127,7 @@ function drawFace(){
   const activeHead=faceI<FACES.length?faceI:initialHeadIndex;
   headModels.forEach((model,index)=>setVisFp(model,index===activeHead));
   const imported=faceI>=FACES.length&&!!customImg;
-  setVisFp(face,imported);setVisFp(backFace,false);
+  setVisFp(face,imported);
   if(imported)drawImageFace(customImg);
 }
 async function selectCharacterHead(index,imported=false){
@@ -170,7 +164,7 @@ async function selectCharacterHead(index,imported=false){
   // Désélectionne aussi le casque actif : le menu et le personnage restent synchronisés.
   if(hasIntegratedHeadHair())selectedHelmetFile='none';
   updateHairVisibility();
-  setVisFp(face,!!imported);setVisFp(backFace,false);
+  setVisFp(face,!!imported);
   if(imported)drawImageFace(customImg);
   if(window.hudInvalidate){
     window.hudInvalidate(true);
@@ -320,7 +314,7 @@ window.setCharacterFirstPerson=active=>{
   neckModels.forEach(set);
   hairGroups.forEach(set);
   helmetGroups.forEach(set);
-  set(face);set(backFace);
+  set(face);
 };
 const hairAssets=HAIR_MODELS.map(hair=>[
   hair.file.replace(/\.dat$/i,''),
@@ -2644,7 +2638,16 @@ lockStyle.textContent='#lockHint{position:fixed;left:50%;top:14px;transform:tran
 (function(){const mount=()=>{document.head.appendChild(lockStyle);document.body.appendChild(lockHint);};if(document.body)mount();else addEventListener('DOMContentLoaded',mount);})();
 window.syncLockHint=()=>{document.body.classList.toggle('mouse-free',!build&&document.pointerLockElement!==renderer.domElement);};
 document.addEventListener('pointerlockchange',()=>window.syncLockHint());
-document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement===renderer.domElement)down=null;});
+// Le navigateur replace le curseur à la sortie du pointer lock. Ne pas traiter
+// ce déplacement comme la suite d'un glissement caméra commencé avant la capture.
+let escapeView=null;
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&document.pointerLockElement===renderer.domElement)escapeView={yaw,pitch};
+},true);
+document.addEventListener('pointerlockchange',()=>{
+  down=null;
+  if(document.pointerLockElement!==renderer.domElement&&escapeView){yaw=escapeView.yaw;pitch=escapeView.pitch;escapeView=null;}
+});
 let composer=null,fxaa=null,useFX=true;
 addEventListener('keydown',e=>{const c=e.key.toLowerCase();
   if(e.target instanceof HTMLElement&&e.target.closest('#bar,#charPanel'))return;
@@ -2667,7 +2670,9 @@ addEventListener('keydown',e=>{const c=e.key.toLowerCase();
 addEventListener('keyup',e=>k[e.key.toLowerCase()]=0);
 const releaseKeys=()=>Object.keys(k).forEach(key=>k[key]=0);   // fenêtre perdue (Alt+Tab…) : plus de touche « coincée »
 addEventListener('blur',releaseKeys);document.addEventListener('visibilitychange',()=>{if(document.hidden)releaseKeys();});
-addEventListener('wheel',e=>{if(window.Shooter&&Shooter.active)return;if(e.target instanceof Element&&e.target.closest('#bar,#help,#charPanel'))return;dist=Math.max(.08,Math.min(40,dist+e.deltaY*.02));syncFirstPersonVisual();},{passive:true});   // le zoom active/désactive la première personne et son verrouillage souris
+addEventListener('wheel',e=>{if(window.Shooter&&Shooter.active)return;if(e.target instanceof Element&&e.target.closest('#bar,#help,#charPanel'))return;dist=Math.max(.08,Math.min(40,dist+e.deltaY*.02));syncFirstPersonVisual();},{passive:true});
+// API de zoom pour les gâchettes de manette : delta positif = zoom avant.
+window.GamepadZoom=delta=>{if(!Number.isFinite(delta))return;dist=Math.max(.08,Math.min(40,dist-delta));syncFirstPersonVisual();};   // le zoom active/désactive la première personne et son verrouillage souris
 addEventListener('contextmenu',e=>e.preventDefault());
 let down=null;const mouse=new THREE.Vector2(),rc=new THREE.Raycaster();
 renderer.domElement.addEventListener('pointerdown',e=>{if(window.Shooter&&Shooter.handlePointerDown(e)){down=null;return;}mouse.set(e.clientX/innerWidth*2-1,-(e.clientY/innerHeight)*2+1);if(!build&&e.pointerType!=='touch'){if(menuOpen())setTimeout(()=>{if(!menuOpen())requestGameLock();},0);else requestGameLock();down=null;return;}down={x:e.clientX,y:e.clientY,b:e.button,m:0};});   // clic dans la vue subjective : capture de la souris
@@ -2890,8 +2895,19 @@ function removeAt(){
   const b=o.userData.brick;forgetPlacedBrick(b);removeBrick(b);
 }
 let ghost=null,gKey='';
+// PERF : la visée du fantôme (lancer de rayon) n'est refaite que si quelque chose a changé, au plus 20 fois/s ; à l'arrêt, ~7 fois/s.
+const ghostSig=new Float64Array(14),ghostNow=new Float64Array(14);let ghostT=0;
+function ghostDue(){
+  const t=performance.now(),p=cam.position,q=cam.quaternion,n=ghostNow;
+  n[0]=p.x;n[1]=p.y;n[2]=p.z;n[3]=q.x;n[4]=q.y;n[5]=q.z;n[6]=q.w;n[7]=mouse.x;n[8]=mouse.y;
+  n[9]=+build;n[10]=+rot;n[11]=+type;n[12]=+color;n[13]=bricks.length;
+  let urgent=false,moved=false;
+  for(let i=0;i<14;i++)if(Math.abs(n[i]-ghostSig[i])>1e-4){moved=true;if(i>=9&&i<=12)urgent=true;}
+  if(!urgent&&t-ghostT<(moved?50:150))return false;
+  ghostT=t;ghostSig.set(n);return true;
+}
 function updateGhost(){
-  if(window.BrickBuilder){window.BrickBuilder.updateGhost();return;}
+  if(window.BrickBuilder){if(ghostDue())window.BrickBuilder.updateGhost();return;}
   const a=build&&aim();
   if(!a){if(ghost)ghost.visible=false;return;}
   const b=a.box,key=[b.w,b.d,b.h,color,a.ok].join();
@@ -2901,16 +2917,20 @@ function updateGhost(){
 }
 
 // Collisions
+const collisionBrickScratch=[];
 function blocked(x,y,z){
   if(window.BrickBuilder&&BrickBuilder.blocksPlayer(x,y,z))return true;
   for(let ix=Math.floor(x-R+HALF);ix<=Math.floor(x+R+HALF);ix++)for(let iz=Math.floor(z-R+HALF);iz<=Math.floor(z+R+HALF);iz++){
     const L=cellL(ix,iz);if(L*P>y+STEP+.001)return true;}   // pente trop haute
-  return bricksNear(x-R,z-R,x+R,z+R).some(b=>x+R>b.x-b.w/2&&x-R<b.x+b.w/2&&z+R>b.z-b.d/2&&z-R<b.z+b.d/2&&b.y+b.h>y+STEP&&b.y<y+characterHeight);
+  const candidates=bricksNear(x-R,z-R,x+R,z+R,collisionBrickScratch);
+  for(let i=0;i<candidates.length;i++){const b=candidates[i];if(x+R>b.x-b.w/2&&x-R<b.x+b.w/2&&z+R>b.z-b.d/2&&z-R<b.z+b.d/2&&b.y+b.h>y+STEP&&b.y<y+characterHeight)return true;}
+  return false;
 }
 function staticGroundHeight(x,y,z){let g=0;
   for(let ix=Math.floor(x-R+HALF);ix<=Math.floor(x+R+HALF);ix++)for(let iz=Math.floor(z-R+HALF);iz<=Math.floor(z+R+HALF);iz++){
     const L=cellL(ix,iz);if(L>=1&&L*P<=y+STEP+.001&&L*P>g)g=L*P;}
-  for(const b of bricksNear(x-R,z-R,x+R,z+R)){const t=b.y+b.h;
+  const candidates=bricksNear(x-R,z-R,x+R,z+R,collisionBrickScratch);
+  for(let i=0;i<candidates.length;i++){const b=candidates[i],t=b.y+b.h;
     if(t<=y+STEP&&t>g&&x+R>b.x-b.w/2&&x-R<b.x+b.w/2&&z+R>b.z-b.d/2&&z-R<b.z+b.d/2)g=t;}
   return g;}
 window.getStaticGroundHeight=staticGroundHeight;

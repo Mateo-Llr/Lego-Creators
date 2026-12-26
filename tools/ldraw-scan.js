@@ -97,7 +97,24 @@
   const HINGE_FINGER_CENTER={clh1:[0,0,-10],clh6:[0,0,-10],clh6u:[0,0,-10],clh6d:[0,0,-10],clh3:[0,0,-10],clh2:[0,-7,0],clh9:[0,-7,0],clh13:[0,-7,0]};
   const HINGE_FINGER_DIR={clh1:[0,0,-1],clh6:[0,0,-1],clh6u:[0,0,-1],clh6d:[0,0,-1],clh3:[0,0,-1],clh2:[0,1,0],clh9:[0,1,0],clh13:[0,1,0]};
   const HINGE_RADIUS=5.25,HINGE_ZONE=14;
+  // Charnière PIVOTANTE à axe vertical (plaque-charnière 1×4) : 2429 (base, trou Ø8) + 2430 (dessus, pion). Aucune primitive clh ne la décrit : on la déclare par pièce.
+  // Les deux fichiers partagent le même repère : assemblées à plat, origine sur origine, l'axe de rotation est Y en (0,0).
+  // `hingeRange` (degrés) = angle permis de l'AUTRE pièce autour de `hingeAxis`, 0 = plaque 1×4 droite.
+  const SWIVEL_PARTS={
+    '2429':{type:'fork',role:'input',axis:[1,0,0],hingeRange:[0,180]},
+    '2430':{type:'finger',role:'output',axis:[-1,0,0],hingeRange:[-180,0]}
+  };
+  const SWIVEL_RADIUS=4,SWIVEL_ZONE=9,SWIVEL_Y=[-1,9];
+  const onSwivel=c=>Math.hypot(c.position[0],c.position[2])<=SWIVEL_ZONE&&c.position[1]>=SWIVEL_Y[0]&&c.position[1]<=SWIVEL_Y[1];
+  const partName=text=>{const m=/^0\s+Name:\s*(\S+?)\.dat/im.exec(String(text));return m?m[1].toLowerCase():'';};
   const BALL_RADIUS=8,BALL_NECK=10,BALL_ZONE=13;                 // LDU ; BALL_ZONE : rayon autour du centre où les connecteurs vus dans le maillage sont des échos du col / de la coque
+  // Grosses rotules (rayon 12,81 LDU) : modélisées sans primitive dédiée, donc déclarées ici (nom de fichier → centre et axe locaux, en LDU).
+  // Mêmes types 'ball' / 'bsocket' que les petites : canConnect() refuse de mélanger les deux tailles grâce au rayon.
+  const BIG_BALL_RADIUS=12.81;
+  const BIG_BALLS={
+    '57909':{type:'ball',role:'output',position:[40,10,0],axis:[1,0,0],neck:20},
+    '67696s01':{type:'bsocket',role:'input',position:[40,10,0],axis:[1,0,0],neck:0}   // demi-coque (utilisée deux fois en miroir : dédoublonnée)
+  };
   const PIN_LEAF=/^(connect\d*|confric\w*)$/;                  // demi-pion Technic (collerette en y=0, bout en y<0)
   // Décor / volumes seuls : inutile d'y descendre (aucun connecteur dedans).
   const GEOMETRY_ONLY=/^(\d+-\d+\w*|box\w*|rect\w*|ring\w*|rin\w*|disc\w*|ndis\w*|cyli\w*|edge\w*|tri\w*|sphe\w*|tang\w*|chrd\w*|cone\w*|con\d\w*|tor\w*|t\d\w*|npeghol\w*|stud3\w*|stud4\w*|stud5|stud7|stud8|stud11|stud12|stud14|stud16|stud19|stud20|stud21|logo\w*|tooth\w*|cylj\w*|beamhol\w*x|wpinhol\w*)$/;
@@ -361,6 +378,9 @@
         const C=mul(M,[l.m[0],l.m[1],l.m[2],...l.m.slice(3)]);
         const name=baseName(l.ref);
         const sy=len(dir(C,0,1,0));
+  const big=BIG_BALLS[name];
+        if(big)found.push({type:big.type,role:big.role,ball:true,position:point(C,...big.position),axis:unit(dir(C,...big.axis)),
+          radius:BIG_BALL_RADIUS,depth:0,neck:big.neck,source:name});
         const flip=inv!==!!l.invert;                                  // face vers l'intérieur : nombre impair de INVERTNEXT sur le chemin (une matrice miroir ne change pas le côté physique)
         if(BUMP_LEAF.test(name)){
           // picot : rayon = échelle de la primitive (rayon 1), hauteur = 0,5 × échelle en Y ; il s'élève vers -Y local
@@ -443,6 +463,11 @@
       }
     }
     await visit(parse(text),IDENT,0);
+    {
+      const big=BIG_BALLS[partName(text)];
+      if(big)found.push({type:big.type,role:big.role,ball:true,position:point(IDENT,...big.position),axis:unit(dir(IDENT,...big.axis)),
+        radius:BIG_BALL_RADIUS,depth:0,neck:big.neck,source:partName(text)});
+    }
 
     // Boules modélisées par une sphère : le sens du connecteur (du corps vers la boule) est celui du col, pas -Z local.
     for(const ball of found){
@@ -525,8 +550,11 @@
     const bars=holdable?buildBars(rodFacets,minBarLength):[];
     bars.forEach((b,id)=>{
       b.id=id;
-      found.push({type:'bar',role:'output',rod:true,holdable:true,bar:id,length:b.length,position:b.center,axis:b.axis,radius:b.radius,depth:b.length,source:'holdable-bar'});
-      found.push({type:'bar',role:'output',rod:true,holdable:true,bar:id,length:b.length,position:b.center,axis:b.axis.map(x=>-x),radius:b.radius,depth:b.length,source:'holdable-bar'});
+      const base={type:'bar',role:'output',rod:true,holdable:true,bar:id,length:b.length,radius:b.radius,source:'holdable-bar'},back=b.axis.map(x=>-x);
+      // Convention du jeu : une barre est positionnée à son BOUT (axe sortant), `depth` = longueur en arrière du bout. C'est ce qui sert à l'enfoncer dans un trou.
+      found.push({...base,position:b.end,axis:b.axis,depth:b.length},{...base,position:b.start,axis:back,depth:b.length});
+      // Prise par le milieu (pince de la main) : `mid`, depth = demi-longueur, même convention que connectors.js.
+      found.push({...base,mid:true,position:b.center,axis:b.axis,depth:b.length/2},{...base,mid:true,position:b.center,axis:back,depth:b.length/2});
     });
 
     // Normalisation + dédoublonnage (même type, même position, même axe).
@@ -537,7 +565,7 @@
       if(dup){if((c.depth||0)>(dup.depth||0))dup.depth=c.depth;return;}
       connectors.push({name:'src-'+c.type+'-'+connectors.length,face:'source',type:c.type,role:c.role,rod:!!c.rod,hole:!!c.hole,blind:!!c.blind,
         position,axis,up:upFor(axis),radius:c.radius,diameter:c.radius*2,depth:Math.round((c.depth||0)*1e3)/1e3,confidence:2,undersideTube:!!c.undersideTube,fromSource:true,
-        ...(c.holdable?{holdable:true,bar:c.bar,length:Math.round(c.length*1e3)/1e3}:{}),
+        ...(c.holdable?{holdable:true,bar:c.bar,length:Math.round(c.length*1e3)/1e3,...(c.mid?{mid:true}:{})}:{}),
         ...(c.hollow?{hollow:true,seat:Math.round((c.seat||0)*1e3)/1e3}:{}),
         ...(c.ball?{ball:true,neck:Math.round((c.neck||0)*1e3)/1e3,source:c.source||'scan'}:{source:c.source||'scan'}),
         ...(c.hinge?{hinge:true,hingeAxis:round(c.hingeAxis,1e3),up:round(c.hingeAxis,1e3)}:{})});
@@ -545,6 +573,14 @@
     // Pions empilés sur une même droite et dans le même sens (ex. 6558 : confric6 + confric8) : seul le plus long a un sens physique.
     const kept=connectors.filter(c=>!c.rod||c.type!=='stud'||!connectors.some(o=>o!==c&&o.rod&&o.type==='stud'&&
       o.axis.every((v,i)=>Math.abs(v-c.axis[i])<1e-3)&&sameLine(o,c)&&(o.depth>c.depth+1e-6||(Math.abs(o.depth-c.depth)<=1e-6&&connectors.indexOf(o)<connectors.indexOf(c)))));
+    const swivel=SWIVEL_PARTS[partName(text)];
+    if(swivel){
+      // Le pion connect2 de 2430 n'est pas un pion Technic : tout ce qui est sur l'axe est remplacé par la charnière.
+      for(let i=kept.length-1;i>=0;i--)if(onSwivel(kept[i]))kept.splice(i,1);
+      kept.push({name:'src-'+swivel.type+'-swivel',face:'source',type:swivel.type,role:swivel.role,rod:false,hole:false,blind:false,
+        position:[0,4,0],axis:swivel.axis.slice(),up:[0,1,0],hinge:true,hingeAxis:[0,1,0],swivel:true,hingeRange:swivel.hingeRange.slice(),
+        radius:SWIVEL_RADIUS,diameter:SWIVEL_RADIUS*2,depth:0,confidence:2,undersideTube:false,fromSource:true,source:'swivel-hinge'});
+    }
     const pivots=findPivots(pivotFacets,pivotNubs);
     pivots.small=findSmallFits(pivotNubs,smallHoles);
     return {connectors:kept,pivots,unknown:[...unknown],studCount,bars:bars.map(b=>({id:b.id,start:round(b.start,1e3),end:round(b.end,1e3),center:round(b.center,1e3),axis:round(b.axis,1e3),length:Math.round(b.length*1e3)/1e3,radius:b.radius}))};
@@ -617,7 +653,7 @@
     // Rotule : le col Ø8 et la coque sphérique ressemblent, dans le maillage, à une barre / une pince / un creux. Ces échos (non confirmés par le .dat) sont retirés.
     const balls=result.connectors.filter(c=>c.ball);
     if(balls.length){
-      const near=m=>balls.some(b=>Math.hypot(b.position[0]-m.position[0],b.position[1]-m.position[1],b.position[2]-m.position[2])<=BALL_ZONE);
+      const near=m=>balls.some(b=>Math.hypot(b.position[0]-m.position[0],b.position[1]-m.position[1],b.position[2]-m.position[2])<=BALL_ZONE*Math.max(1,(b.radius||BALL_RADIUS)/BALL_RADIUS));
       analysis.connectors=analysis.connectors.filter(m=>m.fromSource||m.face==='catalog'||m.ball||!near(m));
     }
     // Charnière à doigts : le bout arrondi des doigts et leurs trous de clic ressemblent, dans le maillage, à des barres / pinces de rayon 4. Ces échos sont retirés.
@@ -626,6 +662,8 @@
       const nearHinge=m=>hinges.some(h=>Math.hypot(h.position[0]-m.position[0],h.position[1]-m.position[1],h.position[2]-m.position[2])<=HINGE_ZONE);
       analysis.connectors=analysis.connectors.filter(m=>m.fromSource||m.face==='catalog'||m.hinge||!((m.type==='bar'||m.type==='clip')&&nearHinge(m)));
     }
+    // Charnière pivotante : tout ce que le maillage voit sur l'axe (trou, pion, faux « trou de roue »…) est un écho.
+    if(result.connectors.some(c=>c.swivel))analysis.connectors=analysis.connectors.filter(m=>m.face==='catalog'||m.swivel||!onSwivel(m));
     analysis.connectors.push(...result.connectors);
     analysis.sourceScan={studs:result.studCount,unknown:result.unknown,complete};
     return analysis;

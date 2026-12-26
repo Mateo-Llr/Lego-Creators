@@ -7,7 +7,7 @@ globalThis.requestAnimationFrame=cb=>setTimeout(()=>cb(performance.now()),8);
 let placed=[],refreshes=0,vehicleOK=false,entered=0;
 globalThis.BrickBuilder={getPlacedObjects:()=>placed,isDynamic:()=>false,refreshObjects:()=>{refreshes++;}};
 globalThis.VehicleSystem={isDriving:()=>false,canEnter:()=>vehicleOK,enter:()=>{entered++;}};
-require('./part-traits.js');require('./interaction.js');
+require('../part-traits.js');require('../interaction.js');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const base=new THREE.Matrix4().makeRotationX(Math.PI).multiply(new THREE.Matrix4().makeScale(1/20,1/20,1/20));
 const doorBoxes=(await analyzeText(await get('4181.dat'))).boxes;

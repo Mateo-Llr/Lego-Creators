@@ -40,7 +40,7 @@
   const savePrefs=()=>{try{localStorage.setItem(PREFS_KEY,JSON.stringify(prefs));}catch(_){}};
   // Taille à l'écran de chaque pièce, en tenons (largeur, hauteur) : mesurée une fois, mémorisée, pour ranger la liste sans attendre les images.
   // Changer DIM_V si la façon de mesurer change.
-  const DIM_V=2;
+  const DIM_V=3;
   if(prefs.dv!==DIM_V||!prefs.dims||typeof prefs.dims!=='object'){prefs.dims={};prefs.dv=DIM_V;}
   let saveTimer=0;const saveSoon=()=>{clearTimeout(saveTimer);saveTimer=setTimeout(savePrefs,1200);};
   function setDim(item,dim){   // vrai si la taille est nouvelle ou a changé
@@ -181,6 +181,7 @@
 #buildPanel #buildActions button:focus-visible{outline:3px solid #F2CD37;outline-offset:1px}
 #buildPanel #buildActions .bm-destroy{background:#C91A09}
 #buildPanel #buildActions .bm-destroy.active{background:#F2CD37;color:#0A3463}
+#buildPanel #buildActions .bm-mirror{background:#1E5AA8;color:#fff}
 #buildActions p{grid-column:1/-1;order:1;margin:0;color:#cfe0ff;font:600 12px/1.35 'Bree Serif',serif}
 #buildActions p:empty,#buildActions p[hidden]{display:none}
 /* la barre n'existe que dans les catégories Outils et Assets du monde ; chacune n'y montre que ses boutons */
@@ -930,6 +931,55 @@ function snapshot(object){
     B.setPlan(P,BD);B.place(caption,tr,2*PH);
   }
 
+  // ---------- recherche et ordre des pièces ----------
+  //>>search
+  const norm=t=>String(t).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  const NUM='\\d+(?:[.,/]\\d+)?',DIM_RE=new RegExp(NUM+'(?:\\s*[x×*]\\s*'+NUM+')+','g');
+  const dimsOf=t=>(norm(t).match(DIM_RE)||[]).map(g=>g.split(/\s*[x×*]\s*/).map(v=>v.replace(',','.')));
+  // français ↔ anglais : les noms LDraw sont en anglais
+  const SYN=[['brique','brick'],['plaque','plate'],['tuile','lisse','tile'],['pente','slope'],['rond','ronde','round'],['roue','wheel'],['pneu','tyre','tire'],
+    ['axe','axle'],['poutre','liftarm','beam'],['charniere','hinge'],['porte','door'],['fenetre','window'],['vitre','glass'],['arche','arch'],['coin','wedge','corner'],
+    ['panneau','panel'],['equerre','bracket'],['plateau','turntable'],['barre','bar'],['pince','clip'],['cylindre','cylinder'],['engrenage','gear'],['siege','seat']];
+  const variants=w=>{const w1=w.length>3?w.replace(/s$/,''):w,g=SYN.find(l=>l.includes(w1));return g||[w1];};
+  function parseQuery(q){
+    const dims=dimsOf(q);
+    return{dims,words:norm(q).replace(DIM_RE,' ').split(/\s+/).filter(w=>w&&!/^[x×*]$/.test(w)).map(variants)};
+  }
+  // taille demandée 1 x 2 : « 1 x 2 » (ou 2 x 1) d'abord, puis les « 1 x 2 x n » ; jamais « 1 x 12 »
+  function dimRank(want,groups){
+    let best=Infinity;
+    groups.forEach((g,i)=>{
+      if(g.length<want.length)return;
+      const same=want.length===2?[g[0],g[1]].sort().join()===[...want].sort().join():want.every((v,k)=>g[k]===v);
+      if(same)best=Math.min(best,(g.length>want.length?1:0)+(i?2:0));
+    });
+    return best;
+  }
+  // score d'une pièce (plus petit = meilleur), Infinity = écartée
+  function scoreOf(it,q){
+    let score=0;
+    for(const want of q.dims)score+=dimRank(want,it.sizes)*100;
+    for(const alt of q.words){
+      let best=Infinity;
+      for(const w of alt){
+        if(/^\d+$/.test(w)){                              // nombre seul : référence ou cote
+          if(it.ref===w)best=0;else if(it.sizes.some(g=>g.includes(w)))best=Math.min(best,2);else if(w.length>2&&it.ref.startsWith(w))best=Math.min(best,3);
+        }else if((' '+it.hay).includes(' '+w))best=0;else if(it.hay.includes(w))best=Math.min(best,5);
+      }
+      score+=best;
+    }
+    return score+it.hay.split(' ').length*.01;               // à égalité : la pièce la plus simple d'abord
+  }
+  //<<search
+  const rank=(a,b)=>a.score-b.score||bySize(a,b);
+  // de la plus petite à la plus grande : empreinte, grand côté, hauteur, nom (les pièces pas encore mesurées à la fin)
+  function sizeKey(it){
+    const d=it.dim;
+    if(d){const w=Math.max(1,Math.round(d.w)),p=Math.max(1,Math.round(d.d));return[w*p,Math.max(w,p),Math.round(d.h*2)];}
+    return[1e9,0,0];
+  }
+  function bySize(a,b){const x=sizeKey(a),y=sizeKey(b);return x[0]-y[0]||x[1]-y[1]||x[2]-y[2]||a.part.name.localeCompare(b.part.name,undefined,{numeric:true});}
+
   // ---------- onglet Pièces : bandeaux de catégorie, puis les pièces posées directement sur le plateau à tenons ----------
   // Échelle exacte : un tenon de la pièce fait exactement un tenon du plateau (même caméra, mêmes px par tenon). L'empreinte de chaque pièce
   // (largeur × profondeur en tenons entiers) est posée sur des cases entières : ses tenons tombent sur ceux du plateau. Le bas de l'image est
@@ -971,7 +1021,11 @@ function snapshot(object){
       const list=prefs.recent.map(id=>byId.get(id)).filter(it=>it&&!it.hidden);
       return list.length?[{head:recentHead,items:list,showHead:true,keepOrder:true}]:[];   // récentes : dans l'ordre d'utilisation
     }
-    return sections.map(s=>({head:s.head,items:s.items.filter(i=>!i.hidden),showHead:category==='all'})).filter(g=>g.items.length);
+    if(query.trim()){   // recherche : une seule liste, meilleurs résultats en premier
+      const list=items.filter(i=>!i.hidden).sort(rank);
+      return list.length?[{head:recentHead,items:list,showHead:false,keepOrder:true}]:[];
+    }
+    return sections.map(s=>({head:s.head,items:s.items.filter(i=>!i.hidden).sort(bySize),showHead:category==='all',keepOrder:true})).filter(g=>g.items.length);
   }
   // r = empreinte de la pièce en cases (x, z, largeur, profondeur). Le bouton (zone de clic, agrandie pour les petites pièces) entoure l'image ;
   // l'image (slot) est posée à l'échelle exacte : (texels / densité) tenons × px par tenon.
@@ -1144,10 +1198,11 @@ function snapshot(object){
   }
   function apply(){
     if(!built)return;
-    const words=query.trim().toLowerCase().split(/\s+/).filter(Boolean),recentMode=category==='recent';
+    const searching=!!query.trim(),q=parseQuery(query),recentMode=category==='recent';
     items.forEach(it=>{
       const okCat=category==='all'||(recentMode?prefs.recent.includes(it.part.id):it.part.category===category);
-      it.hidden=!(okCat&&words.every(w=>it.hay.includes(w)));
+      it.score=searching?scoreOf(it,q):0;
+      it.hidden=!(okCat&&it.score<Infinity);
       it.button.hidden=it.hidden;
     });
     if(clearBtn)clearBtn.hidden=!query;
@@ -1184,10 +1239,10 @@ function snapshot(object){
     clearBtn=el('button','bm-clear',searchWrap);clearBtn.type='button';clearBtn.textContent='✕';clearBtn.title='Effacer la recherche';clearBtn.setAttribute('aria-label','Effacer la recherche');clearBtn.hidden=true;
     // les touches tapées dans la recherche ne doivent pas déclencher les raccourcis du jeu
     ['keydown','keyup','keypress'].forEach(type=>searchInput.addEventListener(type,e=>e.stopPropagation()));
-    searchInput.addEventListener('input',()=>{query=searchInput.value;apply();body.scrollTop=0;runPreviews();});
+    searchInput.addEventListener('input',()=>{query=searchInput.value;if(query.trim())category='all';apply();body.scrollTop=0;runPreviews();});
     searchInput.addEventListener('keydown',e=>{
       if(e.key==='Escape'){if(searchInput.value){searchInput.value='';query='';apply();}else searchInput.blur();}
-      else if(e.key==='Enter'){const first=items.find(i=>!i.hidden);if(first){first.button.click();searchInput.blur();}}
+      else if(e.key==='Enter'){const first=items.filter(i=>!i.hidden).sort(rank)[0];if(first){first.button.click();searchInput.blur();}}
     });
     const focusPaint=()=>{if(searchWrap.__bmEl)paintElem(searchWrap.__bmEl);};
     searchInput.addEventListener('focus',()=>{searchFocus=true;focusPaint();});
@@ -1214,7 +1269,7 @@ function snapshot(object){
         const button=el('button','bm-hit bm-pc',lay);button.type='button';
         button.title=part.name;button.setAttribute('aria-label',part.name);
         const slot=el('span','bm-thumb pending',button);slot.setAttribute('aria-hidden','true');
-        const dm=prefs.dims[part.id],item={part,button,slot,img:null,key:'',failed:false,error:'',hidden:false,e:null,box:null,y:undefined,dim:dm&&dm.length>=3?{w:dm[0],h:dm[1],d:dm[2]}:null,hay:(part.name+' '+part.id+' '+part.category).toLowerCase()};
+        const dm=prefs.dims[part.id],item={part,button,slot,img:null,key:'',failed:false,error:'',hidden:false,e:null,box:null,y:undefined,dim:dm&&dm.length>=3?{w:dm[0],h:dm[1],d:dm[2]}:null,hay:norm(part.name+' '+part.id+' '+part.category).replace(/\s+/g,' '),sizes:dimsOf(part.name),ref:norm(part.id).replace(/\.dat$/,'')};
         items.push(item);byId.set(part.id,item);section.items.push(item);
         button.__bmItem=item;if(observer)observer.observe(button);if(observerVis)observerVis.observe(button);
         button.onclick=()=>{
@@ -1286,6 +1341,13 @@ function snapshot(object){
     destroyButton=el('button','bm-destroy',actionBar);destroyButton.type='button';
     destroyButton.onclick=()=>setDestroyMode(!destroyMode);
     destroyHint=el('p','',actionBar);
+    const mirrorButton=el('button','bm-mirror for-tools',actionBar);mirrorButton.type='button';
+    mirrorButton.textContent='Inverser en miroir';
+    mirrorButton.title='Inverse la construction tenue en main (gauche ↔ droite)';
+    mirrorButton.onclick=()=>{
+      mirrorButton.disabled=true;
+      Promise.resolve(BrickBuilder.mirrorAssembly()).finally(()=>{mirrorButton.disabled=false;if(typeof ui==='function')ui();});
+    };
     setDestroyMode(false);
   }
   function destroyRayFromEvent(e){

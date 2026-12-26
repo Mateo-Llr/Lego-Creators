@@ -60,6 +60,9 @@
     ['26603.dat','Tile 2 x 3',3,2,P,'tile'],
     ['87079.dat','Tile 2 x 4',4,2,P,'tile'],
     ['69729.dat','Tile 2 x 6',6,2,P,'tile'],
+    ['1751.dat','Tile 4 x 4',4,4,P,'tile'],   // grandes tuiles : sols et routes en beaucoup moins de pièces
+    ['10202.dat','Tile 6 x 6',6,6,P,'tile'],
+    ['90498.dat','Tile 8 x 16',16,8,P,'tile'],
     // Pentes : modèles chargés et conservés dans le cache spécialisé.
     ['3039.dat','Slope 2 x 2 45°',2,2,2*H,'slope'],
     ['3040b.dat','Slope 2 x 1 45°',2,1,2*H,'slope'],
@@ -76,7 +79,6 @@
     ['3008.dat','Brick 1 x 8',8,1,H],
     ['3009.dat','Brick 1 x 6',6,1,H],
     ['3010.dat','Brick 1 x 4',4,1,H],
-    ['15533.dat','Brick 1 x 4 with Embossed Bricks',4,1,H],
     ['3622.dat','Brick 1 x 3',3,1,H],
     ['3004.dat','Brick 1 x 2',2,1,H],
     ['3005.dat','Brick 1 x 1',1,1,H]

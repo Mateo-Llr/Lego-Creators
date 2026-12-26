@@ -25,19 +25,18 @@
   // ---------- interface ----------
   const box=document.createElement('div');
   box.id='perfDebug';box.hidden=true;box.setAttribute('aria-hidden','true');
-  Object.assign(box.style,{position:'fixed',left:'8px',top:'8px',zIndex:'60',pointerEvents:'none',padding:'6px 8px',borderRadius:'8px',
-    background:'rgba(8,12,20,.80)',color:C.txt,font:'11px/1.33 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',whiteSpace:'pre',
-    textShadow:'0 1px 1px #000',minWidth:'330px',maxHeight:'calc(100vh - 16px)',overflow:'hidden'});
+  Object.assign(box.style,{position:'fixed',left:'10px',top:'10px',zIndex:'60',pointerEvents:'none',padding:'10px 12px',borderRadius:'10px',
+    background:'rgba(10,15,24,.90)',color:C.txt,font:'12px/1.45 system-ui,sans-serif',fontVariantNumeric:'tabular-nums',width:'320px',maxHeight:'calc(100vh - 20px)',overflow:'hidden'});
   const text=document.createElement('div'),graph=document.createElement('canvas');
-  const GH=34;graph.width=N;graph.height=GH;
-  Object.assign(graph.style,{display:'block',width:(N*2)+'px',height:GH+'px',marginTop:'4px',imageRendering:'pixelated'});
+  const GH=30;graph.width=N;graph.height=GH;
+  Object.assign(graph.style,{display:'block',width:'100%',height:GH+'px',marginTop:'4px',imageRendering:'pixelated'});
   box.append(text,graph);document.body.appendChild(box);
   const gx=graph.getContext('2d');
 
   // ---------- état ----------
   const times=new Float32Array(N),jsT=new Float32Array(N);
   let head=0,filled=0,last=0,raf=0,open=false,textAt=0;
-  const info=renderer.info;
+  let info=renderer.info;   // remplacé par three.js à chaque restauration du contexte
   let prevAutoReset=info.autoReset;
   const fmt=(v,d=1)=>(+v).toFixed(d);
   const num=v=>v>=1e6?fmt(v/1e6,2)+' M':v>=1e4?fmt(v/1e3,1)+' k':String(Math.round(v));
@@ -49,7 +48,7 @@
   // mesures de l'image courante (remises à zéro à chaque image) et de l'image précédente (cause d'un pic observé à l'image suivante)
   let fr={},secF={},secC={},shadowN=0;
   let prevFr={},prevSecF={},prevJs=0;
-  const mkWin=()=>({t0:performance.now(),n:0,ms:0,js:0,pass:{},sec:{},secN:{},gpu:{},gpuN:0,shUpd:0,gc:0,alloc:0});
+  const mkWin=()=>({t0:performance.now(),n:0,ms:0,js:0,pass:{},sec:{},secN:{},gpu:{},gpuN:0,shUpd:0,gc:0,alloc:0,src:{}});
   let win=mkWin(),shown=null;
   let knownProg=new Set(),newProg=[];
   let spikes=[],prevDel={prog:0,geo:0,tex:0},progLast=-1,geoLast=-1,texLast=-1;
@@ -58,8 +57,12 @@
   // ---------- temps GPU (requêtes de minuterie) ----------
   let gl=null,tq=null,gpuOn=false,activeQ=null,activeLabel=null;
   const pending=[],pool=[];
-  try{gl=renderer.getContext();if(gl&&gl.createQuery){tq=gl.getExtension('EXT_disjoint_timer_query_webgl2');gpuOn=!!tq;}}catch(e){gpuOn=false;}
-  const gpuAvailable=gpuOn;
+  // À rappeler après chaque perte de contexte : l'extension et les requêtes de l'ancien contexte ne sont plus valables.
+  function initGPU(){
+    gl=null;tq=null;gpuOn=false;activeQ=null;activeLabel=null;pending.length=0;pool.length=0;
+    try{gl=renderer.getContext();if(gl&&gl.createQuery&&!gl.isContextLost()){tq=gl.getExtension('EXT_disjoint_timer_query_webgl2');gpuOn=!!tq;}}catch(e){gpuOn=false;}
+  }
+  initGPU();
   function startQ(label){
     if(!gpuOn||activeQ)return;
     try{const q=pool.pop()||gl.createQuery();gl.beginQuery(tq.TIME_ELAPSED_EXT,q);activeQ=q;activeLabel=label;}catch(e){gpuOn=false;activeQ=null;}
@@ -83,6 +86,21 @@
       if(pending.length>400){while(pending.length>150)pool.push(pending.shift().q);}   // le GPU ne suit plus : on jette les plus anciennes
     }catch(e){gpuOn=false;}
   }
+
+  // ---------- provenance des appels de dessin de la scène principale ----------
+  let tiers=new Map();   // racine de chunk → niveau de détail (rafraîchi avec le recensement)
+  function sourceOf(o){
+    let top=o;while(top.parent&&top.parent!==scene)top=top.parent;
+    if(top.userData.__brickChunkRoot)return 'Monde niveau '+(tiers.has(top)?tiers.get(top):'?')+(o.isInstancedMesh?' · pièces instanciées':' · maillages');
+    if(top.userData.__brickChunkObject)return 'Monde · hors racine de chunk';
+    if(top.userData.isTrafficVehicle)return 'Voitures IA';
+    if(top.userData.brick)return 'Briques posées';
+    return (top.name||top.type)+' '+top.uuid.slice(0,4);
+  }
+  const drawWrap=orig=>function(camera,s,geometry,material,object){
+    if(open&&s===scene&&!scene.overrideMaterial){const k=sourceOf(object);win.src[k]=(win.src[k]||0)+1;}
+    return orig.apply(this,arguments);
+  };
 
   // ---------- accroches (installées à l'ouverture, retirées à la fermeture) ----------
   const hooks=[];
@@ -123,11 +141,16 @@
       if(dc>0){shadowN++;add(L_SHAD,ms,dc,dt);if(curPass){curPass.calls+=dc;curPass.tri+=dt;curPass.ms+=ms;}}
     }
   };
+  const stack=[];
   const secWrap=label=>orig=>function(){
     if(!open)return orig.apply(this,arguments);
-    const t=performance.now();
+    const own=!isSub[label],f={child:0},t=performance.now();if(own)stack.push(f);
     try{return orig.apply(this,arguments);}
-    finally{const d=performance.now()-t;secF[label]=(secF[label]||0)+d;secC[label]=(secC[label]||0)+1;}
+    finally{
+      const d=performance.now()-t;
+      if(own){stack.pop();if(stack.length)stack[stack.length-1].child+=d;}
+      secF[label]=(secF[label]||0)+d-f.child;secC[label]=(secC[label]||0)+1;
+    }
   };
   // sections du code (sub = incluse dans la ligne du dessus, non additionnée)
   const SECS=[
@@ -135,6 +158,8 @@
     {label:'Véhicules',obj:()=>window.VehicleSystem,fn:'update'},
     {label:'Tir',obj:()=>window.Shooter,fn:'update'},
     {label:'PNJ',obj:()=>window.NPCs,fn:'update'},
+    {label:'Animaux',obj:()=>window.Animals,fn:'update'},
+    {label:'Visibilité des chunks',obj:()=>window,fn:'updateChunkFrustumVisibility'},
     {label:'Eau : synchro',obj:()=>window,fn:'syncWaterChunks'},
     {label:'Chunks : synchro',obj:()=>window,fn:'syncExtensionChunks'},
     {label:'Chunks : construction',obj:()=>window,fn:'processChunkQueue'},
@@ -159,18 +184,71 @@
   ];
   const isSub=Object.fromEntries(SECS.map(s=>[s.label,!!s.sub]));
   // Durée JS réelle de l'image = somme des callbacks requestAnimationFrame (la boucle du jeu) ; plus fiable que « now » (horodatage de l'image).
-  const rafOrig=window.requestAnimationFrame.bind(window);let jsFrame=0,rafHooked=null;
+  const rafOrig=window.requestAnimationFrame.bind(window),rafWrappers=new WeakMap();let jsFrame=0,rafHooked=null,loops={};
   function hookRaf(){
     if(rafHooked)return;
-    rafHooked=function(cb){return rafOrig(function(t){if(!open)return cb(t);const s=performance.now();try{return cb(t);}finally{jsFrame+=performance.now()-s;}});};
+    rafHooked=function(cb){
+      let wrapped=rafWrappers.get(cb);if(wrapped)return rafOrig(wrapped);
+      // qui demande cette image ? nom de la fonction + fichier:ligne de l'appel (la sonde elle-même est ignorée)
+      const at=(String(new Error().stack).split('\n').slice(1).find(l=>!l.includes('perf-debug')&&/\.(js|html)/.test(l))||'').match(/([\w.-]+\.(?:js|html))[^:\s]*:(\d+):\d+/);
+      const who=(cb.name||'anonyme')+' @ '+(at?at[1]+':'+at[2]:'?');
+      wrapped=function(t){if(!open)return cb(t);const s=performance.now();try{return cb(t);}finally{
+        const ms=performance.now()-s;jsFrame+=ms;const l=loops[who]||(loops[who]={total:0,max:0,n:0});l.total+=ms;l.n++;if(ms>l.max)l.max=ms;}};
+      rafWrappers.set(cb,wrapped);
+      return rafOrig(wrapped);
+    };
     window.requestAnimationFrame=rafHooked;
   }
   function unhookRaf(){if(window.requestAnimationFrame===rafHooked)window.requestAnimationFrame=rafOrig;rafHooked=null;}
+  // Les modules figés (Object.freeze) refusent l'instrumentation : leur temps finissait dans « Logique du jeu (reste) ».
+  // On les remplace par une copie modifiable, qui conserve les accesseurs (get/set).
+  function thaw(){
+    for(const n of ['BrickBuilder','VehicleSystem','Shooter','NPCs','Animals']){
+      const o=window[n];if(!o||!Object.isFrozen(o))continue;
+      const d=Object.getOwnPropertyDescriptors(o);
+      for(const k of Object.keys(d)){d[k].configurable=true;if('value' in d[k])d[k].writable=true;}
+      try{window[n]=Object.create(Object.getPrototypeOf(o),d);}catch(e){}
+    }
+  }
   function install(){
+    thaw();
     hookRaf();
     SECS.forEach(s=>{try{const o=s.obj();if(o)hook(o,s.fn,secWrap(s.label));}catch(e){}});
+    hook(renderer,'renderBufferDirect',drawWrap);
     hook(renderer,'render',passWrap);
     hook(renderer.shadowMap,'render',shadowWrap);
+  }
+
+  // ---------- contexte WebGL perdu, restauré ou remplacé ----------
+  function rebind(){
+    if(open)unhook();
+    info=renderer.info;initGPU();
+    if(open){install();info.autoReset=false;info.reset();knownProg=new Set();progLast=geoLast=texLast=-1;geoPrev=-1;}
+  }
+  // En capture sur document : suit aussi le nouveau canvas créé par recreateRenderer().
+  document.addEventListener('webglcontextlost',e=>{
+    if(e.target!==renderer.domElement)return;
+    gpuOn=false;activeQ=null;activeLabel=null;pending.length=0;pool.length=0;
+  },true);
+  document.addEventListener('webglcontextrestored',e=>{
+    if(e.target===renderer.domElement)setTimeout(rebind,0);   // après three.js, qui recrée info et shadowMap
+  },true);
+
+  // ---------- images longues vues par le navigateur (Chrome/Edge) : nomme le script, même hors de la boucle du jeu ----------
+  let longFrames=[],observer=null;
+  function watchLong(){
+    try{
+      observer=new PerformanceObserver(list=>{
+        for(const f of list.getEntries()){
+          if(f.duration<100)continue;
+          const who=Array.from(f.scripts||[]).sort((a,b)=>b.duration-a.duration).slice(0,3)
+            .map(s=>Math.round(s.duration)+' ms '+(s.sourceFunctionName||s.invoker||'?')+' ('+(String(s.sourceURL).split('/').pop().split('?')[0]||'?')+')');
+          longFrames.unshift(Math.round(f.duration)+' ms : '+(who.join(' · ')||'aucun script long (GPU, ramasse-miettes ou navigateur)'));
+          if(longFrames.length>8)longFrames.length=8;
+        }
+      });
+      observer.observe({type:'long-animation-frame'});
+    }catch(e){observer=null;}
   }
 
   // ---------- recensement du monde (1 fois par seconde) ----------
@@ -180,6 +258,7 @@
     if(typeof extensionChunks==='undefined'||typeof cam==='undefined'||!THREE.Frustum)return out;
     if(!frustum){frustum=new THREE.Frustum();pm=new THREE.Matrix4();sph=new THREE.Sphere();}
     cam.updateMatrixWorld();pm.copy(cam.matrixWorld).invert().premultiply(cam.projectionMatrix);frustum.setFromProjectionMatrix(pm);   // matrice recalculée ici : ne dépend pas de l'état interne de la caméra
+    tiers=new Map();extensionChunks.forEach(c=>{if(c.root)tiers.set(c.root,c.tier);const o=c.replaces;if(o&&o.root)tiers.set(o.root,o.tier);});
     extensionChunks.forEach(c=>{
       const k=c.tier|0,t=out.tiers[k]||(out.tiers[k]={chunks:0,objs:0,vis:0,inst:0,tri:0,triAll:0,name:(typeof LOD_TIERS!=='undefined'&&LOD_TIERS[k]&&LOD_TIERS[k].name)||('niv '+k)});
       t.chunks++;
@@ -250,8 +329,9 @@
     const n=Math.max(1,win.n),gn=Math.max(1,win.gpuN||win.n);
     const s={n:win.n,ms:win.ms/n,js:Math.min(win.js,win.ms)/n,pass:{},sec:{},gpu:{},shUpd:win.shUpd/n,gc:win.gc,alloc:win.alloc,span:now-win.t0};
     for(const l in win.pass){const p=win.pass[l];s.pass[l]={ms:p.ms/n,calls:p.calls/n,tri:p.tri/n};}
-    for(const l in win.sec)s.sec[l]={ms:win.sec[l]/n,n:win.secN[l]/n};
+    for(const l in win.sec)s.sec[l]=win.sec[l]/n;
     for(const l in win.gpu)s.gpu[l]=win.gpu[l]/gn;
+    s.src=Object.entries(win.src).map(([k,v])=>[k,v/n]).sort((a,b)=>b[1]-a[1]).slice(0,10);
     s.gpuTotal=Object.values(s.gpu).reduce((a,b)=>a+b,0);
     s.gpuOk=gpuOn&&win.gpuN>0;
     shown=s;win=mkWin();
@@ -260,12 +340,12 @@
   // ---------- courbe ----------
   function drawGraph(){
     gx.clearRect(0,0,N,GH);
-    gx.fillStyle='rgba(255,255,255,.18)';gx.fillRect(0,GH-GH*16.7/50,N,1);gx.fillRect(0,GH-GH*33.3/50,N,1);   // repères 60 i/s et 30 i/s ; échelle 0–50 ms
+    const y=ms=>GH-Math.min(GH,GH*ms/50);
     for(let i=0;i<filled;i++){
-      const idx=(head-filled+i+N)%N,ms=times[idx],h=Math.max(1,Math.min(GH,GH*ms/50)),hj=Math.max(0,Math.min(h,GH*jsT[idx]/50));
-      gx.fillStyle=ms<=18?C.ok:ms<=34?C.mid:C.bad;gx.fillRect(N-filled+i,GH-h,1,h);
-      gx.fillStyle='rgba(70,150,255,.9)';gx.fillRect(N-filled+i,GH-hj,1,hj);                  // bleu = part JavaScript de l'image
+      const ms=times[(head-filled+i+N)%N];
+      gx.fillStyle=ms<=TARGET_MS+1?C.ok:ms<=34?C.mid:C.bad;gx.fillRect(N-filled+i,y(ms),1,GH-y(ms));
     }
+    gx.fillStyle='rgba(255,255,255,.7)';gx.fillRect(0,y(TARGET_MS),N,1);   // objectif
   }
 
   // ---------- statistiques d'images ----------
@@ -276,117 +356,108 @@
     return{avg:sum/n,worst:a[n-1],low:a[Math.min(n-1,Math.floor(n*.99))],over33:o33,over50:o50};
   }
 
-  // ---------- diagnostic ----------
-  function diagnose(s,st){
-    if(!s)return span(C.dim,'mesure en cours…');
-    const f=s.ms||st.avg;if(!f)return span(C.dim,'mesure en cours…');
-    const cpuRender=PASSES.reduce((a,l)=>a+(s.pass[l]?s.pass[l].ms:0),0);
-    const items=[];
-    for(const l in s.sec)if(!isSub[l])items.push([l+' (CPU)',s.sec[l].ms]);
-    items.push(['soumission du rendu (CPU)',cpuRender]);
-    const gpuItems=s.gpuOk?Object.keys(s.gpu).map(l=>[l+' (GPU)',s.gpu[l]]):[];
-    const best=a=>a.sort((x,y)=>y[1]-x[1])[0];
-    let head,sus;
-    if(s.gpuOk&&s.gpuTotal>f*.8){head=span(C.bad,'GPU')+' limite : '+fmt(s.gpuTotal)+' ms de GPU sur '+fmt(f)+' ms';sus=best(gpuItems);}
-    else if(s.js>f*.8){head=span(C.bad,'CPU')+' limite : '+fmt(s.js)+' ms de JS sur '+fmt(f)+' ms';sus=best(items.concat([]));}
-    else if(f<17.5){head=span(C.ok,'OK')+' : 60 i/s tenus ('+fmt(s.js)+' ms JS'+(s.gpuOk?' · '+fmt(s.gpuTotal)+' ms GPU':'')+')';}
-    else{head=span(C.mid,'Plafond / vsync')+' : JS '+fmt(s.js)+' ms'+(s.gpuOk?' · GPU '+fmt(s.gpuTotal)+' ms':'')+' pour '+fmt(f)+' ms';if(s.gpuOk&&gpuItems.length)sus=best(gpuItems);}
-    return head+(sus&&sus[1]>.3?'\n  suspect n°1 : '+span(C.acc,sus[0])+' '+fmt(sus[1])+' ms':'');
+  // ---------- synthèse ----------
+  const TARGET_FPS=70,TARGET_MS=1000/TARGET_FPS;
+  const strip=h=>String(h).replace(/<[^>]*>/g,'');
+  const GROUPS={'PNJ':'PNJ','Chunks : construction':'Chargement du monde','Chunks : synchro':'Chargement du monde','Visibilité des chunks':'Chargement du monde','Eau : synchro':'Chargement du monde',
+    'Sol : ground()':'Sol et collisions','Collision : blocked()':'Sol et collisions','Caméra : collision':'Sol et collisions','HUD':'Interface',
+    'Véhicules':'Véhicules','Physique briques':'Physique','Reflets : calcul':'Reflets'};
+  const PASS_NAMES={[L_MAIN]:'Dessin de la scène',[L_NORM]:'SSAO',[L_SHAD]:'Ombres',[L_POST]:'Effets d’image',[L_ENV]:'Reflets'};
+  function summary(){
+    const s=shown,st=stats(),costs={},add=(k,v)=>{if(v>0)costs[k]=(costs[k]||0)+v;};
+    let calls=0,tris=0,used=0;
+    if(s){
+      for(const l in s.pass){const p=s.pass[l];add(PASS_NAMES[l],p.ms);used+=p.ms;calls+=p.calls;tris+=p.tri;}
+      for(const l in s.sec)if(!isSub[l]){add(GROUPS[l]||'Divers',s.sec[l]);used+=s.sec[l];}
+      if(s.sec['Composer (total)']){
+        const inside=[L_MAIN,L_NORM,L_POST,L_SHAD].reduce((a,l)=>a+(s.pass[l]?s.pass[l].ms:0),0),over=Math.max(0,s.sec['Composer (total)']-inside);
+        add('Effets d’image',over);used+=over;
+      }
+      add('Logique du jeu (reste)',s.js-used);
+    }
+    const queue=typeof chunkQueue!=='undefined'?chunkQueue.length:0;
+    const ssao=typeof fxApi!=='undefined'&&!!fxApi&&typeof useFX!=='undefined'&&useFX&&fxApi.stage===0;
+    const list=Object.entries(costs).filter(e=>e[1]>=.3).sort((a,b)=>b[1]-a[1]);
+    let verdict='Mesure en cours…';
+    if(s){
+      const gpu=s.gpuOk?s.gpuTotal:0;
+      if(st.avg<=TARGET_MS+.5)verdict='Objectif atteint.';
+      else if(s.js>=gpu&&s.js>TARGET_MS*.8)verdict='Le processeur limite : '+fmt(s.js)+' ms par image, pour '+fmt(TARGET_MS)+' visées.';
+      else if(gpu>TARGET_MS*.8)verdict='La carte graphique limite : '+fmt(gpu)+' ms par image.';
+      else verdict='Images en attente de l’écran : vérifier sa fréquence (70 i/s exige au moins 75 Hz).';
+    }
+    const tips=[];
+    if(queue>50)tips.push('Monde en cours de chargement : attendre avant de juger les performances.');
+    if(ssao&&st.avg>TARGET_MS)tips.push('Couper le SSAO : la scène est dessinée deux fois.');
+    if(s&&(s.sec['PNJ']||0)>3)tips.push('Les PNJ coûtent cher : voir les saccades.');
+    return{s,st,list,calls,tris,queue,ssao,verdict,tips};
   }
+  const chunksReady=()=>typeof extensionChunks!=='undefined'?extensionChunks.size:0;
+  const title=t=>'<div style="margin-top:8px;color:'+C.dim+'">'+t+'</div>';
+  const row=(a,b)=>'<div style="display:flex;justify-content:space-between;gap:8px"><span>'+a+'</span><span>'+b+'</span></div>';
 
   // ---------- affichage ----------
   function render(){
-    const st=stats(),s=shown,r=info.render,m=info.memory,L=[];
-    const fps=st.avg?1000/st.avg:0;
-    L.push(span(col(st.avg,18,34),fmt(fps,0)+' i/s   '+fmt(st.avg)+' ms')+'  (pire '+fmt(st.worst)+' · 1% bas '+fmt(st.low)+')   '+span(st.over33?C.mid:C.dim,'>33 ms : '+st.over33+'/'+filled)+(st.over50?span(C.bad,'  >50 ms : '+st.over50):''));
-    L.push('Diagnostic  '+diagnose(s,st));
+    const d=summary(),st=d.st,fps=st.avg?1000/st.avg:0,max=d.list.length?d.list[0][1]:1;
+    const color=fps>=TARGET_FPS-2?C.ok:fps>=45?C.mid:C.bad;
+    let h=row('<b style="font-size:28px;color:'+color+'">'+fmt(fps,0)+'</b> images/s',fmt(st.avg)+' ms · 1 % lents : '+fmt(st.low,0)+' ms');
+    h+='<div>'+d.verdict+'</div>';
+    if(d.s){
+      h+=title('Temps processeur par image (ms)');
+      d.list.slice(0,6).forEach(([k,v])=>{h+=row(k,fmt(v))+'<div style="height:3px;width:'+Math.round(v/max*100)+'%;background:'+C.acc+'"></div>';});
+      h+=title('Rendu')+row(Math.round(d.calls)+' appels · '+num(d.tris)+' triangles',d.s.gpuOk?'GPU '+fmt(d.s.gpuTotal)+' ms':'GPU non mesuré');
+    }
+    h+=title('Saccades récentes');
+    if(!spikes.length)h+='<div>Aucune</div>';
+    spikes.slice(0,3).forEach(p=>{h+=row(fmt(p.ms,0)+' ms',strip(p.why).split(' · ')[0]);});
+    h+=title('Monde')+row(chunksReady()+' chunks prêts',d.queue?d.queue+' en attente':'chargement terminé');
+    d.tips.slice(0,2).forEach(t=>{h+='<div style="margin-top:6px;color:'+C.mid+'">'+t+'</div>';});
+    h+=title(performance.now()<copiedUntil?'Rapport copié':'F3 fermer · F4 copier le rapport complet');
+    text.innerHTML=h;
+  }
+  let copiedUntil=0;
+
+  // ---------- rapport copié (F4) ----------
+  function report(){
+    const d=summary(),s=d.s,st=d.st,L=[];
+    L.push('PERFORMANCES : '+fmt(st.avg?1000/st.avg:0,0)+' i/s · '+fmt(st.avg)+' ms · 1 % lents '+fmt(st.low)+' ms · pire '+fmt(st.worst)+' ms · objectif '+TARGET_FPS+' i/s');
+    L.push(d.verdict);
+    d.tips.forEach(t=>L.push('! '+t));
     if(s){
-      // --- Image : JS contre attente, puis le détail
-      const cpuRender=PASSES.reduce((a,l)=>a+(s.pass[l]?s.pass[l].ms:0),0);
-      let secSum=0;for(const l in s.sec)if(!isSub[l])secSum+=s.sec[l].ms;
-      const compS=s.sec['Composer (total)'],compOver=compS?Math.max(0,compS.ms-[L_MAIN,L_NORM,L_POST,L_SHAD].reduce((x,l)=>x+(s.pass[l]?s.pass[l].ms:0),0)):0;
-      const other=Math.max(0,s.js-cpuRender-secSum-compOver),wait=Math.max(0,s.ms-s.js);
-      L.push(span(C.dim,'── Image (ms, moyenne) · courbe : bleu = JS, couleur = attente GPU/vsync'));
-      L.push('JS total '+pad(fmt(s.js),5)+' '+span(C.acc,bar(s.js,s.ms||1))+'   attente '+pad(fmt(wait),5));
-      L.push('  rendu (soumission)  '+pad(fmt(cpuRender),5)+' '+span(C.acc,bar(cpuRender,s.ms||1)));
-      Object.keys(s.sec).sort((a,b)=>(isSub[a]-isSub[b])||0).filter(l=>!isSub[l]).sort((a,b)=>s.sec[b].ms-s.sec[a].ms).forEach(l=>{
-        const v=s.sec[l].ms;if(v<.02)return;
-        L.push('  '+(l+'                       ').slice(0,21)+pad(fmt(v,2),5)+' '+span(C.acc,bar(v,s.ms||1))+(l==='Chunks : construction'?subLines(s):''));
-      });
-      const comp=s.sec['Composer (total)'];
-      if(comp){
-        const inside=[L_MAIN,L_NORM,L_POST,L_SHAD].reduce((a,l)=>a+(s.pass[l]?s.pass[l].ms:0),0),over=Math.max(0,comp.ms-inside);
-        L.push('  composer : surcoût     '+pad(fmt(over,2),5)+' '+span(C.acc,bar(over,s.ms||1))+span(C.dim,'  (hors dessin)'));
-        const sw=(s.sec['SSAO : échange géométries']?s.sec['SSAO : échange géométries'].ms:0)+(s.sec['SSAO : restauration']?s.sec['SSAO : restauration'].ms:0);
-        if(sw>=.02)L.push('      └ échange géom. SSAO '+pad(fmt(sw,2),5)+' ms');
-      }
-      L.push('  autre (logique, caméra, ciel…) '+pad(fmt(other),4));
-      // --- GPU / passes
-      L.push(span(C.dim,'── Passes de rendu  (GPU ms · CPU ms · appels · triangles)'+(gpuAvailable?'':'  [minuterie GPU indisponible]')));
-      let tc=0,tt=0,tg=0;
-      PASSES.forEach(l=>{
-        const p=s.pass[l];if(!p)return;
-        const g=s.gpuOk&&s.gpu[l]!==undefined?s.gpu[l]:null;tc+=p.calls;tt+=p.tri;if(g!==null)tg+=g;
-        L.push((l+'                  ').slice(0,17)+' '+(g!==null?span(col(g,4,9),pad(fmt(g),5)):span(C.dim,'  n/d'))+' · '+pad(fmt(p.ms),5)+' · '+pad(Math.round(p.calls),4)+' · '+pad(num(p.tri),7)+(g!==null?' '+span(col(g,4,9),bar(g,s.ms||1)):''));
-      });
-      L.push('Total             '+(s.gpuOk?pad(fmt(tg),5):'  n/d')+' ·       · '+pad(Math.round(tc),4)+' · '+pad(num(tt),7)+'   '+span(C.dim,'ombres recalculées '+fmt(s.shUpd,1)+'×/image'));
+      L.push('','Processeur (ms/image, JS total '+fmt(s.js)+')');
+      d.list.forEach(([k,v])=>L.push('  '+k.padEnd(26)+pad(fmt(v),6)));
+      L.push('','Passes (CPU ms · GPU ms · appels · triangles)');
+      PASSES.forEach(l=>{const p=s.pass[l];if(p)L.push('  '+l.padEnd(20)+pad(fmt(p.ms),5)+' · '+pad(s.gpuOk&&s.gpu[l]!==undefined?fmt(s.gpu[l]):'n/d',5)+' · '+pad(Math.round(p.calls),5)+' · '+num(p.tri));});
     }
-    // --- Pics
-    L.push(span(C.dim,'── Dernières saccades (images > '+spikeLimit()+' ms)'));
-    if(!spikes.length)L.push(span(C.dim,'  aucune'));
-    spikes.slice(0,4).forEach(sp=>L.push('  il y a '+pad(fmt((performance.now()-sp.at)/1000,0),3)+' s  '+span(col(sp.ms,34,60),pad(fmt(sp.ms,0),3)+' ms')+'  '+sp.why));
-    // --- Monde
-    L.push(span(C.dim,'── Monde'));
-    const q=[];
-    if(typeof extensionChunks!=='undefined')q.push(extensionChunks.size+' chunks');
-    if(typeof chunkQueue!=='undefined')q.push('file '+chunkQueue.length);
-    if(typeof objectQueue!=='undefined')q.push('villes '+objectQueue.length);
-    if(typeof decorQueue!=='undefined')q.push('décor '+decorQueue.length);
-    if(typeof waterQueue!=='undefined')q.push('eau '+waterQueue.length);
-    if(typeof disposeQueue!=='undefined')q.push('à libérer '+disposeQueue.length);
-    L.push(q.join(' · '));
-    const lastTask=window.__brickLastChunkTask;
-    if(lastTask)L.push(span(C.dim,'  dernière étape : ')+lastTask.kind+' '+fmt(lastTask.ms,1)+' ms'+(lastTask.key?' · '+lastTask.key:'')+(lastTask.tier>=0?' · niv '+lastTask.tier:''));
+    if(s&&s.src.length){L.push('','Appels de la scène principale par source (par image)');s.src.forEach(([k,v])=>L.push('  '+k.padEnd(40)+pad(Math.round(v),5)));}
+    L.push('','Boucles d’animation (ms par appel en moyenne · pire · appels)');
+    Object.entries(loops).sort((a,b)=>b[1].total-a[1].total).slice(0,8).forEach(([k,l])=>L.push('  '+k+' : '+fmt(l.total/l.n)+' · '+fmt(l.max,0)+' · '+l.n));
+    L.push('','Saccades');
+    spikes.slice(0,5).forEach(p=>L.push('  '+fmt(p.ms,0)+' ms : '+strip(p.why)));
+    if(longFrames.length){L.push('','Images longues (script responsable)');longFrames.forEach(t=>L.push('  '+t));}
+    L.push('','Monde : '+chunksReady()+' chunks prêts · '+d.queue+' en attente · villes '+(typeof objectQueue!=='undefined'?objectQueue.length:0));
     if(census){
-      L.push(span(C.dim,' niveau        chunks  objets  visibles  tri dans le champ / total'));
-      Object.keys(census.tiers).sort().forEach(k=>{const t=census.tiers[k];
-        L.push((' '+k+' '+t.name+'              ').slice(0,15)+pad(t.chunks,6)+pad(t.objs,8)+pad(t.vis,9)+'  '+pad(num(t.tri),7)+' / '+num(t.triAll));});
-      census.top.forEach(t=>L.push(span(C.dim,'  lourd : niv '+t.tier+' · ')+num(t.tr)+' tri (×'+t.n+') '+span(C.dim,t.mat.replace('Mesh','')+(t.shadow?' · ombre':''))));
-      L.push('Scène '+census.kids+' objets racine · '+census.studs+' groupes de tenons');
-      if(census.others){
-        L.push(span(C.dim,'── Hors chunks, dans le champ : '+census.othersTotal+' appels de dessin PAR passe'));
-        census.others.forEach(o=>L.push('  '+(o.name+'                          ').slice(0,26)+pad(o.meshes,4)+' maillages · '+pad(o.mats,3)+' matériaux · '+span(C.dim,o.cast+' ombres · '+num(o.tri)+' tri')));
-        if(census.rootHeavy)census.rootHeavy.forEach(o=>{L.push('  ROOT '+(o.tag?o.tag+' ':'')+o.name+' ['+o.uuid+'] '+o.meshes+' maillages · '+o.materials+' mat. · '+o.shadows+' ombres · '+num(o.tri)+' tri · '+o.children+' enfants · '+o.x+','+o.y+','+o.z);if(o.childTop)L.push('    enfants lourds : '+o.childTop);});
-      }
+      Object.keys(census.tiers).sort().forEach(k=>{const t=census.tiers[k];L.push('  '+t.name.padEnd(8)+t.chunks+' chunks · '+t.objs+' objets · '+t.vis+' visibles · '+num(t.tri)+' / '+num(t.triAll)+' tri');});
+      census.top.forEach(t=>L.push('  pièce lourde : niveau '+t.tier+' · '+num(t.tr)+' tri (×'+t.n+')'));
+      const same=new Map();   // objets identiques regroupés sur une ligne
+      (census.rootHeavy||[]).forEach(o=>{const k=(o.tag||o.name)+' · '+o.meshes+' maillages · '+o.materials+' matériaux · '+o.shadows+' ombres';const e=same.get(k)||{n:0,tri:o.tri,top:o.childTop};e.n++;same.set(k,e);});
+      if(same.size)L.push('','Gros objets hors chunks');
+      same.forEach((e,k)=>L.push('  '+e.n+'× '+k+' · '+num(e.tri)+' tri'+(e.top?' | '+e.top.split(' | ')[0]:'')));
     }
-    // --- Mémoire
-    L.push(span(C.dim,'── Mémoire & écran'));
-    if(newProg.length)L.push(span(C.dim,'Programmes compilés en jeu : ')+newProg.map(n=>n.name+(n.tags?'['+n.tags+']':'')).join(', '));
-    L.push(m.geometries+' géométries '+growthTxt(growth.geo)+' · '+m.textures+' textures '+growthTxt(growth.tex)+' · '+(info.programs?info.programs.length:0)+' programmes');
-    if(performance&&performance.memory){
-      const gcs=gcCount10.length;
-      L.push('JS '+fmt(performance.memory.usedJSHeapSize/1048576,0)+' / '+fmt(performance.memory.jsHeapSizeLimit/1048576,0)+' Mo · '+span(gcs>6?C.mid:C.dim,'ramasse-miettes '+gcs+'/10 s')+(s?' · alloc '+fmt(s.alloc/1048576/(s.span/1000),1)+' Mo/s':''));
-    }
-    const size=renderer.getSize(new THREE.Vector2());
-    let fx='';if(typeof useFX!=='undefined'&&typeof fxApi!=='undefined'){fx=!useFX||!fxApi?'  effets : non':'  SSAO '+(fxApi.stage===0?'oui':'non');}
-    let sh='';if(typeof sun!=='undefined'&&sun.shadow)sh='  ombres '+sun.shadow.mapSize.x+'²';
-    L.push(size.x+'×'+size.y+' @'+fmt(renderer.getPixelRatio(),2)+'x'+fx+sh);
-    if(typeof pl!=='undefined'&&pl)L.push('Position '+fmt(pl.x)+' '+fmt(pl.y)+' '+fmt(pl.z));
-    L.push(span(C.dim,'F3 masquer · F4 copier le rapport'));
-    text.innerHTML=L.join('\n');
+    const m=info.memory,size=renderer.getSize(new THREE.Vector2()),mem=performance.memory;
+    L.push('','Réglages : '+size.x+'×'+size.y+' @'+fmt(renderer.getPixelRatio(),2)+'x · SSAO '+(d.ssao?'oui':'non')+(typeof sun!=='undefined'&&sun.shadow?' · ombres '+sun.shadow.mapSize.x:''));
+    L.push('Mémoire : '+m.geometries+' géométries ('+growth.geo+'/s) · '+m.textures+' textures · '+(info.programs?info.programs.length:0)+' programmes'+(mem?' · JS '+fmt(mem.usedJSHeapSize/1048576,0)+' Mo · ramasse-miettes '+gcCount10.length+'/10 s':'')+(s?' · alloc '+fmt(s.alloc/1048576/(s.span/1000),0)+' Mo/s':''));
+    if(newProg.length)L.push('Shaders compilés en jeu : '+newProg.map(n=>n.name).join(', '));
+    if(typeof pl!=='undefined'&&pl)L.push('Position : '+fmt(pl.x)+' '+fmt(pl.y)+' '+fmt(pl.z));
+    return L.join('\n');
   }
-  function subLines(s){
-    let out='';
-    ['créer chunk','décor','regroupement','libération','masque d\'eau'].forEach(l=>{const v=s.sec[l];if(v&&v.ms>=.05)out+='\n      └ '+(l+'            ').slice(0,14)+pad(fmt(v.ms,2),5)+' ms';});
-    return out;
-  }
-  const growthTxt=v=>v>0?span(v>20?C.bad:C.mid,'(+'+v+'/s)'):v<0?span(C.dim,'('+v+'/s)'):'';
   const spikeLimit=()=>Math.max(40,Math.round(stats().avg*2));
 
   // ---------- boucle ----------
   function tick(now){
     if(!open)return;
     raf=rafOrig(tick);
+    if(renderer.getContext()!==gl)rebind();   // renderer recréé (changement d'anti-aliasing)
     const t=performance.now();
     const js=jsFrame;jsFrame=0;let dt=0;
     if(last){dt=Math.min(300,now-last);times[head]=Math.min(200,dt);jsT[head]=Math.min(dt,js);head=(head+1)%N;filled=Math.min(N,filled+1);}
@@ -411,7 +482,7 @@
         parts.sort((a,b)=>b[1]-a[1]);
         const known=parts.reduce((a,b)=>a+b[1],0);
         let why=parts.slice(0,3).map(p=>p[0]+' '+fmt(p[1])).join(' · ');
-        if(known<dt*.5)why+=(why?' · ':'')+span(C.mid,'attente GPU / système '+fmt(dt-known,0)+' ms');
+        if(known<dt*.5)why+=(why?' · ':'')+span(C.mid,'non mesuré (GPU, navigateur ou autre script) '+fmt(dt-known,0)+' ms');
         if(prevDel.prog>0){const np=newProg[newProg.length-1];why+=' '+span(C.bad,'· +'+prevDel.prog+' programme(s) = compilation de shader'+(np?' ('+np.name+(np.tags?' '+np.tags:'')+')':''));}
         if(prevDel.geo>25)why+=' '+span(C.mid,'· +'+prevDel.geo+' géométries (envoi GPU)');
         if(prevDel.tex>0)why+=' '+span(C.mid,'· +'+prevDel.tex+' texture(s)');
@@ -433,25 +504,25 @@
       lastCensus=t;census=doCensus();
       const mm=info.memory;if(geoPrev>=0){growth.geo=mm.geometries-geoPrev;growth.tex=mm.textures-texPrev;}geoPrev=mm.geometries;texPrev=mm.textures;
     }
-    if(now-textAt>250){textAt=now;render();drawGraph();}
+    if(now-textAt>500){textAt=now;render();drawGraph();}
     info.reset();        // autoReset désactivé pendant l'affichage : les compteurs cumulent TOUTES les passes de l'image (ombre, SSAO, bloom…)
   }
   function show(){
-    if(open)return;open=true;box.hidden=false;prevAutoReset=info.autoReset;info.autoReset=false;info.reset();
+    if(open)return;if(renderer.getContext()!==gl)rebind();info=renderer.info;open=true;box.hidden=false;prevAutoReset=info.autoReset;info.autoReset=false;info.reset();
     filled=0;head=0;last=0;textAt=0;win=mkWin();shown=null;spikes=[];census=null;geoPrev=-1;heapPrev=0;gcCount10=[];lastCensus=0;jsFrame=0;knownProg=new Set();newProg=[];
     fr={};secF={};secC={};prevFr={};prevSecF={};prevDel={prog:0,geo:0,tex:0};progLast=-1;
-    install();raf=rafOrig(tick);
+    longFrames=[];loops={};watchLong();install();raf=rafOrig(tick);
   }
   function hide(){
     if(!open)return;open=false;box.hidden=true;cancelAnimationFrame(raf);info.autoReset=prevAutoReset;
-    endQ();unhook();unhookRaf();
+    endQ();unhook();unhookRaf();if(observer){observer.disconnect();observer=null;}
     while(pending.length)pool.push(pending.shift().q);
   }
   const toggle=()=>open?hide():show();
   function copy(){
-    const t=text.innerText||text.textContent;
-    try{navigator.clipboard.writeText(t);}catch(e){console.log(t);}
-    return t;
+    const t=report();copiedUntil=performance.now()+2000;
+    try{navigator.clipboard.writeText(t).catch(()=>console.log(t));}catch(e){console.log(t);}
+    render();return t;
   }
   addEventListener('keydown',e=>{
     if(e.ctrlKey||e.metaKey||e.altKey)return;

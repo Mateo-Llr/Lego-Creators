@@ -2,7 +2,9 @@
 const MM=1/8, H=9.6*MM, P=3.2*MM, SR=2.4*MM, SH=1.7*MM;
 // Palette LEGO et couleurs du jeu : voir palette.js (chargé avant ce fichier)
 const G=Palette.game;
-const lin=h=>new THREE.Color(h).convertSRGBToLinear();
+// Teintes affichées proches du plastique réel. La valeur de la palette reste l'identifiant (sauvegardes intactes) ; seul le rendu change.
+const REAL_PLASTIC={0xD67923:0xFE8A18,0xB40000:0xC91A09,0x1E5AA8:0x0A62C4,0x91501C:0xA95500,0x469BC3:0x078BC9,0x7396C8:0x5A93DB,0xD7BA8C:0xE4CD9E,0xA5CA18:0xBBE90B};
+const lin=h=>new THREE.Color(REAL_PLASTIC[h]??h).convertSRGBToLinear();
 // ---------- Réglages du rendu (un seul endroit pour ajuster l'ambiance) ----------
 // Objectif : le rendu des jeux LEGO (LEGO Worlds, LEGO Movie) : couleurs franches fidèles à la palette, plastique brillant,
 // ombres douces et bleutées, ciel bleu vif. Repères visés pour une brique de couleur C (palette.js) :
@@ -12,12 +14,12 @@ const lin=h=>new THREE.Color(h).convertSRGBToLinear();
 //   (l'ancienne courbe ACES par canal délavait les couleurs vives).
 // saturation : 1 = neutre, >1 = plus vif ; contrast : S léger ; split : teinte froide des ombres / chaude des lumières.
 // clearcoat / envMap : brillance et reflets du plastique (trop haut : voile blanc qui délave la couleur).
-// fogNear / fogFar : brume atmosphérique bleutée (plus elle commence près, plus le lointain paraît profond).
-const LOOK={sun:.94,hemi:.48,fill:.24,exposure:1.035,knee:.84,saturation:1.065,contrast:.16,split:.48,
-  clearcoat:.24,clearcoatRoughness:.24,envMap:.30,
-  fogNear:140,fogFar:540,
+// fogNear / fogFar : brume atmosphérique bleutée ; le fondu lointain masque les maillages fortement simplifiés.
+const LOOK={sun:.94,hemi:.62,fill:.38,exposure:1.035,knee:.84,saturation:1.035,contrast:.12,split:.12,
+  clearcoat:.12,clearcoatRoughness:.32,envMap:.18,
+  fogNear:220,fogFar:780,
   skyHorizon:0xA8D9FF,skyZenith:0x1F70F2,fogDay:0xAEDDFF,
-  cloudCover:.52,cloudSpeed:1,          // nuages procéduraux (ciel) : couverture (0,45 = très nuageux · 0,52 = cumulus épars · 0,62 = quelques nuages), vitesse de dérive
+  cloudCover:.52,cloudSpeed:.18,          // nuages procéduraux (ciel) : couverture (0,45 = très nuageux · 0,52 = cumulus épars · 0,62 = quelques nuages), vitesse de dérive
   dayStart:215,   // la partie démarre à ce temps (s) du cycle de 480 s : 0 = minuit, 120 = aube, 240 = midi (soleil au zénith), 360 = crépuscule
   // Eau (shader procédural) : couleurs sRGB du bord (peu profond) → large (profond) ; chop = hauteur des vagues (pente) ; foam = intensité de l'écume du rivage
   waterShallow:0x52E0CF,waterMid:0x23A4EE,waterDeep:0x0A4DC2,waterChop:.30,waterFoam:1};
@@ -26,6 +28,33 @@ const R=.45, STEP=.45, BASE=P, HALF=48;
 // Vernis brillant (clearcoat) : dans three r128 le shader des MeshPhysicalMaterial garde TOUT le code du vernis même quand clearcoat vaut 0,
 // donc mettre la valeur à 0 ne coûte pas moins cher. Pour le désactiver vraiment, on retire la directive #define CLEARCOAT du shader
 // (réglage « Vernis brillant » dans les paramètres). Les matériaux concernés s'enregistrent ici ; ceux créés plus tard suivent l'état courant.
+// ---------- Joints entre les briques ----------
+// Un léger assombrissement le long des bords de chaque pièce. BRICK_SEAM règle sa force (0 = aucun joint). Le trait s'efface
+// avec la distance pour ne pas scintiller. aSeam (demi-largeur X, bas, demi-largeur Z) est ajouté aux géométries par seamed() ;
+// sans lui (valeur nulle), le shader ne change rien.
+const BRICK_SEAM=.22;
+{const C=THREE.ShaderChunk;
+  C.clipping_planes_pars_vertex+='\nattribute vec3 aSeam;varying vec3 vSeamH,vSeamP,vSeamN;';
+  C.clipping_planes_vertex+='\nvSeamH=aSeam;vSeamP=position;vSeamN=normal;';
+  C.clipping_planes_pars_fragment+='\nvarying vec3 vSeamH,vSeamP,vSeamN;';
+  C.color_fragment+=`
+  {
+    vec3 sn=abs(vSeamN);float sx=vSeamH.x-abs(vSeamP.x),sz=vSeamH.z-abs(vSeamP.z),sy=vSeamP.y-vSeamH.y;
+    float se=sn.y>.7?min(sx,sz):(sn.x>sn.z?min(sz,sy):min(sx,sy));   // les deux bords situés dans le plan de la face
+    float sw=max(.04,fwidth(se)*1.2);
+    float line=(1.-smoothstep(0.,sw,se))*clamp(2.-sw/.08,0.,1.)*step(.001,vSeamH.x);
+    diffuseColor.rgb*=1.-${BRICK_SEAM.toFixed(2)}*line;
+  }`;
+}
+function seamed(geo){
+  if(geo&&!geo.attributes.aSeam){
+    geo.computeBoundingBox();const b=geo.boundingBox,n=geo.attributes.position.count,a=new Float32Array(n*3);
+    const hx=Math.max(-b.min.x,b.max.x),hz=Math.max(-b.min.z,b.max.z);
+    for(let i=0;i<n;i++){a[3*i]=hx;a[3*i+1]=b.min.y;a[3*i+2]=hz;}
+    geo.setAttribute('aSeam',new THREE.BufferAttribute(a,3));
+  }
+  return geo;
+}
 let COAT_ON=true;const COAT_MATS=new Set();
 function coatPatch(m){
   m.onBeforeCompile=sh=>{   // TRANSMISSION : code mort ici (transmission = 0 → alpha inchangé), retiré en permanence sans aucun effet visuel
@@ -81,7 +110,7 @@ scene.add=function(){
   }
   return this;
 };
-const cam=new THREE.PerspectiveCamera(55,1,.2,700);
+const cam=new THREE.PerspectiveCamera(55,1,.2,1500);
 // Référence explicite pour les outils isolés (menu de construction, raycasts, etc.).
 window.worldCamera=cam;
 // Ciel type LEGO Worlds : zénith bleu franc, horizon clair qui rejoint la brume, disque de soleil net + halo chaud.
@@ -90,7 +119,7 @@ const skyMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,fog:
   uniforms:{sun:{value:new THREE.Vector3(24,38,16).normalize()},night:{value:0},time:{value:0},
     horizon:{value:new THREE.Color(LOOK.skyHorizon)},zenith:{value:new THREE.Color(LOOK.skyZenith)},
     cover:{value:LOOK.cloudCover},windSpeed:{value:LOOK.cloudSpeed},warm:{value:0}},
-  vertexShader:'varying vec3 v;void main(){v=normalize(position);gl_Position=(projectionMatrix*modelViewMatrix*vec4(position,1.)).xyww;}',   // xyww : le ciel est au plan lointain, dessiné EN DERNIER : le test de profondeur épargne le shader de nuages sur tous les pixels déjà couverts par le terrain
+  vertexShader:'varying vec3 v;void main(){v=normalize(position);vec3 viewDir=mat3(viewMatrix)*mat3(modelMatrix)*position;gl_Position=(projectionMatrix*vec4(viewDir,1.)).xyww;}',   // xyww : le ciel est au plan lointain, dessiné EN DERNIER : le test de profondeur épargne le shader de nuages sur tous les pixels déjà couverts par le terrain
   fragmentShader:`varying vec3 v;uniform vec3 sun,horizon,zenith;uniform float night,time,cover,windSpeed,warm;
 // ---- bruit de valeur + mouvement brownien fractal (fbm) : aucune texture, aucun modèle 3D ----
 float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
@@ -161,7 +190,7 @@ void main(){
   gl_FragColor=vec4(pow(c,vec3(2.2)),1.);
   #include <encodings_fragment>
 }`});
-const skyMesh=new THREE.Mesh(new THREE.SphereGeometry(300,32,16),skyMat);skyMesh.frustumCulled=false;skyMesh.renderOrder=1000;   // dessiné en dernier (voir le vertex shader) : ne masque jamais le terrain lointain
+const skyMesh=new THREE.Mesh(new THREE.SphereGeometry(300,32,16),skyMat);skyMesh.position.set(0,0,0);skyMesh.matrixAutoUpdate=false;skyMesh.frustumCulled=false;skyMesh.renderOrder=1000;   // dessiné en dernier (voir le vertex shader) : ne masque jamais le terrain lointain
 scene.add(skyMesh);
 // Reflets du ciel sur le plastique : la carte d'environnement est REGÉNÉRÉE régulièrement par app.js
 // (refreshEnvironment) pour suivre le soleil, l'heure dorée et la nuit ; avant, elle restait figée sur le midi.
@@ -170,7 +199,7 @@ const ENV_MIN_MS=1500;   // intervalle minimal entre deux régénérations de la
 try{
   envPM=new THREE.PMREMGenerator(renderer);envScene=new THREE.Scene();
   envScene.add(new THREE.Mesh(new THREE.SphereGeometry(100,32,16),skyMat));
-  envBox=new THREE.Mesh(new THREE.PlaneGeometry(70,34),new THREE.MeshBasicMaterial({color:new THREE.Color(2.2,2,1.8),side:THREE.DoubleSide}));
+  envBox=new THREE.Mesh(new THREE.PlaneGeometry(70,34),new THREE.MeshBasicMaterial({color:new THREE.Color(1.45,1.38,1.28),side:THREE.DoubleSide}));
   envBox.position.set(32,62,20);envBox.lookAt(0,0,0);envScene.add(envBox);          // boîte à lumière : reflets nets sur le plastique
   const gd=new THREE.Mesh(new THREE.CircleGeometry(300,24),new THREE.MeshBasicMaterial({color:G.groundBounce}));
   gd.rotation.x=-Math.PI/2;gd.position.y=-25;envScene.add(gd);                       // rebond vert de l'herbe
@@ -197,7 +226,7 @@ const sun=new THREE.DirectionalLight(0xffeccc,LOOK.sun); sun.position.set(24,38,
 sun.shadow.mapSize.set(1536,1536); sun.shadow.bias=-.00025; sun.shadow.normalBias=.025;   // (shadow.radius omis : sans effet avec PCFSoftShadowMap en r128, seuls PCFShadowMap et VSM le lisent)
 Object.assign(sun.shadow.camera,{left:-32,right:32,top:32,bottom:-32,near:1,far:160});
 scene.add(sun,sun.target);
-const fill=new THREE.DirectionalLight(0x9cc8ff,LOOK.fill);fill.position.set(-20,14,-18);scene.add(fill); // lumière de contre-jour froide
+const fill=new THREE.DirectionalLight(0xdde9ff,LOOK.fill);fill.position.set(-20,14,-18);scene.add(fill); // lumière de contre-jour froide
 // Océan en tuiles LEGO instanciées (les nuages sont dans le shader du ciel, ci-dessus)
 
 // Toutes les pièces du monde sont de vraies pièces LDraw (assets/tiles/*.dat), chargées par world-parts.js
@@ -246,15 +275,24 @@ const missingGeoWarned=new Set();
 // `tile` d'addBrick / brickMesh : false = brique ordinaire · true = tuile lisse « TILE:LxP » · chaîne = clé de geoCache d'une pièce orientée
 // (« MASON:-z », « ROOF:3039:+x »…) ; si elle manque, repli sur la brique ordinaire de même empreinte.
 function shapedGeo(w,d,h,tile){
-  if(typeof tile==='string')return geoCache[tile]||brickGeo(w,d,h);
-  return tile?(geoCache['TILE:'+w+'x'+d]||brickGeo(w,d,h)):brickGeo(w,d,h);
+  if(typeof tile==='string')return geoCache[tile]||geoCache[w+'x'+d+'x'+h]||null;
+  return (tile&&geoCache['TILE:'+w+'x'+d])||geoCache[w+'x'+d+'x'+h]||null;
 }
 // Décor des chunks éloignés (niveau ≥ 1, plus de 110 unités : un tenon fait ≤ 4 px) : même pièce LDraw, mais tenons à 8 pans et sans tubes ni parois internes,
 // exactement comme le terrain de ces anneaux (leanSource 'low'). Pentes, maçonnerie, encadrement de porte, formes absentes : géométrie complète.
+const farBoxCache=new Map();
+function farBoxGeo(w,d,h){
+  const key=w+'x'+d+'x'+h;let g=farBoxCache.get(key);
+  if(!g){g=new THREE.BoxGeometry(w,h,d);g.translate(0,h/2,0);g.computeBoundingBox();g.computeBoundingSphere();farBoxCache.set(key,g);}
+  return g;
+}
 function farShapedGeo(w,d,h,tile){
-  const full=shapedGeo(w,d,h,tile);if(!full)return full;
   const base=typeof tile==='string'?tile:tile?'TILE:'+w+'x'+d:w+'x'+d+'x'+h;
-  if(/^(SLOPE|ROOF|MASON|FRAME|LEAN|SPEC):/.test(base)||geoCache[base]!==full)return full;
+  const full=geoCache[base]||geoCache[w+'x'+d+'x'+h];
+  // Les grands volumes de ville ne correspondent pas à une pièce LDraw unique.
+  // Un volume simple les garde visibles dans les LoD distants au lieu de les supprimer.
+  if(!full)return farBoxGeo(w,d,h);
+  if(base.startsWith('LEAN:')||!canLean(base)||geoCache[base]!==full)return full;
   try{return leanSource(base,'low')||full;}catch(e){return full;}
 }
 function brickGeo(w,d,h){   // géométrie LDraw de la pièce w×d×h, ou null si elle n'est pas chargée
@@ -314,7 +352,10 @@ function buildLean(full,mode){
       const c=cell((pos[i]+pos[i+3]+pos[i+6])/3,(pos[i+2]+pos[i+5]+pos[i+8])/3);has[c[1]*nx+c[0]]=1;
       for(let v=0;v<3;v++){const q=cell(pos[i+v*3],pos[i+v*3+2]),cx=-hx+.5+q[0],cz=-hz+.5+q[1];r=Math.max(r,Math.hypot(pos[i+v*3]-cx,pos[i+v*3+2]-cz));}
     }
-    const yt=bb.max.y,SEG=8;
+    // Au loin, les tenons restent lisibles comme reliefs, mais quatre pans suffisent.
+    // La géométrie low est utilisée par les chunks distants et évite ici la moitié
+    // des faces de tenon par rapport à l'ancien anneau à huit pans.
+    const yt=bb.max.y,SEG=4;
     for(let j=0;j<nz;j++)for(let i=0;i<nx;i++){
       if(!has[j*nx+i])continue;const cx=-hx+.5+i,cz=-hz+.5+j;
       for(let s=0;s<SEG;s++){
@@ -332,8 +373,16 @@ function buildLean(full,mode){
   g.computeBoundingBox();g.computeBoundingSphere();return g;
 }
 // key : clé de geoCache ('2x4x0.4', 'TILE:2x2'…), préfixe 'F:' = remplissage sous une plaque.
+// Liste BLANCHE de l'allègement : seules les formes pleines (tuiles, plaques, briques) peuvent perdre leurs faces intérieures.
+// Tout le reste (fenêtres, cadres, pentes, relief, formes importées) garde sa géométrie complète.
+function canLean(key){
+  const x=/^(?:F:)?(?:LEAN:\w+:)?(?:TILE:\d+x\d+|\d+x\d+x([\d.]+))$/.exec(key);
+  return !!x&&(x[1]===undefined||Number(x[1])<=H+1e-6);   // hauteur > 1 brique : fenêtre 60594 (creuse)
+}
 function leanSource(key,mode){
   if(key.startsWith('SLOPE:')||key.startsWith('ROOF:')||key.startsWith('MASON:'))return geoCache[key]||null;   // pentes : géométrie complète (le dessus n'est pas plat, buildLean ne s'applique pas)
+  // Formes importées (« SPEC: », « FRAME: », avec ou sans « F: ») : buildLean supposerait une brique pleine et supprimerait leurs faces intérieures.
+  if(!canLean(key))return geoCache[key.replace(/^F:/,'')]||null;
   const fill=key.charCodeAt(0)===70&&key.charCodeAt(1)===58,base=fill?key.slice(2):key,full=geoCache[base];
   if(!full)return null;
   const m=fill?'fill':mode,ck=base+'|'+m;let e=leanCache.get(ck);
@@ -348,7 +397,7 @@ function leanSource(key,mode){
 // Renvoie une clé de geoCache (« LEAN:… ») utilisable comme « forme » de put(), ou la forme d'origine si la pièce ne s'y prête pas (pente, encadrement, forme absente).
 function interiorShape(w,d,h,shape,mode,noCast){
   const base=shape||(w+'x'+d+'x'+h);
-  if(!geoCache[base]||/^(SLOPE|ROOF|MASON|FRAME|LEAN):/.test(base))return shape||null;
+  if(!geoCache[base]||base.startsWith('LEAN:')||!canLean(base))return shape||null;
   const key='LEAN:'+mode+(noCast?'N':'')+':'+base;
   if(geoCache[key])return key;
   let src=null;try{src=leanSource(mode==='fill'?'F:'+base:base,'surface');}catch(e){}
@@ -370,12 +419,12 @@ function prepareTerrainGeometry(){   // appelée une fois par world-parts.js : �
 // Géométrie partagée : mêmes tampons GPU que la source, sphère englobante propre au chunk (le culling de three r128 ignore les instances).
 function shellOf(src,sphere){
   const g=new THREE.BufferGeometry();
-  g.setAttribute('position',src.attributes.position);g.setAttribute('normal',src.attributes.normal);
+  g.setAttribute('position',src.attributes.position);g.setAttribute('normal',src.attributes.normal);g.setAttribute('aSeam',seamed(src).attributes.aSeam);
   if(src.index)g.setIndex(src.index);
   g.boundingSphere=sphere.clone();g.userData.shell=true;return g;
 }
 const liteMats={};
-function liteMat(color){return liteMats[color]||(liteMats[color]=Object.assign(new THREE.MeshStandardMaterial({color:lin(color),roughness:.48,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));}
+function liteMat(color){return liteMats[color]||(liteMats[color]=Object.assign(new THREE.MeshStandardMaterial({color:lin(color),roughness:.54,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));}
 const richChunkMats={};
 // Matériau d'une pièce du décor mondial : gère les teintes transparentes (Trans-Clear…)
 // et métalliques (Metal Silver…), sinon le plastique satiné usuel. Mise en cache par couleur.
@@ -396,13 +445,13 @@ function richChunkMat(color){
     }
     return richChunkMats[key]=m;
   }
-  return richChunkMats[color]||(richChunkMats[color]=Object.assign(coatPatch(new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.43,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap})),{userData:{shared:true}}));
+  return richChunkMats[color]||(richChunkMats[color]=Object.assign(coatPatch(new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.5,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap})),{userData:{shared:true}}));
 }
 // Variantes à COULEUR PAR INSTANCE du décor : un seul matériau blanc pour toutes les briques, la couleur est portée par l'instance (même calcul que le terrain :
 // diffuse = blanc × couleur linéaire de l'instance = exactement la couleur qu'avait le matériau d'une couleur donnée). Avant : une brique « 2x4 rouge » et une « 2x4 bleue »
 // étaient deux groupes, donc deux appels de dessin (x3 avec les ombres et les normales du SSAO) ; maintenant toutes les « 2x4 » du chunk tiennent en un seul.
-function liteMatShared(){return liteMats.shared||(liteMats.shared=Object.assign(new THREE.MeshStandardMaterial({color:0xffffff,roughness:.48,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));}
-function richChunkMatShared(){return richChunkMats.shared||(richChunkMats.shared=Object.assign(coatPatch(new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.43,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap})),{userData:{shared:true}}));}
+function liteMatShared(){return liteMats.shared||(liteMats.shared=Object.assign(new THREE.MeshStandardMaterial({color:0xffffff,roughness:.54,envMapIntensity:LOOK.envMap}),{userData:{shared:true}}));}
+function richChunkMatShared(){return richChunkMats.shared||(richChunkMats.shared=Object.assign(coatPatch(new THREE.MeshPhysicalMaterial({color:0xffffff,roughness:.5,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap})),{userData:{shared:true}}));}
 // ---------- Matériaux spéciaux : vitres transparentes et lampes ----------
 // GLASS_ID / LAMP_ID sont des « couleurs » réservées (hors palette LEGO) : une brique posée avec l'une d'elles devient un panneau de verre
 // mince et transparent (12 triangles, aucune ombre portée, un seul matériau partagé) ou une brique à lueur propre. Voir props.js.
@@ -429,10 +478,9 @@ function hasFinish(color){
   return v;
 }
 function brickMesh(w,d,h,color,ghost,lite,tile=false){
-  const g=new THREE.Group(),geo=shapedGeo(w,d,h,tile);
+  const g=new THREE.Group(),geo=seamed(shapedGeo(w,d,h,tile)||farBoxGeo(w,d,h));
   if(color===GLASS_ID){const b=new THREE.Mesh(paneGeo(w,d,h),glassMat());b.matrixAutoUpdate=false;g.add(b);return g;}
   if(color===LAMP_ID&&geo){const b=new THREE.Mesh(geo,lampMat());b.castShadow=true;b.matrixAutoUpdate=false;g.add(b);return g;}
-  if(!geo)return g;   // pièce LDraw absente : groupe vide (la collision reste valable)
   if(lite){   // décor du monde : matériau partagé, plus léger
     const mat=hasFinish(color)?richChunkMat(color):liteMat(color),glass=!!mat.userData.glass;
     const b=new THREE.Mesh(geo,mat);b.castShadow=b.receiveShadow=!glass;if(glass)b.renderOrder=3;b.matrixAutoUpdate=false;g.add(b);
@@ -448,7 +496,7 @@ function brickMesh(w,d,h,color,ghost,lite,tile=false){
     m=new THREE.MeshPhysicalMaterial({color:lin(color),transparent:true,opacity:Math.min(1,alpha+.12),roughness:.1,metalness:0,clearcoat:1,clearcoatRoughness:.04,envMapIntensity:1.1,depthWrite:false});
     m.userData={shared:false,glass:true};
   }else{
-    m=new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.43,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap,transparent:!!ghost,opacity:ghost?.55:1});
+    m=new THREE.MeshPhysicalMaterial({color:lin(color),roughness:.5,clearcoat:LOOK.clearcoat,clearcoatRoughness:LOOK.clearcoatRoughness,envMapIntensity:LOOK.envMap,transparent:!!ghost,opacity:ghost?.55:1});
   }
   const b=new THREE.Mesh(geo,m);
   const glass=!!(m.userData&&m.userData.glass);
@@ -458,7 +506,7 @@ function brickMesh(w,d,h,color,ghost,lite,tile=false){
   return g;
 }const bricks=[];
 // Grille spatiale : collisions, pose et génération n'examinent plus que les pièces voisines (avant : toutes les pièces, plusieurs fois par image)
-const BRICK_CELL=8,brickGrid=new Map(),bgKey=(i,j)=>(i+4096)*8192+(j+4096);let brickStamp=0;
+const BRICK_CELL=4,brickGrid=new Map(),bgKey=(i,j)=>(i+4096)*8192+(j+4096);let brickStamp=0;
 function gridAdd(b){
   const i0=Math.floor((b.x-b.w/2)/BRICK_CELL),i1=Math.floor((b.x+b.w/2)/BRICK_CELL),j0=Math.floor((b.z-b.d/2)/BRICK_CELL),j1=Math.floor((b.z+b.d/2)/BRICK_CELL);
   b.cellKeys=[];
@@ -469,8 +517,8 @@ function gridRemove(b){
   b.cellKeys.forEach(k=>{const s=brickGrid.get(k);if(s){s.delete(b);if(!s.size)brickGrid.delete(k);}});
   b.cellKeys=null;
 }
-function bricksNear(x0,z0,x1,z1){   // pièces dont une cellule touche le rectangle (sur-ensemble ; les tests précis restent à l'appelant)
-  const out=[],st=++brickStamp,i1=Math.floor(x1/BRICK_CELL),j1=Math.floor(z1/BRICK_CELL);
+function bricksNear(x0,z0,x1,z1,out=[]){   // pièces dont une cellule touche le rectangle (sur-ensemble ; les tests précis restent à l'appelant)
+  out.length=0;const st=++brickStamp,i1=Math.floor(x1/BRICK_CELL),j1=Math.floor(z1/BRICK_CELL);
   for(let i=Math.floor(x0/BRICK_CELL);i<=i1;i++)for(let j=Math.floor(z0/BRICK_CELL);j<=j1;j++){
     const s=brickGrid.get(bgKey(i,j));if(!s)continue;
     for(const b of s)if(b.stamp!==st){b.stamp=st;out.push(b);}
@@ -496,7 +544,7 @@ function flushChunkBatches(chunk){
     const inst=new THREE.InstancedMesh(shellOf(g.geo,sphere),g.mat,g.items.length);inst.matrixAutoUpdate=false;inst.boundingSphere=sphere.clone();if(g.aoKey)inst.userData.aoKey=g.aoKey;
     g.items.forEach((p,i)=>{m.makeTranslation(p.x,p.y,p.z);inst.setMatrixAt(i,m);p.inst=inst;p.index=i;});
     if(g.inst){const cols=new Float32Array(g.items.length*3);g.items.forEach((p,i)=>{const c=linRGB(p.color);cols[i*3]=c[0];cols[i*3+1]=c[1];cols[i*3+2]=c[2];});inst.instanceColor=new THREE.InstancedBufferAttribute(cols,3);}
-    inst.instanceMatrix.needsUpdate=true;const glassB=!!(g.mat.userData&&g.mat.userData.glass),noCast=!!(g.geo.userData&&g.geo.userData.noCast);
+    inst.instanceMatrix.needsUpdate=true;inst.userData.__brickChunkObject=true;const glassB=!!(g.mat.userData&&g.mat.userData.glass),noCast=!!(g.geo.userData&&g.geo.userData.noCast);
     // la carte d'ombres ne couvre que ±32 unités autour du joueur : les chunks de niveau 1 (à plus de 90 unités) n'y entrent jamais, inutile d'y échantillonner des ombres.
     // noCast : géométries qui ne peuvent rien ombrager de visible (sols des maisons posés à même le terrain).
     inst.castShadow=!glassB&&!noCast&&chunk.tier===0;inst.receiveShadow=!glassB&&chunk.tier===0;
@@ -545,28 +593,35 @@ window.BrickWorldAddCollider=(w,d,h,cx,y,cz,color=0)=>{
   const b=new WorldBrickRecord(null,cx,y,cz,w,d,h,color,null,false,null,true);   // color : couleur de la pièce (pipette), noCameraCollision=true pour les assets du monde
   b.idx=bricks.push(b)-1;gridAdd(b);b.chunkOwner=activeChunkBuild;activeChunkBuild.bricks.push(b);return b;
 };
-window.BrickWorldAddMesh=(mesh,x,y,z)=>{mesh.position.set(x,y,z);scene.add(mesh);if(activeChunkBuild)activeChunkBuild.meshes.push(mesh);return mesh;};
+window.BrickWorldAddMesh=(mesh,x,y,z)=>{mesh.position.set(x,y,z);if(activeChunkBuild)mesh.userData.__brickChunkObject=true;scene.add(mesh);if(activeChunkBuild)activeChunkBuild.meshes.push(mesh);return mesh;};
 // Modèle du catalogue pour un chunk lointain (niveau ≥ 2) : fusionné dans son maillage (voir flushFarItems). Renvoie false si le chunk n'est pas en mode fusionné.
 window.BrickWorldAddFar=(geo,color,x,y,z)=>{const ch=activeChunkBuild;if(!ch||!ch.farItems)return false;ch.farItems.push(geo,x,y,z,color);return true;};
-// Pièce d'un chunk éloigné (niveau ≥ 1) : même pièce LDraw en version allégée. Ni enregistrement de brique, ni grille de collision, ni groupe.
-//  · niveau 1  : lot instancié (matériau riche, vitres transparentes : l'intérieur meublé se voit) ;
-//  · niveau ≥2 : mis de côté (farItems) puis fusionné en un seul maillage par flushFarItems().
+// Pièce d'un chunk éloigné (niveau ≥ 1) : volume cubique sans détail LDraw. Ni brique enregistrée, ni grille de collision.
+//  · niveau 1  : lots de volumes instanciés par taille/couleur ;
+//  · niveau ≥2 : volumes fusionnés en un seul maillage par flushFarItems().
 const FAR_GLASS=0x6F93A8;   // niveaux ≥ 2 : la vitre est opaque
+// Pièce d'une construction importée (clé « SPEC: ») : sa vraie forme à toute distance, jamais une boîte pleine.
+const specGeo=t=>typeof t==='string'&&(t.startsWith('SPEC:')||t.startsWith('FRAME:SPEC:'))&&geoCache[t]||null;
 function addFarPiece(w,d,h,cx,y,cz,color,tile){
   const ch=activeChunkBuild,glass=color===GLASS_ID;
-  if(ch.farItems){const geo=glass?paneGeo(w,d,h):farShapedGeo(w,d,h,tile);if(geo)ch.farItems.push(geo,cx,y,cz,glass?FAR_GLASS:color);return;}
-  const geo=glass?paneGeo(w,d,h):farShapedGeo(w,d,h,tile);
+  if(ch.farItems){const geo=specGeo(tile)||(glass?paneGeo(w,d,h):farBoxGeo(w,d,h));if(geo)ch.farItems.push(geo,cx,y,cz,glass?FAR_GLASS:color);return;}
+  const geo=specGeo(tile)||(glass?paneGeo(w,d,h):farBoxGeo(w,d,h));
   if(!geo)return;
   const finish=hasFinish(color),special=glass||color===LAMP_ID||finish,mat=glass?glassMat():color===LAMP_ID?lampMat():finish?richChunkMat(color):ch.richCity?richChunkMatShared():liteMatShared();
   ch.pending.push({geo,mat,color:special?-1:color,aoKey:null,x:cx,y,z:cz,dead:false,inst:null,index:0});
 }
 // Simplification d'un maillage fusionné par regroupement de sommets sur une grille (cellule en tenons) : mêmes sommets regroupés seulement s'ils ont
 // la même orientation de face ET la même couleur (arêtes vives et couleurs conservées). Clé numérique : aucune chaîne, aucun objet par sommet.
-function clusterVerts(P,N,C,n,cell,ox,oz){
+function clusterVerts(...args){const g=clusterSteps(...args);let r;do r=g.next();while(!r.done);return r.value;}
+function* clusterSteps(P,N,C,n,cell,ox,oz){
+  // Regroupe les sommets proches, mais ne supprime JAMAIS une face parce que
+  // ses trois sommets tombent dans la même cellule. L'ancienne version faisait
+  // disparaître ces triangles : façades trouées, arbres décapités, relief gruyère.
   const inv=1/cell,ids=new Map(),cid=new Map(),remap=new Uint32Array(n),sp=[],sn=[],sc=[],cnt=[];
   const q=v=>v<0?0:v>511?511:v;
   for(let i=0;i<n;i++){
-    const o=i*3,x=q(Math.round((P[o]-ox+24)*inv)),y=q(Math.round((P[o+1]+16)*inv)),z=q(Math.round((P[o+2]-oz+24)*inv));   // décalages en tenons : un bâtiment dépasse de son chunk jusqu'à ~20 tenons
+    if(i&&!(i%2000))yield;
+    const o=i*3,x=q(Math.round((P[o]-ox+24)*inv)),y=q(Math.round((P[o+1]+16)*inv)),z=q(Math.round((P[o+2]-oz+24)*inv));
     const nk=(N[o]>.5?2:N[o]<-.5?0:1)*9+(N[o+1]>.5?2:N[o+1]<-.5?0:1)*3+(N[o+2]>.5?2:N[o+2]<-.5?0:1);
     const cc=Math.round(C[o]*63)*4096+Math.round(C[o+1]*63)*64+Math.round(C[o+2]*63);
     let ci=cid.get(cc);if(ci===undefined){ci=cid.size&1023;cid.set(cc,ci);}
@@ -575,22 +630,45 @@ function clusterVerts(P,N,C,n,cell,ox,oz){
     if(id===undefined){id=cnt.length;ids.set(key,id);cnt.push(0);sp.push(0,0,0);sn.push(0,0,0);sc.push(C[o],C[o+1],C[o+2]);}
     remap[i]=id;cnt[id]++;sp[id*3]+=P[o];sp[id*3+1]+=P[o+1];sp[id*3+2]+=P[o+2];sn[id*3]+=N[o];sn[id*3+1]+=N[o+1];sn[id*3+2]+=N[o+2];
   }
-  const m=cnt.length,OP=new Float32Array(m*3),ON=new Float32Array(m*3),OC=Float32Array.from(sc),idx=[];
+  const m=cnt.length;
+  // Au pire, chaque triangle dégénéré reçoit trois sommets de secours.
+  // n est le nombre de sommets source, donc m+n suffit sans réallocation.
+  const OP=new Float32Array((m+n)*3),ON=new Float32Array((m+n)*3),OC=new Float32Array((m+n)*3),idx=[];
+  yield;
   for(let id=0;id<m;id++){
-    const k=1/cnt[id],a=sn[id*3],b=sn[id*3+1],c=sn[id*3+2],l=Math.hypot(a,b,c)||1;
-    OP[id*3]=sp[id*3]*k;OP[id*3+1]=sp[id*3+1]*k;OP[id*3+2]=sp[id*3+2]*k;ON[id*3]=a/l;ON[id*3+1]=b/l;ON[id*3+2]=c/l;
+    if(id&&!(id%3000))yield;
+    const k=1/cnt[id],a=sn[id*3],b=sn[id*3+1],c=sn[id*3+2],l=Math.hypot(a,b,c)||1,o=id*3;
+    OP[o]=sp[o]*k;OP[o+1]=sp[o+1]*k;OP[o+2]=sp[o+2]*k;ON[o]=a/l;ON[o+1]=b/l;ON[o+2]=c/l;
+    OC[o]=sc[o];OC[o+1]=sc[o+1];OC[o+2]=sc[o+2];
   }
-  for(let t=0;t<n;t+=3){const a=remap[t],b=remap[t+1],c=remap[t+2];if(a!==b&&b!==c&&a!==c)idx.push(a,b,c);}
-  return{P:OP,N:ON,C:OC,index:m>65535?Uint32Array.from(idx):Uint16Array.from(idx)};
+  let used=m;
+  yield;
+  for(let t=0;t<n;t+=3){
+    if(t&&!(t%9000))yield;
+    const a=remap[t],b=remap[t+1],c=remap[t+2];
+    if(a!==b&&b!==c&&a!==c){idx.push(a,b,c);continue;}
+    // Face devenue dégénérée : on la conserve avec ses sommets d'origine.
+    // Elle peut être localement plus détaillée, mais la surface reste fermée.
+    const base=used;
+    for(let v=0;v<3;v++){
+      const src=(t+v)*3,dst=(used++)*3;
+      OP[dst]=P[src];OP[dst+1]=P[src+1];OP[dst+2]=P[src+2];
+      ON[dst]=N[src];ON[dst+1]=N[src+1];ON[dst+2]=N[src+2];
+      OC[dst]=C[src];OC[dst+1]=C[src+1];OC[dst+2]=C[src+2];
+    }
+    idx.push(base,base+1,base+2);
+  }
+  return{P:OP.slice(0,used*3),N:ON.slice(0,used*3),C:OC.slice(0,used*3),index:used>65535?Uint32Array.from(idx):Uint16Array.from(idx)};
 }
 // Fusionne les pièces mises de côté d'un chunk lointain en UN maillage (couleurs par sommet, matériau du relief lointain) : un seul appel de dessin,
 // faces du dessous supprimées (la caméra ne les voit jamais d'en bas à cette distance), puis simplification par cellules (LOD_TIERS[].cluster).
-function flushFarItems(chunk){
+function* farSteps(chunk){
   const it=chunk.farItems;if(!it||!it.length)return null;chunk.farItems=[];
   let total=0;for(let i=0;i<it.length;i+=5){const g=it[i];total+=g.index?g.index.count:g.attributes.position.count;}
   let P=new Float32Array(total*3),N=new Float32Array(total*3),C=new Float32Array(total*3),n=0,idx=null;
   const cols=new Map();
   for(let i=0;i<it.length;i+=5){
+    if(i&&!(i%40))yield;
     const g=it[i],x=it[i+1],y=it[i+2],z=it[i+3],col=it[i+4];
     let rgb=cols.get(col);if(!rgb)cols.set(col,rgb=linRGB(col));
     const pa=g.attributes.position.array,na=g.attributes.normal.array,ix=g.index?g.index.array:null,cnt=ix?ix.length:pa.length/3;
@@ -604,16 +682,19 @@ function flushFarItems(chunk){
     }
   }
   if(!n)return null;
+  yield;
   const cell=LOD_TIERS[chunk.tier].cluster;
-  if(cell>0){const r=clusterVerts(P,N,C,n,cell,chunk.cx*CS-HALF,chunk.cz*CS-HALF);P=r.P;N=r.N;C=r.C;idx=r.index;}
+  if(cell>0){const r=yield* clusterSteps(P,N,C,n,cell,chunk.cx*CS-HALF,chunk.cz*CS-HALF);P=r.P;N=r.N;C=r.C;idx=r.index;}
   else{P=P.slice(0,n*3);N=N.slice(0,n*3);C=C.slice(0,n*3);}
+  yield;
   const geo=new THREE.BufferGeometry();
   geo.setAttribute('position',new THREE.BufferAttribute(P,3));geo.setAttribute('normal',new THREE.BufferAttribute(N,3));geo.setAttribute('color',new THREE.BufferAttribute(C,3));
   if(idx)geo.setIndex(new THREE.BufferAttribute(idx,1));
   geo.computeBoundingSphere();
-  const mesh=new THREE.Mesh(geo,terrainLowMat);mesh.matrixAutoUpdate=false;mesh.castShadow=false;mesh.receiveShadow=false;mesh.frustumCulled=true;
-  scene.add(mesh);chunk.meshes.push(mesh);return mesh;
+  const mesh=new THREE.Mesh(geo,terrainLowMat);mesh.matrixAutoUpdate=false;mesh.castShadow=false;mesh.receiveShadow=false;mesh.frustumCulled=true;mesh.userData.__brickChunkObject=true;
+  scene.add(mesh);chunk.meshes.push(mesh);farTouch(chunk);return mesh;
 }
+function flushFarItems(chunk){const g=farSteps(chunk);let r;do r=g.next();while(!r.done);return r.value;}
 function addBrick(w,d,h,cx,y,cz,color,persisted=null,tile=false,skipGrid=false,noCameraCollision=false){
   // Encadrement de porte (« FRAME:… ») : jamais de boîte pleine (elle boucherait le passage) ; seuls ses deux montants (voir plus bas) bloquent le joueur.
   const isFrame=typeof tile==='string'&&tile.startsWith('FRAME:');if(isFrame)skipGrid=true;
@@ -624,11 +705,11 @@ function addBrick(w,d,h,cx,y,cz,color,persisted=null,tile=false,skipGrid=false,n
   // les regroupe en quelques InstancedMesh (avant : un objet + un draw call par brique, des centaines par chunk dans les déserts / forêts).
   let g=null,pend=null;
   if(activeChunkBuild&&!persisted&&activeChunkBuild.pending){
-    if(!LAZY_PENDING_GROUPS){g=new THREE.Group();g.position.set(cx,y,cz);g.matrixAutoUpdate=false;g.updateMatrix();}
-    const glass=color===GLASS_ID,geo=glass?paneGeo(w,d,h):(activeChunkBuild.tier>=1?farShapedGeo(w,d,h,tile):shapedGeo(w,d,h,tile));
+  if(!LAZY_PENDING_GROUPS){g=new THREE.Group();g.position.set(cx,y,cz);g.matrixAutoUpdate=false;g.updateMatrix();}
+    const glass=color===GLASS_ID,geo=specGeo(tile)||(glass?paneGeo(w,d,h):(activeChunkBuild.tier>=1?farBoxGeo(w,d,h):shapedGeo(w,d,h,tile)));
     if(geo){const finish=hasFinish(color),aoBase=!glass&&!finish&&activeChunkBuild.tier===0?(typeof tile==='string'?tile:tile?'TILE:'+w+'x'+d:w+'x'+d+'x'+h):null,special=glass||color===LAMP_ID||finish,mat=glass?glassMat():color===LAMP_ID?lampMat():finish?richChunkMat(color):activeChunkBuild.richCity?richChunkMatShared():liteMatShared();pend={geo,mat,color:special?-1:color,aoKey:aoBase&&geoCache[aoBase]===geo?aoBase:null,x:cx,y,z:cz,dead:false,inst:null,index:0};activeChunkBuild.pending.push(pend);}
   }else{
-    g=brickMesh(w,d,h,color,false,liteBricks||!!activeChunkBuild,tile); g.position.set(cx,y,cz); scene.add(g);
+    g=brickMesh(w,d,h,color,false,liteBricks||!!activeChunkBuild,tile);if(activeChunkBuild)g.userData.__brickChunkObject=true;g.position.set(cx,y,cz); scene.add(g);
     if(FREEZE_MATRICES){g.updateMatrix();g.children.forEach(c=>{c.updateMatrix();c.matrixAutoUpdate=false;});g.updateMatrixWorld(true);g.matrixAutoUpdate=false;}   // brique statique
   }
   const b=new WorldBrickRecord(g,cx,y,cz,w,d,h,color,persisted,skipGrid,pend,noCameraCollision);
@@ -643,46 +724,112 @@ function addBrick(w,d,h,cx,y,cz,color,persisted=null,tile=false,skipGrid=false,n
 // ================= Monde procédural (graine aléatoire à chaque partie, touche N = nouveau monde) =================
 const GN=HALF*2,Lv=new Int8Array(GN*GN),Ty=new Uint8Array(GN*GN),occ=new Uint8Array(GN*GN);
 let seed=0,rs=0;
-// Streaming : 6 niveaux de détail concentriques, tous composés de pièces LDraw (distances en chunks).
-const CHUNK_SIZE=32,CS=CHUNK_SIZE,RENDER_RADIUS=18,LOD_HYST=.6;
-// PERF : rayon de STREAMING des chunks. La brume est déjà à ~90 % à 16 chunks (fogNear 140 / fogFar 540) : l'anneau « ultra » de 16,5 à 18 chunks (≈ 180 chunks,
-// ~55 objets dessinés par passe) n'ajoutait que des silhouettes noyées dans la brume. RENDER_RADIUS reste utilisé pour l'océan lointain (inchangé).
-const STREAM_RADIUS=16.5;
+// Streaming : 4 niveaux de détail concentriques, tous composés de pièces LDraw (distances en chunks).
+const CHUNK_SIZE=32,CS=CHUNK_SIZE,RENDER_RADIUS=24,LOD_HYST=1;
+// Le terrain et ses objets partagent la même portée ; les anneaux lointains restent fortement simplifiés.
+let STREAM_RADIUS=RENDER_RADIUS;
 // Relief en briques de pente (voir terrain-slopes.js) : false = retour exact au relief en plaques seules.
 const TERRAIN_SLOPES=true;
 // Les niveaux lointains conservent les pièces LDraw, mais échantillonnent le relief plus grossièrement.
 // Les géométries LDraw transformées sont fusionnées en un seul mesh statique par chunk distant.
-// Distances en chunks (1 chunk = 32 unités). PERF : « detail » allait jusqu'à 3,5 chunks (112 unités) ; chaque chunk détaillé coûte ~30 appels de dessin, répétés dans
-// les 3 passes (image, ombres, normales du SSAO) : c'est LE poste qui limite le CPU. À 2,6 chunks (83 unités, ~45 % de chunks détaillés en moins) un tenon
-// ne fait déjà plus que quelques pixels ; le niveau « mid » (mêmes pièces LDraw fusionnées, un seul appel par chunk) prend le relais. Remonter DETAIL_MAX à 3,5
-// pour retrouver l'ancien comportement. Les pièces posées par le joueur ne s'affichent que dans les chunks « detail » (voir syncPlacedBricks).
-const DETAIL_MAX=2.6,MID_MAX=4.8;
+// Distances en chunks (1 chunk = 32 unités). Le rayon proche reste en géométrie riche ; les anneaux extérieurs fusionnent les pièces et simplifient leur échantillonnage.
+const DETAIL_MAX=4,MID_MAX=7;
 // Politique UNIQUE par niveau (le seul endroit à régler) :
-//   objects  : bâtiments, arbres, cactus, décor de départ existent à ce niveau (au-delà : relief seul, ils sont noyés dans la brume) ;
-//   props    : mobilier urbain, jardins, parcs (trop petits pour se voir à partir de « distant ») ;
+//   objects  : bâtiments, arbres et cactus ;
+//   props    : mobilier urbain, jardins et parcs restent visibles jusqu'au bord du streaming, fusionnés dans les LOD lointains ;
 //   interior : intérieurs meublés (au-delà : coque vide, les vitres sont opaques et rien ne se voit à travers) ;
 //   cluster  : taille de cellule (tenons) de la simplification du chunk fusionné (0 = pièces allégées seules).
 const LOD_TIERS=[
-  {name:'detail',  max:DETAIL_MAX,   step:1, objects:true, props:true, interior:true,  cluster:0},     // vraies pièces LDraw + bâtiments détaillés
-  {name:'mid',     max:MID_MAX,      step:2, objects:true, props:true, interior:true,  cluster:0},     // mêmes pièces, version allégée, lots instanciés
-  {name:'far',     max:9.5,          step:4, objects:true, props:true, interior:false, cluster:0},     // un seul maillage fusionné par chunk (pièces allégées)
-  {name:'distant', max:12.5,         step:8, objects:true, props:false,interior:false, cluster:2},
-  {name:'horizon', max:15.5,         step:16,objects:true, props:false,interior:false, cluster:3.5},
-  {name:'ultra',   max:STREAM_RADIUS,step:32,objects:false,props:false,interior:false, cluster:8}
+  {name:'detail', max:DETAIL_MAX,    step:1,  terrainStep:1,  objects:true, props:true, interior:true,  cluster:0},
+  {name:'mid',    max:MID_MAX,       step:2,  terrainStep:4,  objects:true, props:true, interior:false, cluster:0},
+  {name:'far',    max:18,            step:8,  terrainStep:8,  objects:true, props:false, interior:false, cluster:4},
+  {name:'ultra',  max:STREAM_RADIUS, step:64, terrainStep:16, objects:true, props:false, interior:false, cluster:8}      // anneau extérieur au LoD minimal
 ];
+const RENDER_DISTANCES=[8,12,16,20,24];
+function setWorldRenderDistance(value){
+  const distance=Number(value);
+  if(!RENDER_DISTANCES.includes(distance))return STREAM_RADIUS;
+  if(distance===STREAM_RADIUS)return STREAM_RADIUS;
+  STREAM_RADIUS=distance;
+  LOD_TIERS[LOD_TIERS.length-1].max=distance;
+  if(typeof worldReady!=='undefined'&&worldReady)syncExtensionChunks(true);
+  return STREAM_RADIUS;
+}
+window.BrickWorldSetRenderDistance=setWorldRenderDistance;
 const DETAIL_RADIUS=LOD_TIERS[0].max;
 // ===== RÈGLE UNIQUE DU MONDE (arbres, cactus, rochers, maisons, intérieurs, mobilier urbain, assemblages du catalogue) =====
-// Tout est construit à partir des MÊMES pièces LDraw ; le niveau de détail ne décide jamais qu'une QUALITÉ, selon la table LOD_TIERS ci-dessus :
-//   · niveau 0  : pièces complètes, ombres, collisions, lots instanciés ;
-//   · niveau 1  : mêmes pièces allégées (farShapedGeo, lowDetailGeo), lots instanciés, ni ombre ni collision ;
-//   · niveau ≥2 : mêmes pièces allégées, FUSIONNÉES en un seul maillage par chunk (flushFarItems : un appel de dessin, faces du dessous supprimées,
-//                 simplification par cellules selon `cluster`) ; vitres opaques, pas d'intérieur ;
+// La table LOD_TIERS définit le coût par anneau :
+//   · niveau 0  : terrain et modèles complets, ombres, collisions ;
+//   · niveau 1  : terrain maillé à 4 cases, bâtiments/props en boîtes instanciées ;
+//   · niveau 2  : terrain maillé à 8 cases, boîtes fusionnées par chunk ;
+//   · niveau 3  : terrain maillé à 16 cases, boîtes fusionnées par chunk et décor clairsemé ;
 //   · la passe de normales du SSAO ne dessine que les niveaux ≤ __aoSwapMaxTier (voir aoNormalPassSwap).
 // Aucune forme n'est fabriquée dans le code : seulement des versions simplifiées des modèles existants.
 const extensionChunks=new Map();window.__brickChunks=extensionChunks;   // accessible depuis app.js même si les const de ce fichier n'y sont pas visibles
+
+// ---------- Regroupement du lointain : un appel de dessin par zone de 8×8 chunks au lieu d'un (ou plusieurs) par chunk ----------
+// Les maillages d'origine restent dans leur chunk (streaming et libération inchangés) mais passent sur le calque 1, que la caméra ne dessine pas.
+const FAR_REGION=8,FAR_CALME_MS=2000,farRegions=new Map();window.__brickFarRegions=farRegions;
+// Une zone n'est regroupée qu'après FAR_CALME_MS sans aucun changement. Au moindre changement, ses chunks sont redessinés individuellement.
+const FAR_KEY='brickworld.farmerge';
+let farOn=false;   // coupé par défaut : anneau lointain qui disparaissait après chargement. Console : BrickFarMerge(true) pour l'essayer (choix mémorisé)
+try{farOn=localStorage.getItem(FAR_KEY)==='1';}catch(_){}
+window.BrickFarMerge=on=>{farOn=!!on;try{localStorage.setItem(FAR_KEY,farOn?'1':'0');}catch(_){}if(!farOn)farRegions.forEach(farSplit);return farOn;};   // console : BrickFarMerge(false) coupe le regroupement
+const farKey=c=>Math.floor(c.cx/FAR_REGION)+','+Math.floor(c.cz/FAR_REGION);
+function farSplit(r){
+  r.pending=true;r.since=performance.now();
+  if(!r.mesh)return;
+  scene.remove(r.mesh);r.mesh.geometry.dispose();r.mesh=null;
+  for(const m of r.src)m.layers.set(0);r.src=null;
+}
+function farTouch(c){
+  if(!c||c.tier<1)return;
+  const key=farKey(c);
+  let r=farRegions.get(key);if(!r)farRegions.set(key,r={chunks:new Set(),mesh:null,src:null,pending:false,since:0});
+  r.chunks.add(c);farSplit(r);
+}
+function farForget(c){
+  if(!c||c.tier<1)return;
+  farTouch(c);farRegions.get(farKey(c)).chunks.delete(c);
+}
+function farBuild(r){
+  const list=[];let nv=0,ni=0;
+  for(const c of r.chunks){
+    if(c.dead){r.chunks.delete(c);continue;}
+    if(!c.root||c.root.parent!==scene)continue;   // chunk en attente d'affichage
+    for(const m of c.meshes){
+      if(!m||!m.visible||m.material!==terrainLowMat||m.isInstancedMesh)continue;
+      const g=m.geometry;list.push(m);
+      nv+=g.attributes.position.count;ni+=g.index?g.index.count:g.attributes.position.count;
+    }
+  }
+  if(list.length<2)return;
+  const P=new Float32Array(nv*3),N=new Float32Array(nv*3),C=new Float32Array(nv*3),I=new Uint32Array(ni);
+  let v=0,k=0;
+  for(const m of list){
+    const g=m.geometry,a=g.attributes,n=a.position.count,ix=g.index&&g.index.array,cnt=ix?ix.length:n;
+    P.set(a.position.array,v*3);N.set(a.normal.array,v*3);C.set(a.color.array,v*3);
+    for(let i=0;i<cnt;i++)I[k++]=v+(ix?ix[i]:i);
+    v+=n;
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.BufferAttribute(P,3));geo.setAttribute('normal',new THREE.BufferAttribute(N,3));geo.setAttribute('color',new THREE.BufferAttribute(C,3));
+  geo.setIndex(new THREE.BufferAttribute(I,1));geo.computeBoundingSphere();
+  const mesh=new THREE.Mesh(geo,terrainLowMat);mesh.matrixAutoUpdate=false;mesh.castShadow=false;mesh.receiveShadow=false;
+  sceneAdd.call(scene,mesh);mesh.updateMatrixWorld(true);
+  for(const m of list)m.layers.set(1);r.mesh=mesh;r.src=list;
+}
+function farFlush(){
+  if(!farOn)return;
+  const now=performance.now();
+  for(const r of farRegions.values()){
+    if(!r.pending||now-r.since<FAR_CALME_MS)continue;
+    r.pending=false;farBuild(r);break;   // une seule zone par image
+  }
+}
 let worldReady=false;   // vrai une fois generateWorld() terminé (pièces LDraw chargées) : avant, aucun chunk ne doit être créé
 
-let chunkQueue=[],objectQueue=[],decorQueue=[],disposeQueue=[],waterQueue=[];
+let chunkQueue=[],objectQueue=[],decorQueue=[],interiorQueue=[],disposeQueue=[],waterQueue=[];
 const _chunkFrustum=new THREE.Frustum(),_chunkFrustumMatrix=new THREE.Matrix4(),_chunkShadowFrustum=new THREE.Frustum(),_chunkShadowMatrix=new THREE.Matrix4();
 const _chunkBoundsScratch=new THREE.Box3(),_chunkSphereScratch=new THREE.Sphere(),_chunkV0=new THREE.Vector3(),_chunkV1=new THREE.Vector3();
 // Bornes réelles de chaque chunk : enveloppe des sphères de ses maillages/instances.
@@ -709,9 +856,23 @@ function updateChunkBounds(chunk){
   box.expandByScalar(.35);
   return box;
 }
+const _visPrev=new Float64Array(38);let _visSkip=0;
 function updateChunkFrustumVisibility(){
+  farFlush();
   if(!worldReady)return;
   cam.updateMatrixWorld(true);
+  // PERF : caméra et lumière immobiles → la visibilité de milliers de chunks ne change pas ; on ne la recalcule qu'une image sur 4.
+  // La carte d'ombres suit le cycle du jour et le joueur : ces six valeurs doivent aussi invalider le cache.
+  {const a=cam.matrixWorld.elements,b=cam.projectionMatrix.elements;let same=true;
+   for(let i=0;i<16;i++){if(_visPrev[i]!==a[i]||_visPrev[16+i]!==b[i]){same=false;_visPrev[i]=a[i];_visPrev[16+i]=b[i];}}
+   const sp=sun.position,st=sun.target.position;
+   let v=Math.round(sp.x*2);if(_visPrev[32]!==v){same=false;_visPrev[32]=v;}
+   v=Math.round(sp.y*2);if(_visPrev[33]!==v){same=false;_visPrev[33]=v;}
+   v=Math.round(sp.z*2);if(_visPrev[34]!==v){same=false;_visPrev[34]=v;}
+   v=Math.round(st.x*2);if(_visPrev[35]!==v){same=false;_visPrev[35]=v;}
+   v=Math.round(st.y*2);if(_visPrev[36]!==v){same=false;_visPrev[36]=v;}
+   v=Math.round(st.z*2);if(_visPrev[37]!==v){same=false;_visPrev[37]=v;}
+   if(same&&(++_visSkip&3))return;}
   _chunkFrustumMatrix.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
   _chunkFrustum.setFromProjectionMatrix(_chunkFrustumMatrix);
   let haveShadowFrustum=false;
@@ -723,7 +884,8 @@ function updateChunkFrustumVisibility(){
       _chunkShadowFrustum.setFromProjectionMatrix(_chunkShadowMatrix);haveShadowFrustum=true;
     }
   }catch(_){haveShadowFrustum=false;}
-  extensionChunks.forEach(c=>{
+  extensionChunks.forEach(n=>{
+    const c=n.replaces||n;   // pendant un remplacement, c'est l'ANCIEN chunk qui est à l'écran
     if(!c.root||c.dead)return;
     const bounds=c.bounds||updateChunkBounds(c);
     // Union exacte des volumes utiles : caméra principale OU caméra d'ombres.
@@ -809,14 +971,16 @@ const rawExtensionLevel=(ix,iz)=>{
   const city=cityInfo(wx,wz);
   // En ville, le sol urbain passe AU-DESSUS du cours d'eau : routes, trottoirs et lots
   // restent continus. Le chenal est ainsi masqué sous la plateforme urbaine, comme sous un pont.
-  if(city&&land>.72&&climate.mountainRegion<.70){
+  if(city){
     const dist=Math.hypot(wx-city.cx,wz-city.cz);
     const blend=1-smooth01(city.radius*.94,city.radius*1.02,dist);
     height=height*(1-blend)+8*blend;
     // Trottoirs surélevés d'une plaque (0,4) : une vraie bordure de 1 plaque, franchissable sans sauter (STEP > P).
     // Seulement là où la plateforme est pleinement aplanie (blend=1) : la classe de route y est définie.
-    if(blend>=1){const rk=cityRoadClassRaw(ix,iz);if(rk===2||rk===5)height=CITY_LEVEL+1;}
+    if(blend>=1){const rk=cityRoadClassRaw(ix,iz);if(rk===2||rk===5||(rk===0&&cellBlockT(city,ix,iz)<CITY_RURAL))height=CITY_LEVEL+1;}
   }
+  const road=highwayDist(wx,wz);
+  if(road<70&&!(city&&Math.hypot(wx-city.cx,wz-city.cz)<=city.radius*.94)){const k=1-smooth01(HIGHWAY_HALF+8,70,road);height=height*(1-k)+CITY_LEVEL*k;}
   return Math.max(0,Math.min(104,Math.round(height)));
 };
 const NEIGHBORS=[[-1,0],[1,0],[0,-1],[0,1]];
@@ -860,6 +1024,8 @@ const cellL=(ix,iz)=>{
   if(!cacheOn)return cellLSlow(ix,iz);   // pendant l'initialisation du relief, Lv change : pas de cache
   return extLevels(ix>>5,iz>>5)[((iz&31)<<5)|(ix&31)];   // même relief procédural, sans limite autour de la zone initiale
 };
+// Relief lointain : seuls les points dessinés sont calculés (cellL() remplirait les 1024 cases du chunk et de ses voisins).
+const farLevel=(ix,iz)=>ix>=0&&iz>=0&&ix<GN&&iz<GN?Lv[iz*GN+ix]:rawExtensionLevel(ix,iz);
 const moist=(wx,wz)=>fbm(wx*.03+50,wz*.03+50,seed+99);
 
 // ---------- Relief en pentes ----------
@@ -915,7 +1081,37 @@ function classify(){   // biomes de la zone initiale : exactement les mêmes rè
   for(let z=0;z<GN;z++)for(let x=0;x<GN;x++){const i=z*GN+x,L=Lv[i];Ty[i]=L<1?0:terrainType(x,z,L);}
 }
 const studMeshes=new Set(),waterBlocks=new Set(),STUD_DIST=64;
-function updateStudVisibility(){   // appelée toutes les quelques images : un chunk garde ses tenons seulement s'il est proche
+// Pièces proches : sans tubes ni parois internes invisibles ; au-delà de PIECE_LOW_DIST, tenons simplifiés. Les tampons viennent de leanSource.
+const PIECE_LOD=true,PIECE_LOW_DIST=28,PIECE_FLAT_DIST=48;   // au-delà de PIECE_FLAT_DIST, briques à relief remplacées par des lisses (scintillement)   // PIECE_LOD=false : géométrie LDraw complète
+function updatePieceLod(){
+  if(!PIECE_LOD)return;
+  extensionChunks.forEach(n=>{
+    const c=n.replaces||n;if(c.tier!==0)return;
+    for(const m of c.batches){
+      const u=m.userData,s=m.boundingSphere;if(!s)continue;
+      const r=u.indoor;if(r)m.visible=Math.hypot(Math.max(r[0]-pl.x,0,pl.x-r[2]),Math.max(r[1]-pl.z,0,pl.z-r[3]))<(u.indoorDist||12);
+      if(u.cast===undefined)u.cast=m.castShadow;
+      m.castShadow=u.cast&&Math.hypot(s.center.x-pl.x,s.center.z-pl.z)-s.radius<30;
+      if(!u.aoKey)continue;
+      const dist=Math.hypot(s.center.x-pl.x,s.center.z-pl.z)-s.radius,relief=/^(EMBOSSED|MASON):/.test(u.aoKey);
+      const mode=relief&&dist>PIECE_FLAT_DIST?'flat':dist<PIECE_LOW_DIST?'surface':'low';
+      if(u.lodMode===mode)continue;
+      if(!u.lodFull){u.lodFull=m.geometry;u.lodShells={};}
+      let g=u.lodShells[mode];
+      if(g===undefined){
+        let src;
+        if(mode==='flat'){   // brique lisse de même empreinte (déduite de la boîte englobante, qui tient compte de l'orientation)
+          const full=geoCache[u.aoKey];if(!full.boundingBox)full.computeBoundingBox();const bb=full.boundingBox;
+          src=leanSource(Math.round(bb.max.x-bb.min.x)+'x'+Math.round(bb.max.z-bb.min.z)+'x'+H,'low');
+        }else src=leanSource(u.aoKey,mode);
+        g=u.lodShells[mode]=(src&&src!==geoCache[u.aoKey])?shellOf(src,u.lodFull.boundingSphere):null;
+      }
+      m.geometry=g||u.lodFull;u.lodMode=mode;
+    }
+  });
+}
+function updateStudVisibility(){
+  updatePieceLod();   // appelée toutes les quelques images : un chunk garde ses tenons seulement s'il est proche
   const lim=(STUD_DIST+18)*(STUD_DIST+18);
   studMeshes.forEach(m=>{const c=m.geometry.boundingSphere.center,dx=c.x-pl.x,dz=c.z-pl.z;m.visible=dx*dx+dz*dz<lim;});
   // blocs d'eau : leur dessus est coplanaire au plan d'eau (même matériau) ; loin du joueur (hors zone d'ombre) ils sont indiscernables du plan
@@ -963,8 +1159,10 @@ const SURFACE_SHAPES_PLATE=[
 const SURFACE_SHAPES_TILE=[
   // Une tuile LDraw fait 8 LDU de haut, comme le corps d'une plate (P).
   // Elle n'a simplement pas de tenons : ne pas diviser son épaisseur par deux.
-  [8,1,P],[1,8,P],[6,1,P],[1,6,P],[4,1,P],[1,4,P],
-  [2,2,P],[2,1,P],[1,2,P],[1,1,P]
+  // De la plus grande surface à la plus petite : le pavage prend la première qui rentre.
+  [16,8,P],[8,16,P],[6,6,P],[4,4,P],
+  [6,2,P],[2,6,P],[4,2,P],[2,4,P],[8,1,P],[1,8,P],[3,2,P],[2,3,P],[6,1,P],[1,6,P],
+  [2,2,P],[4,1,P],[1,4,P],[2,1,P],[1,2,P],[1,1,P]
 ];
 // Seules les empreintes dont la vraie pièce LDraw est chargée sont utilisées par le pavage.
 let surfaceShapes=null;
@@ -973,8 +1171,17 @@ function getSurfaceShapes(){
   const plates=SURFACE_SHAPES_PLATE.filter(s=>hasBrickGeo(s[0],s[1],s[2]));
   const tiles=SURFACE_SHAPES_TILE.filter(s=>geoCache['TILE:'+s[0]+'x'+s[1]]);
   if(!plates.some(s=>s[0]===1&&s[1]===1))return null;   // la plate 1x1 (3024) est indispensable : pas de cache, on réessaie plus tard
-  const roadTiles=[[2,2,P],[2,1,P],[1,2,P],[1,1,P]].filter(s=>geoCache['TILE:'+s[0]+'x'+s[1]]);   // routes : tuiles lisses jointives, sans tenons
+  const roadTiles=tiles;   // routes et trottoirs : toutes les tuiles lisses, les grandes d'abord
   return surfaceShapes={plates,tiles,roadTiles};
+}
+// Tenons très ponctuels : au plus une petite plaque (1x1 à 2x4) par carré de 8x8 cases, dans un carré sur trois environ.
+const STUD_SIZES=[[1,1],[1,2],[2,1],[2,2],[2,3],[3,2],[2,4],[4,2]];
+function studCell(ix,iz){
+  const bx=ix>>3,bz=iz>>3;
+  let h=(Math.imul(bx,374761393)^Math.imul(bz,668265263))>>>0;h=Math.imul(h^(h>>>13),1274126177)>>>0;h^=h>>>16;
+  if(h%100>=36)return false;
+  const [w,d]=STUD_SIZES[(h>>>8)%STUD_SIZES.length],x=(ix&7)-(h>>>12)%(9-w),z=(iz&7)-(h>>>18)%(9-d);
+  return x>=0&&x<w&&z>=0&&z<d;
 }
 function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt,mergeAll=false,clusterCell=0){
   const avail=getSurfaceShapes();
@@ -1062,9 +1269,10 @@ function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt,mergeAll=false,
     const idx=z*CS+x,L=lv[idx];if(L<1||used[idx])continue;
     const ix=sx+x,iz=sz+z,type=tp[idx];
     // Répartition stable par coordonnées : environ un tiers de zones lisses. Les routes de ville (types >= 11) sont toujours en tuiles lisses.
-    const mix=((ix*374761393+iz*668265263+L*1442695041)>>>0)%100;
-    const road=type>=11&&avail.roadTiles.length>0;
-    const useTile=road||(mix<34&&avail.tiles.length>0);
+    const mix=(Math.imul(ix>>3,374761393)+Math.imul(iz>>3,668265263)+Math.imul(L,1442695041)>>>0)%100;
+    const concrete=type===12||type===15;   // trottoirs et dalles entre les maisons : lisses et tenons mêlés, comme l’herbe
+    const road=type>=11&&!concrete&&avail.roadTiles.length>0;
+    const stud=!road&&studCell(ix,iz),useTile=!stud&&avail.tiles.length>0;
     const shapes=road?avail.roadTiles:(useTile?avail.tiles:avail.plates);
     let chosen=null;
     for(const shape of shapes){
@@ -1072,12 +1280,12 @@ function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt,mergeAll=false,
       let ok=true;
       for(let dz=0;dz<d&&ok;dz++)for(let dx=0;dx<w;dx++){
         const j=(z+dz)*CS+x+dx;
-        if(used[j]||lv[j]!==L||tp[j]!==type){ok=false;break;}
+        if(used[j]||lv[j]!==L||tp[j]!==type||(!road&&studCell(sx+x+dx,sz+z+dz)!==stud)){ok=false;break;}
       }
       if(ok){chosen=shape;break;}
     }
     let isTile=useTile;
-    if(!chosen){chosen=[1,1,P];isTile=road;}   // plate 1x1 (3024), ou tuile 1x1 pour une route
+    if(!chosen){chosen=[1,1,P];isTile=useTile;}   // plate 1x1 (3024) sur les tenons, tuile 1x1 ailleurs
     const [w,d,h]=chosen;
     for(let dz=0;dz<d;dz++)for(let dx=0;dx<w;dx++)used[(z+dz)*CS+x+dx]=1;
     const hex=colorAt(ix+Math.floor(w/2),iz+Math.floor(d/2),L),rgb=linRGB(hex);
@@ -1155,7 +1363,7 @@ function makeTerrainSurface(lv,sx,sz,cx,cz,meshes,colorAt,typeAt,mergeAll=false,
   }else groups.forEach((g,key)=>{
     const source=leanSource(key,'surface');if(!source)return;
     const geo=shellOf(source,sphere);   // tampons GPU partagés entre tous les chunks (avant : une copie complète par chunk et par forme)
-    const mesh=new THREE.InstancedMesh(geo,terrainMat,g.n);mesh.matrixAutoUpdate=false;mesh.boundingSphere=sphere.clone();if(key.charCodeAt(1)!==58)mesh.userData.aoKey=key;   // aoKey : voir aoNormalPassSwap (les remplissages « F: » n'ont pas de tenons)
+    const mesh=new THREE.InstancedMesh(seamed(geo),terrainMat,g.n);mesh.matrixAutoUpdate=false;mesh.boundingSphere=sphere.clone();if(key.charCodeAt(1)!==58)mesh.userData.aoKey=key;   // aoKey : voir aoNormalPassSwap (les remplissages « F: » n'ont pas de tenons)
     const m=mesh.instanceMatrix.array,cols=new Float32Array(g.n*3),a=g.a;
     for(let k=0;k<g.n;k++){
       const o=k*16;m[o]=m[o+5]=m[o+10]=m[o+15]=1;m[o+12]=a[k*6];m[o+13]=a[k*6+1];m[o+14]=a[k*6+2];   // translation seule (pas de rotation ni d'échelle)
@@ -1197,7 +1405,9 @@ function aoNormalPassSwap(){
   });
 }
 function aoNormalPassRestore(){for(let i=0;i<aoSwapped.length;i++){const m=aoSwapped[i];m.geometry=m.userData.aoFull;m.userData.aoFull=null;}aoSwapped.length=0;for(let i=0;i<aoHidden.length;i++)aoHidden[i].visible=true;aoHidden.length=0;}
-function aoDisposeLow(m){const u=m.userData,l=u&&u.aoLow;if(l){l.attributes={};l.index=null;l.dispose();u.aoLow=undefined;}}   // coquille de la passe de normales : tampons partagés, seul le VAO est libéré
+function aoDisposeLow(m){const u=m.userData,l=u&&u.aoLow;
+  if(u&&u.lodFull){m.geometry=u.lodFull;for(const g of Object.values(u.lodShells))if(g){g.attributes={};g.index=null;g.dispose();}u.lodFull=u.lodShells=u.lodMode=null;}
+  if(l){l.attributes={};l.index=null;l.dispose();u.aoLow=undefined;}}   // coquille de la passe de normales : tampons partagés, seul le VAO est libéré
 function disposeMesh(m){
   aoDisposeLow(m);studMeshes.delete(m);waterBlocks.delete(m);if(m.parent)m.parent.remove(m);else scene.remove(m);
   const g=m.geometry;
@@ -1376,6 +1586,7 @@ function terrainType(ix,iz,L){
   if(L<1)return 0;
   if(L===CITY_LEVEL||L===CITY_WALK_LEVEL){const k=cityRoadKind(ix,iz,L);if(k)return 10+k;}   // 11 bitume · 12 bordure · 13 ligne jaune · 14 passage piéton · 15 trottoir intérieur
   const wx=ix-HALF+.5,wz=iz-HALF+.5,c=climateAt(wx,wz);
+  if(L<15&&cityInfo(wx,wz))return 0;
   const desert=c.dryRegion>.54&&c.moisture<.53&&c.warmth>.40;
   const alpine=c.mountainRegion>.64;
   // Les grands déserts restent sableux sur plusieurs niveaux ; la roche et la neige suivent les massifs.
@@ -1410,19 +1621,68 @@ function treeBricks(wx,baseY,wz,trunkHeight,leaf,trunk){
   return list;
 }
 // ---------- Streaming des chunks ----------
-// Recentrage quand le joueur s'est déplacé d'un demi-chunk (au lieu de changer d'index de chunk : pas d'aller-retour sur une frontière)
+// Recentrage tous les quarts de chunk pour réévaluer les LoD sans attendre une longue traversée.
 function updateCenter(st,force,thr){
   const fx=(pl.x+HALF)/CS,fz=(pl.z+HALF)/CS;
   if(!force&&!isNaN(st.x)&&Math.hypot(fx-st.fx,fz-st.fz)<thr)return false;
   st.fx=fx;st.fz=fz;st.x=Math.floor(fx);st.z=Math.floor(fz);return true;
 }
-function isStartingChunk(cx,cz){return cx>=0&&cz>=0&&cx<GN/CS&&cz<GN/CS;}
-function chunkLevels(cx,cz){
-  if(!isStartingChunk(cx,cz))return extLevels(cx,cz);
-  const a=new Int8Array(CS*CS),sx=cx*CS,sz=cz*CS;
-  for(let z=0;z<CS;z++)for(let x=0;x<CS;x++)a[z*CS+x]=Lv[(sz+z)*GN+sx+x];
-  return a;
+// Les objets des anneaux lointains se préparent dans un large cône devant la caméra.
+// Le terrain reste chargé partout; les meubles, bâtiments et végétaux derrière le joueur attendent.
+function chunkPropsInView(chunk,fx,fz){
+  const dx=(chunk.cx+.5)*CS-HALF-pl.x,dz=(chunk.cz+.5)*CS-HALF-pl.z,d=Math.hypot(dx,dz);
+  const aspect=cam.aspect||window.innerWidth/Math.max(1,window.innerHeight),vfov=(cam.fov||60)*Math.PI/180;
+  const radius=CS*Math.SQRT1_2;if(d<=radius)return true;
+  const half=Math.min(Math.PI,Math.atan(Math.tan(vfov/2)*aspect)+Math.asin(Math.min(1,radius/d))+(chunk.tier>=2?8:12)*Math.PI/180);
+  return dx*fx+dz*fz>=Math.cos(half)*d;   // cône proche du champ réel, avec une marge de préchargement
 }
+function buildingInteriorOpenings(lot){
+  const x0=lot.x0-HALF,z0=lot.z0-HALF,out=[],base=(lot.level||CITY_LEVEL)*P,y0=base+2*H,y1=base+Math.max(3,lot.courses-2)*H,push=(side,x,z,door=false)=>out.push({side,x,z,y0:door?base+H:y0,y1:door?base+6*H:y1});
+  if(lot.kind===5){
+    for(let u=6;u<lot.w;u+=12)out.push({side:lot.doorSouth?'z+':'z-',x:x0+u,z:lot.doorSouth?z0+lot.d-.5:z0+.5,y0:base+H,y1:base+STORE_TYPES[storeType(lot.w)].door*H});
+    return out;
+  }
+  if(lot.kind>=3)return out;
+  if(lot.kind===2){
+    const st=houseStyle(x0,z0,lot.wall,lot.roof),side=houseWindows(lot.d-2,false,st.sideGap);
+    for(const g of side){push('x-',x0+.5,z0+1+g+2);push('x+',x0+lot.w-.5,z0+1+g+2);}
+    const n=houseWindows(lot.w,lot.doorSouth?false:true,lot.doorSouth?8:6),s=houseWindows(lot.w,lot.doorSouth?true:false,lot.doorSouth?6:8);
+    for(const g of n)push('z-',x0+g+2,z0+.5);
+    for(const g of s)push('z+',x0+g+2,z0+lot.d-.5);
+    push(lot.doorSouth?'z+':'z-',x0+(lot.w>>1),lot.doorSouth?z0+lot.d-.5:z0+.5,true);
+    return out;
+  }
+  const spans=(length,lens)=>cityRow(length,0,{door:0,windows:true},lens,0).filter(p=>p[3]==='window');
+  for(const p of spans(lot.w,cityLens(false))){push('z-',x0+p[0]+p[1]/2,z0+.5);push('z+',x0+p[0]+p[1]/2,z0+lot.d-.5);}
+  for(const p of spans(lot.d-2,cityLens(true))){push('x-',x0+.5,z0+1+p[0]+p[1]/2);push('x+',x0+lot.w-.5,z0+1+p[0]+p[1]/2);}
+  push(lot.doorSouth?'z+':'z-',x0+(lot.w>>1),lot.doorSouth?z0+lot.d-.5:z0+.5,true);
+  return out;
+}
+function buildingInteriorInView(job,fx,fz,viewY){
+  const lot=job.lot,x0=lot.x0-HALF,z0=lot.z0-HALF,cx=x0+lot.w/2,cz=z0+lot.d/2,dx=cx-cam.position.x,dz=cz-cam.position.z,d=Math.hypot(dx,dz);
+  if(pl.x>=x0&&pl.x<=x0+lot.w&&pl.z>=z0&&pl.z<=z0+lot.d)return true;
+  if(d>CS*4.5)return false;
+  const ax=Math.abs(dx),az=Math.abs(dz),nearSides=[];
+  if(ax>=az*.8)nearSides.push(dx>0?'x-':'x+');
+  if(az>=ax*.8)nearSides.push(dz>0?'z-':'z+');
+  const aspect=cam.aspect||window.innerWidth/Math.max(1,window.innerHeight),vfov=(cam.fov||60)*Math.PI/180,half=Math.min(82*Math.PI/180,Math.atan(Math.tan(vfov/2)*aspect)+4*Math.PI/180),limit=Math.cos(half),pitch=Math.asin(Math.max(-1,Math.min(1,viewY))),vhalf=vfov/2+4*Math.PI/180;
+  for(const o of job.openings){
+    if(!nearSides.includes(o.side))continue;
+    const ox=o.x-cam.position.x,oz=o.z-cam.position.z,od=Math.hypot(ox,oz);
+    if(!od||ox*fx+oz*fz<limit*od)continue;
+    const a0=Math.atan2(o.y0-cam.position.y,od),a1=Math.atan2(o.y1-cam.position.y,od);
+    if(pitch+vhalf>=a0&&pitch-vhalf<=a1)return true;
+  }
+  return false;
+}
+function hasVisibleChunkJobs(){
+  const v=cam.getWorldDirection(_chunkV0),viewY=v.y;v.y=0;const len=Math.hypot(v.x,v.z)||1,fx=v.x/len,fz=v.z/len;
+  for(const j of objectQueue)if(chunkPropsInView(j.chunk,fx,fz))return true;
+  for(const j of decorQueue)if(chunkPropsInView(j.chunk,fx,fz))return true;
+  for(const j of interiorQueue)if(j.chunk.complete&&buildingInteriorInView(j,fx,fz,viewY))return true;
+  return false;
+}
+function chunkLevels(cx,cz){return extLevels(cx,cz);}
 // ---------- Eau : carte de distance au rivage (fenêtre de 9×9 chunks autour du joueur) ----------
 // Remplace le pavage de tuiles d'eau par chunk. Un texel = une case : 0 sur la terre, sinon la distance (en cases) à la terre la plus proche,
 // plafonnée à ~32 et stockée sur 8 bits (×8). Construite par morceaux (un chunk par étape, dans le budget de temps du streaming), à partir
@@ -1470,7 +1730,7 @@ function syncWaterChunks(force){   // appelée à chaque image : le plan suit le
   const half=WATER_MASK_N>>1,tx=Math.floor((pl.x+HALF)/CS)-half,tz=Math.floor((pl.z+HALF)/CS)-half;
   const cur=wm.job||(wm.ready?wm:null);
   if(!cur||Math.abs(cur.cx0-tx)>=2||Math.abs(cur.cz0-tz)>=2)waterMaskStart(tx,tz);
-  if(!waterFar.visible&&wm.ready&&!chunkQueue.length&&!objectQueue.length&&!decorQueue.length&&!waterQueue.length&&!disposeQueue.length)waterFar.visible=true;   // seulement une fois le monde proche construit (sinon un océan apparaîtrait un instant)
+  if(!waterFar.visible&&wm.ready&&!chunkQueue.length&&!hasVisibleChunkJobs()&&!waterQueue.length&&!disposeQueue.length)waterFar.visible=true;   // les props hors champ n'empêchent pas l'océan de s'afficher
 }
 
 function makeDetailedChunk(cx,cz,chunk){   // pièces LDraw réelles en surface, remplissage instancié en dessous
@@ -1495,10 +1755,25 @@ function makeCoarseLDrawLevels(cx,cz,step){
   }
   return out;
 }
+function makeLowPolyChunk(cx,cz,chunk,step){
+  const sx=cx*CS,sz=cz*CS,n=CS/step,positions=new Float32Array(n*n*12),colors=new Float32Array(n*n*12),indices=new Uint16Array(n*n*6);
+  const height=(ix,iz)=>P*(farLevel(ix-1,iz-1)+farLevel(ix,iz-1)+farLevel(ix-1,iz)+farLevel(ix,iz))/4;
+  let v=0,k=0;
+  for(let z=0;z<CS;z+=step)for(let x=0;x<CS;x+=step){
+    const x0=sx+x-HALF,z0=sz+z-HALF,x1=x0+step,z1=z0+step,L=farLevel(sx+x+(step>>1),sz+z+(step>>1));
+    const rgb=linRGB(terrainHex(sx+x+(step>>1),sz+z+(step>>1),L)),corners=[[x0,height(sx+x,sz+z),z0],[x1,height(sx+x+step,sz+z),z0],[x0,height(sx+x,sz+z+step),z1],[x1,height(sx+x+step,sz+z+step),z1]];
+    for(let i=0;i<4;i++){const o=(v+i)*3,p=corners[i];positions[o]=p[0];positions[o+1]=p[1];positions[o+2]=p[2];colors[o]=rgb[0];colors[o+1]=rgb[1];colors[o+2]=rgb[2];}
+    // Deux triangles orientés vers le haut. Les sommets du quad restent partagés en couleur, mais pas en normales.
+    indices[k++]=v;indices[k++]=v+2;indices[k++]=v+1;indices[k++]=v+1;indices[k++]=v+2;indices[k++]=v+3;v+=4;
+  }
+  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.BufferAttribute(positions,3));geo.setAttribute('color',new THREE.BufferAttribute(colors,3));geo.setIndex(new THREE.BufferAttribute(indices,1));geo.computeVertexNormals();geo.computeBoundingSphere();
+  const mesh=new THREE.Mesh(geo,terrainLowMat);mesh.matrixAutoUpdate=false;mesh.castShadow=false;mesh.receiveShadow=false;mesh.frustumCulled=true;mesh.userData.__brickChunkObject=true;scene.add(mesh);chunk.meshes.push(mesh);
+}
 function makeFarBrickChunk(cx,cz,chunk,step){
+  if(chunk.tier>0){makeLowPolyChunk(cx,cz,chunk,LOD_TIERS[chunk.tier].terrainStep);return;}
   const sx=cx*CS,sz=cz*CS,coarse=step>=4;
   // Échantillonnage historique des LOD : 4→2, 8→4, 16/32→8 cellules.
-  const sampleStep=step>=16?8:step>=8?4:step>=4?2:step;
+  const sampleStep=step>=64?16:step>=16?8:step>=8?4:step>=4?2:step;
   const lv=coarse?makeCoarseLDrawLevels(cx,cz,sampleStep):chunkLevels(cx,cz);
   const sample=(x,z)=>{
     if(!coarse)return [x,z];
@@ -1511,13 +1786,7 @@ function makeFarBrickChunk(cx,cz,chunk,step){
   makeTerrainSurface(lv,sx,sz,cx,cz,chunk.meshes,colorAt,typeAt,true,LOD_TIERS[chunk.tier].cluster||(chunk.tier===2?.75:0));
 }
 
-// Décor généré avec le monde (maisons, rochers, arbres, fleurs de la zone de départ) : mémorisé par chunk, puis reconstruit
-// seulement quand ce chunk est au niveau de détail maximal (et retiré avec lui). Rien n'est posé en permanence.
-const startDecor=new Map();
-function buildStartDecor(cx,cz,chunk){
-  const list=startDecor.get(cx+','+cz);if(!list)return;
-  list.forEach(specs=>placeDecor(chunk,specs.map(a=>a.slice()),specs[0][9],false));
-}
+
 
 // ---------- Villes procédurales LEGO ----------
 // Conception (optimisée) :
@@ -1532,12 +1801,12 @@ function buildStartDecor(cx,cz,chunk){
 //    dans la grille spatiale (aucun objet par brique : une tour de 50 étages représentait ~500 briques à tenons).
 // Échelle « habitable » : un intérieur de maison fait 36 à 48 tenons de côté (le personnage mesure ~5 tenons de haut),
 // un étage fait CITY_STOREY = 8 rangées de briques (9,6 tenons, 9,2 sous plafond). Îlot = CITY_PITCH - 2*CITY_HW = 104 cases ; les bâtiments sont collés au trottoir.
-const CITY_SPACING=2400,CITY_PITCH=164,CITY_LEVEL=8,CITY_STOREY=8;
+const CITY_SPACING=8000,CITY_PITCH=184,CITY_LEVEL=8,CITY_STOREY=8;
 // Étage (maison ou appartement) : 8 rangées de briques (9,6 tenons, soit 9,2 sous plafond ; le personnage mesure ~5).
 // 8 est aussi le maximum pour que l'escalier à marches d'une plaque (24 marches) tienne dans une maison de 36 tenons de profondeur.
 const HOUSE_STOREY=CITY_STOREY;
 const CITY_WALK_LEVEL=CITY_LEVEL+1;   // niveau des trottoirs : une plaque au-dessus de la chaussée   // pas de la trame : rue de 48 cases + îlot de 104
-const CITY_TROT=14, CITY_CH=16;       // trottoir chaque côté (8) et demi-chaussée (16 : 4 voies de 8) en cases
+const CITY_TROT=14, CITY_CH=26, CITY_CH_NARROW=16;       // trottoir chaque côté (8) et demi-chaussée (16 : 4 voies de 8) en cases
 const CITY_HW=CITY_TROT+CITY_CH;     // demi-largeur de rue = 24 (rue de 48 cases : trottoir 8 + chaussée 32 + trottoir 8, au lieu de 40)
 const CITY_WALK=CITY_HW+4;   // passage piéton de 4 cases juste avant le carrefour
 const CITY_BLOCK=CITY_PITCH-2*CITY_HW;   // côté d'un îlot constructible (104 cases)
@@ -1545,15 +1814,39 @@ const palHex=(name,fallback)=>{try{const v=Palette.hex(name);return v==null||Num
 const CITY_ASPHALT=palHex('Dark Bluish Gray',0x6D6E5C),CITY_SIDEWALK=palHex('Light Bluish Gray',0xA0A5A9);
 const CITY_YELLOW=palHex('Yellow',0xF2CD37),CITY_WHITE=palHex('White',0xF2F3F2);
 const CITY_CURB=2;   // bordure de trottoir côté chaussée : 2 cases d'épaisseur, couleur « trottoir » actuelle
-const CITY_PAINT=[CITY_ASPHALT,CITY_SIDEWALK,CITY_YELLOW,CITY_WHITE,CITY_ASPHALT];   // classes de route 1..5 (5 = reste du trottoir, couleur de la chaussée)
+const CITY_PAINT=[CITY_ASPHALT,CITY_SIDEWALK,CITY_YELLOW,CITY_WHITE,CITY_SIDEWALK];   // classes de route 1..5 (5 = reste du trottoir, couleur de la chaussée)
 const CITY_TOWER_WALLS=[palHex('Light Bluish Gray',0xA0A5A9),palHex('White',0xF2F3F2),palHex('Dark Bluish Gray',0x6D6E5C),palHex('Sand Blue',0x6074A1)];
 const CITY_OFFICE_WALLS=[palHex('Tan',0xE4CD9E),palHex('Light Bluish Gray',0xA0A5A9),palHex('Red',0xC91A09),palHex('White',0xF2F3F2),palHex('Dark Tan',0x958A73)];
 const CITY_HOUSE_WALLS=[palHex('Tan',0xE4CD9E),palHex('White',0xF2F3F2),palHex('Sand Green',0xA0BCAC),palHex('Light Nougat',0xF6D7B3),palHex('Light Bluish Gray',0xA0A5A9),palHex('Dark Tan',0x958A73),palHex('Sand Blue',0x6074A1),palHex('Medium Nougat',0xAE7A59)];   // teintes douces : plus de jaune / rouge vifs
 const CITY_ROOFS=[palHex('Dark Bluish Gray',0x6D6E5C),palHex('Red',0xC91A09),palHex('Dark Red',0x720E0F),palHex('Reddish Brown',0x582A12),palHex('Black',0x1B2A34)];
 
 const CITY_AWNINGS=[CITY_YELLOW,palHex('Red',0xC91A09),palHex('Blue',0x0055BF),palHex('Green',0x237841),palHex('Orange',0xFE8A18)];
+// Les modules de mobilier commercial viennent du catalogue monde pour être modifiables dans le build menu.
+function emitStoreProp(id,x0,z0,u,v,baseY,put,facing=0){
+  const wa=window.BrickWorldAssets,a=wa&&wa.catalog&&wa.catalog.assets.find(x=>x.id===id);
+  if(!a)return false;
+  const foot=Array.isArray(a.foot)?a.foot:[8,4],fw=Math.max(1,Number(foot[0])||8),fd=Math.max(1,Number(foot[1])||4);
+  if(a.specs&&a.specs.length&&wa.emitCity){wa.emitCity({asset:a},x0+u,z0+v,facing,baseY,0,put,cityPropsEnv());return true;}
+  if(!Array.isArray(a.parts)||!a.parts.length)return false;
+  for(const p of a.parts){
+    const count=Math.max(1,Math.min(16,Number(p.repeat)||1));
+    for(let i=0;i<count;i++){
+      const odd=facing&1,pw=odd?p.d:p.w,pd=odd?p.w:p.d,rx=odd?-(Number(p.z)||0):Number(p.x)||0,rz=odd?Number(p.x)||0:Number(p.z)||0;
+      const px=x0+u+(odd?fd:fw)/2+rx,pz=z0+v+(odd?fw:fd)/2+rz;
+      const color=typeof p.color==='number'?p.color:Palette.hex(p.color);
+      put(pw,pd,p.h,px,baseY+(Number(p.y)||0)+i*p.h,pz,color==null?CITY_SIDEWALK:color);
+    }
+  }
+  return true;
+}
 // Aménagement d'un magasin : rayons garnis et comptoir.
 function shopFittings(x0,z0,w,d,base,south,type,put){
+  const moduleId='shop_shelf_wall',moduleFoot=8;
+  let usedCatalog=false;
+  for(let t=12;t<=d-10;t+=9)for(const x of [x0+8,x0+w-16])for(let i=0;i+moduleFoot<=8;i+=moduleFoot){
+    usedCatalog=emitStoreProp(moduleId,x0,z0,x-x0+i,south?d-t-2:t-2,base+P,put)||usedCatalog;
+  }
+  if(usedCatalog){emitStoreProp('shop_checkout',x0,z0,Math.max(0,Math.min(w-8,(w-8)/2)),Math.max(0,d-9),base+P,put);return;}
   const Z=t=>south?z0+d-t:z0+t,y=base+P;
   for(let t=12;t<=d-10;t+=9)for(const x of [x0+8,x0+w-16])for(let i=0;i+4<=8;i+=4){
     put(4,2,H,x+i+2,y,Z(t),CITY_SIDEWALK);put(4,2,H,x+i+2,y+H,Z(t),CITY_SIDEWALK);
@@ -1563,9 +1856,9 @@ function shopFittings(x0,z0,w,d,base,south,type,put){
 }
 // Auvent rayé côté porte : signale un magasin.
 function cityAwning(lot,tier){
-  if(lot.shop===undefined)return;
+  if(lot.shop===undefined||lot.w>=56)return;   // auvent réservé aux épiceries
   const z=(lot.doorSouth?lot.z0+lot.d+1:lot.z0-1)-HALF;
-  for(let i=0;i+4<=lot.w;i+=4)cityAddBrick(4,2,P,lot.x0-HALF+i+2,CITY_LEVEL*P+7*H,z,i&4?CITY_WHITE:CITY_AWNINGS[lot.shop],tier);
+  for(let i=0;i+4<=lot.w;i+=4)cityAddBrick(4,2,P,lot.x0-HALF+i+2,(lot.level||CITY_LEVEL)*P+7*H,z,i&4?CITY_WHITE:CITY_AWNINGS[lot.shop],tier);
 }
 
 // ---- centres de ville : mémorisés (le calcul de hachage n'est fait qu'une fois par maille et par graine) ----
@@ -1574,9 +1867,9 @@ function cityMemoCheck(){if(cityMemoSeed!==seed){cityMemoSeed=seed;cityMemo.clea
 function cityLattice(ax,az){
   cityMemoCheck();
   const key=(ax+512)*1024+(az+512);let c=cityMemo.get(key);if(c!==undefined)return c;
-  if(hsh(ax,az,seed+901)>.5)c=null;
-  else c={cx:Math.round((ax*CITY_SPACING+(hsh(ax,az,seed+907)-.5)*160)/2)*2,   // centre sur une case paire : les rues et les tuiles 2x2 restent alignées
-    cz:Math.round((az*CITY_SPACING+(hsh(ax,az,seed+911)-.5)*160)/2)*2,radius:800+hsh(ax,az,seed+919)*250,gx:ax,gz:az};
+  if(hsh(ax,az,seed+901)>.8)c=null;
+  else c={cx:Math.round((ax*CITY_SPACING+(hsh(ax,0,seed+907)-.5)*160)/2)*2,   // centre sur une case paire : les rues et les tuiles 2x2 restent alignées
+    cz:Math.round((az*CITY_SPACING+(hsh(0,az,seed+911)-.5)*160)/2)*2,radius:3000+hsh(ax,az,seed+919)*500,gx:ax,gz:az};
   cityMemo.set(key,c);return c;
 }
 const cityNearMemo=new Map();let cityNearSeed=null;   // villes possibles autour d'une maille (≤ 9, la plupart du temps 0) : appelé pour CHAQUE case du relief
@@ -1613,55 +1906,235 @@ function chunkCities(cx,cz){   // villes qui touchent ce chunk (mémorisé)
 // ---- grille des rues ----
 // u, v : cases relatives au centre de la ville. Une rue occupe 24 cases : trottoir 4 + chaussée 16 (2 voies) + trottoir 4.
 const cityDash=t=>(((t%8)+8)%8)<4;
-// Déformation douce du plan : faible amplitude pour garder les rues raccordées entre chunks et
-// laisser les lots constructibles de part et d'autre. Les fonctions sont continues et liées à la graine.
-function cityWarp(c,u,v){
-  // Grille exacte : les bâtiments sont collés au bord du trottoir. (L'ancienne déformation sinusoïdale n'était plus appliquée mais
-  // était quand même calculée — 2 hachages + 4 sinus + un tableau — pour CHAQUE case de ville du relief.) Gardée pour les appelants externes.
-  const a=u+cityOff(v);return [a,v+cityOff(u)];
+// Déformation 2D : chaque rue a son propre tracé et les carrefours ne sont plus à angle droit.
+const warpMemo=new Map();let warpSeed=null;
+function warpNode(x,z,o){
+  if(warpSeed!==seed){warpSeed=seed;warpMemo.clear();}
+  const k=((x+2048)*4096+(z+2048))*4+o;let v=warpMemo.get(k);
+  if(v===undefined){v=hsh(x*13+o*7919,z*17-o*104729,seed+1500)-.5;warpMemo.set(k,v);}
+  return v;
 }
-// Rues sinueuses : décalage entier, doux et continu.
-const OFFR=4096,OFFT=new Int16Array(OFFR*2);
-for(let i=0;i<OFFR*2;i++)OFFT[i]=Math.round(26*Math.sin((i-OFFR)/180)+8*Math.sin((i-OFFR)/67));
-// Table pour les entiers (cas courant) : plus de sinus à chaque case de rue.
-function cityOff(t){const i=t+OFFR;return i>=0&&i<OFFR*2&&i===(i|0)?OFFT[i]:Math.round(26*Math.sin(t/180)+8*Math.sin(t/67));}
-function cityUnwarp(u,v){const a=u-cityOff(v);return [a,v-cityOff(a)];}
-function roadClass(u,v){   // 0 = îlot · 1 bitume · 2 bordure de trottoir · 3 double ligne jaune · 4 passage piéton · 5 trottoir intérieur
+function warpNoise(u,v,cell,o){
+  const x=u/cell,z=v/cell,i=Math.floor(x),j=Math.floor(z),f=x-i,g=z-j,a=f*f*(3-2*f),b=g*g*(3-2*g);
+  const p=warpNode(i,j,o),q=warpNode(i,j+1,o),m=p+(warpNode(i+1,j,o)-p)*a,n=q+(warpNode(i+1,j+1,o)-q)*a;
+  return m+(n-m)*b;
+}
+const cityShift=()=>[0,0];   // les courbes viennent désormais du plan de ville
+const cityUnwarp=(u,v)=>[u,v];
+function cityWarp(c,u,v){const s=cityShift(u,v);return [u+s[0],v+s[1]];}
+// Trois grandes avenues sinueuses partent du centre en biais et coupent les îlots. Distance à la plus proche.
+function avenueDist(c,u,v){
+  if(c.aveSeed!==seed){c.aveSeed=seed;const base=hsh(c.gx,c.gz,seed+1600)*6.283;
+    c.ave=[0,1,2].map(k=>{const t=base+k*2.094+(hsh(c.gx+k,c.gz,seed+1601)-.5)*.8;return [Math.cos(t),Math.sin(t),k];});}
+  let best=1e9;
+  for(const [x,z,k] of c.ave){
+    const r=u*x+v*z,s=v*x-u*z;
+    if(r<0||r>c.radius*.7||Math.abs(s)>180)continue;
+    best=Math.min(best,Math.abs(s-220*(warpNoise(r,k*997,520,4)-warpNoise(0,k*997,520,4))));
+  }
+  return best;
+}
+// Deux types de rues : large avec stationnement latéral (demi-chaussée 26 = 2 voies de 8 + 10 de places) ou sans (16, trottoirs élargis).
+function streetCH(c,axis,i){return i===0||hsh(i*31+axis,c.gx*97+c.gz,seed+1300)<.85?CITY_CH:CITY_CH_NARROW;}
+const PARK_Q0=52,PARK_LEN=20,PARK_N=4;   // places en créneau, mesurées depuis l'axe de la rue transversale
+function roadClass(u,v,c){
+  const g=gridClass(u,v,c),d=avenueDist(c,u,v);
+  if(d<26)return d<1.5?3:1;
+  if(d>=34||g===1||g===3||g===4)return g;
+  return d<28?2:5;
+}
+function gridClass(u,v,c){   // 0 = îlot · 1 bitume · 2 bordure de trottoir · 3 double ligne jaune · 4 passage piéton · 5 trottoir intérieur
   const h=CITY_PITCH/2;[u,v]=cityUnwarp(u,v);
   const a=((u+h)%CITY_PITCH+CITY_PITCH)%CITY_PITCH-h,b=((v+h)%CITY_PITCH+CITY_PITCH)%CITY_PITCH-h;
-  const inA=a>=-CITY_HW&&a<CITY_HW,inB=b>=-CITY_HW&&b<CITY_HW;
+  const inA=a>=-CITY_HW&&a<CITY_HW&&streetOn(c,0,Math.floor((u+h)/CITY_PITCH),v),inB=b>=-CITY_HW&&b<CITY_HW&&streetOn(c,1,Math.floor((v+h)/CITY_PITCH),u);
   if(!inA&&!inB)return 0;
-  const asA=inA&&a>=-CITY_CH&&a<CITY_CH,asB=inB&&b>=-CITY_CH&&b<CITY_CH;
+  const chA=chAt(c,0,Math.floor((u+h)/CITY_PITCH),u,v),chB=chAt(c,1,Math.floor((v+h)/CITY_PITCH),u,v);
+  const asA=inA&&a>=-chA&&a<chA,asB=inB&&b>=-chB&&b<chB;
+  // marquage : pointillé le long des voies (case 16), sans séparation entre les places
+  const parkLine=(off,along,ch)=>{
+    if(ch!==CITY_CH)return false;
+    const o=off<0?-1-off:off,q=((along%CITY_PITCH)+CITY_PITCH)%CITY_PITCH-PARK_Q0;
+    return o===16&&q>=0&&q<PARK_N*PARK_LEN&&q%8>=2&&q%8<6;   // simple pointillé entre la voie et le stationnement
+  };
   if(asA||asB){
     // Marquage : plus de tirets blancs entre les voies. Double ligne jaune CONTINUE au centre de la chaussée (deux traits d'une case,
     // une case de bitume entre les deux), interrompue seulement par le passage piéton et le carrefour.
     if(asA&&!inB){
       if((b>=CITY_HW&&b<CITY_WALK)||(b>=-CITY_WALK&&b<-CITY_HW))return(a&1)===0?4:1;   // passage piéton : bandes une case sur deux
       if(a===-1||a===1)return 3;
+      if(parkLine(a,v,chA))return 4;
     }
     if(asB&&!inA){
       if((a>=CITY_HW&&a<CITY_WALK)||(a>=-CITY_WALK&&a<-CITY_HW))return(b&1)===0?4:1;
       if(b===-1||b===1)return 3;
+      if(parkLine(b,u,chB))return 4;
     }
     return 1;
   }
   // Trottoir : 2 cases de bordure (classe 2, gris clair) le long de la chaussée, le reste (classe 5) a la couleur de la route.
   // Dans les angles, la distance à la chaussée est la plus petite des deux distances.
-  const da=inA?(a<0?-CITY_CH-1-a:a-CITY_CH):1e9,db=inB?(b<0?-CITY_CH-1-b:b-CITY_CH):1e9;
+  const da=inA?(a<0?-chA-1-a:a-chA):1e9,db=inB?(b<0?-chB-1-b:b-chB):1e9;
   return Math.min(da,db)<CITY_CURB?2:5;
 }
 // Classe de route SANS tenir compte du niveau (sert au champ de hauteur lui-même : c'est lui qui décide quelles cases sont des trottoirs).
+// ---- Plan de ville : réseau de routes généré (autoroute, boulevards, rocade, routes de quartier, rues, impasses) ----
+// Coordonnées en cases, relatives au centre. Demi-largeurs [chaussée, chaussée + trottoir, ligne jaune].
+const ROAD={autoroute:[30,38,1],boulevard:[28,37,1],quartier:[27,36,1],rue:[15,23,0],ruelle:[8,12,0]};
+// quartier : [écart des rues, écart des traverses, type de rue]
+const DISTRICT={centre:[340,340,'quartier'],dense:[270,400,'rue'],residentiel:[270,480,'rue'],pavillons:[300,600,'ruelle'],industrie:[450,600,'quartier'],campagne:[950,1200,'ruelle'],parc:[650,750,'ruelle']};
+function cityPlan(c){
+  if(c.plan)return c.plan;
+  let n=0;const rnd=()=>hsh(c.gx*7919+(n++),c.gz*104729-n,seed+2000);
+  const R=c.radius*.94,k=c.radius/3200,ph=[0,1,2,3,4,5].map(()=>rnd()*7),grid=new Map(),all=[];
+  const W=(x,y)=>{const f=Math.max(0,Math.min(1,(c.radius-Math.hypot(x,y))/800));
+    return [x+f*(130*Math.sin(y/520+ph[0])+55*Math.sin((x+y)/270+ph[1])),y+f*(130*Math.sin(x/610+ph[2])+55*Math.sin((x-y)/310+ph[3]))];};
+  const road=(pts,type)=>{
+    const [ch,hw,line]=ROAD[type];if(pts.length>1)all.push({pts,ch,hw,line});
+    let run=0;
+    for(let i=1;i<pts.length;i++){
+      const [ax,ay]=pts[i-1],[bx,by]=pts[i],s=[ax,ay,bx-ax,by-ay,ch,hw,line,run];run+=Math.hypot(bx-ax,by-ay);
+      for(let x=Math.floor((Math.min(ax,bx)-hw)/64);x<=Math.floor((Math.max(ax,bx)+hw)/64);x++)
+        for(let y=Math.floor((Math.min(ay,by)-hw)/64);y<=Math.floor((Math.max(ay,by)+hw)/64);y++){
+          const key=(x+512)*1024+y+512;let l=grid.get(key);if(!l)grid.set(key,l=[]);l.push(s);}
+    }
+  };
+  const seeds=[[0,0]];
+  for(const [m,r] of [[5,1000],[8,2000],[11,2900]])for(let i=0;i<m;i++){const t=(i+rnd()*.7)/m*6.283+r,d=r*k*(.85+rnd()*.3);seeds.push([Math.cos(t)*d,Math.sin(t)*d]);}
+  const districts=seeds.map(([x,y],i)=>{
+    const d=Math.hypot(x,y)/k,u=rnd();
+    const type=i===0?'centre':d<1300?(u<.8?'dense':'parc'):d<2300?(u<.45?'residentiel':u<.65?'dense':u<.8?'pavillons':u<.9?'industrie':'parc'):(u<.45?'pavillons':u<.6?'industrie':'campagne');
+    return {x,y,type,ang:Math.atan2(y,x)+(rnd()-.5)*1.1};
+  });
+  const near=(x,y)=>{let b=0,m=1e18;for(let i=0;i<seeds.length;i++){const q=(x-seeds[i][0])**2+(y-seeds[i][1])**2;if(q<m){m=q;b=i;}}return b;};
+  // Découpage récursif : rues droites (les briques ne savent pas faire de biais), îlots inégaux, carrefours en T.
+  const SIZE={centre:240,dense:230,residentiel:250,pavillons:320,industrie:400,campagne:750,parc:520},even=v=>2*Math.round(v/2);
+  const line=(ax,ay,bx,by,type)=>{const m=Math.ceil(Math.hypot(bx-ax,by-ay)/40)||1,o=[];for(let i=0;i<=m;i++)o.push(W(ax+(bx-ax)*i/m,ay+(by-ay)*i/m));road(o,type);};
+  const split=(x0,y0,x1,y1,depth)=>{
+    const w=x1-x0,h=y1-y0,mx=(x0+x1)/2,my=(y0+y1)/2;
+    if(Math.hypot(Math.max(x0,0,-x1),Math.max(y0,0,-y1))>R)return;
+    const size=SIZE[districts[near(mx,my)].type];
+    if(Math.max(w,h)<size*1.8)return;
+    const vertical=w>h,at=even((vertical?x0:y0)+(vertical?w:h)*(.36+rnd()*.28));
+    const reach=Math.sqrt(Math.max(0,R*R-at*at)),a=Math.max(vertical?y0:x0,-reach),b=Math.min(vertical?y1:x1,reach),type=depth<1?'boulevard':depth<3||districts[near(mx,my)].type==='centre'?'quartier':'rue';
+    if(b>a){if(vertical)line(at,a,at,b,type);else line(a,at,b,at,type);}
+    if(vertical){split(x0,y0,at,y1,depth+1);split(at,y0,x1,y1,depth+1);}else{split(x0,y0,x1,at,depth+1);split(x0,at,x1,y1,depth+1);}
+  };
+  for(const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]]){
+    const link=cityLattice(c.gx+dx,c.gz+dz),l=link?c.radius:R;
+    line(0,0,dx*l,dz*l,link?'autoroute':'boulevard');
+  }
+  for(const sx of [-1,1])for(const sy of [-1,1])split(Math.min(0,sx*R),Math.min(0,sy*R),Math.max(0,sx*R),Math.max(0,sy*R),0);
+  const turn=rnd()*.7+.45;   // deux diagonales et une rocade
+  for(const t of [turn,turn+3.1416,turn+1.75,turn+4.89])line(0,0,Math.cos(t)*R*.85,Math.sin(t)*R*.85,'quartier');
+  const rr=t=>R*(.48+.06*Math.sin(3*t+ph[4]));
+  for(let t=0;t<6.28;t+=.1){const u=Math.min(6.2832,t+.1);line(rr(t)*Math.cos(t),rr(t)*Math.sin(t),rr(u)*Math.cos(u),rr(u)*Math.sin(u),'boulevard');}
+  return c.plan={grid,all,typeAt:(x,y)=>districts[near(x,y)].type};
+}
+// Graphe routier : les tracés sont découpés à leurs croisements, les points proches fusionnés.
+function cityGraph(c){
+  const plan=cityPlan(c);if(plan.graph)return plan.graph;
+  const segs=[],cells=new Map(),nodes=[],hash=new Map();
+  for(const r of plan.all)for(let i=1;i<r.pts.length;i++){
+    const s={a:r.pts[i-1],b:r.pts[i],ch:r.ch,cut:[0,1]},id=segs.push(s)-1,seen=new Set();
+    for(const [x,y] of [s.a,s.b,[(s.a[0]+s.b[0])/2,(s.a[1]+s.b[1])/2]]){
+      const k=Math.floor(x/64)*4096+Math.floor(y/64);let l=cells.get(k);if(!l)cells.set(k,l=[]);
+      for(const j of l){if(seen.has(j))continue;seen.add(j);const o=segs[j],dx=s.b[0]-s.a[0],dy=s.b[1]-s.a[1],ex=o.b[0]-o.a[0],ey=o.b[1]-o.a[1],den=dx*ey-dy*ex;
+        if(Math.abs(den)<1e-6)continue;
+        const t=((o.a[0]-s.a[0])*ey-(o.a[1]-s.a[1])*ex)/den,u=((o.a[0]-s.a[0])*dy-(o.a[1]-s.a[1])*dx)/den;
+        if(t>-.15&&t<1.15&&u>-.15&&u<1.15){s.cut.push(Math.min(1,Math.max(0,t)));o.cut.push(Math.min(1,Math.max(0,u)));}}
+      if(l[l.length-1]!==id)l.push(id);
+    }
+  }
+  const node=(x,y,ch)=>{
+    const gx=Math.floor(x/12),gy=Math.floor(y/12);
+    for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++)for(const n of hash.get((gx+i)*65536+gy+j)||[])
+      if(Math.hypot(n.x-x,n.y-y)<12){n.ch=Math.max(n.ch,ch);return n;}
+    const n={x,y,ch,next:new Set()},k=gx*65536+gy;nodes.push(n);if(!hash.has(k))hash.set(k,[]);hash.get(k).push(n);return n;
+  };
+  for(const s of segs){let p=null;for(const t of s.cut.sort((a,b)=>a-b)){
+    const n=node(s.a[0]+(s.b[0]-s.a[0])*t,s.a[1]+(s.b[1]-s.a[1])*t,s.ch);if(p&&p!==n){p.next.add(n);n.next.add(p);}p=n;}}
+  return plan.graph=nodes;
+}
+function planAsphalt(plan,x,y){
+  for(const [ax,ay,dx,dy,ch] of plan.grid.get((Math.floor(x/64)+512)*1024+Math.floor(y/64)+512)||[]){
+    let t=((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy||1);t=t<0?0:t>1?1:t;
+    if(Math.hypot(x-ax-dx*t,y-ay-dy*t)<ch)return true;
+  }
+  return false;
+}
+function planZebras(c){
+  const plan=cityPlan(c);if(plan.zebras)return plan.zebras;
+  const map=new Map(),done=[];
+  for(const n of cityGraph(c)){
+    if(n.next.size<3)continue;
+    for(let m of n.next){
+      let prev=n;
+      while(Math.hypot(m.x-n.x,m.y-n.y)<n.ch+30&&m.next.size===2){const o=[...m.next].find(q=>q!==prev);prev=m;m=o;}
+      const l=Math.hypot(m.x-n.x,m.y-n.y),dx=(m.x-n.x)/l,dy=(m.y-n.y)/l;
+      // demi-largeur de chaussée de chaque côté, à la distance t (40 = pas de trottoir en face)
+      const reach=(t,side)=>{let w=0;while(w<40&&planAsphalt(plan,n.x+dx*t-dy*side*w,n.y+dy*t+dx*side*w))w++;return w;};
+      for(let from=10;from<Math.min(l-8,n.ch+60);from+=2){
+        const L=[0,4,8].map(k=>reach(from+k,1)),R=[0,4,8].map(k=>reach(from+k,-1)),all=[...L,...R];
+        if(Math.min(...all)<10||Math.max(...all)>33||Math.max(...all)-Math.min(...all)>5)continue;
+        const z={x:n.x,y:n.y,dx,dy,from,l:Math.max(...L),r:Math.max(...R)},mx=n.x+dx*(from+4),my=n.y+dy*(from+4),r=from+70;
+        if(done.some(([a,b])=>Math.hypot(a-mx,b-my)<34))break;
+        done.push([mx,my]);
+        for(let i=Math.floor((mx-r)/64);i<=Math.floor((mx+r)/64);i++)for(let j=Math.floor((my-r)/64);j<=Math.floor((my+r)/64);j++){
+          const k=(i+512)*1024+j+512;if(!map.has(k))map.set(k,[]);map.get(k).push(z);}
+        break;
+      }
+    }
+  }
+  return plan.zebras=map;
+}
+// Position d'un point par rapport aux passages : {stripe} dans la bande, {near} entre le carrefour et un peu après.
+function zebraAt(c,x,y){
+  let near=false;
+  for(const z of planZebras(c).get((Math.floor(x/64)+512)*1024+Math.floor(y/64)+512)||[]){
+    const t=(x-z.x)*z.dx+(y-z.y)*z.dy,along=t-z.from,lat=(y-z.y)*z.dx-(x-z.x)*z.dy;
+    if(lat>z.l||lat<-z.r)continue;
+    if(along>=0&&along<8)return {stripe:((lat+z.r)%5)<2.5};
+    if(t>0&&along>-z.from&&along<8+PARK_LEN/2+2)near=true;
+  }
+  return {near};
+}
+function planClass(u,v,c){   // 0 îlot · 1 bitume · 2 bordure · 3 ligne jaune · 5 trottoir
+  const x=u+.5,y=v+.5,l=cityPlan(c).grid.get((Math.floor(x/64)+512)*1024+Math.floor(y/64)+512);
+  if(!l)return 0;
+  let ux=0,uy=0,asphalt=false,crossing=false,yellow=false,walk=1e9,inner=false,edge=false,mark=false;
+  for(const [ax,ay,dx,dy,ch,hw,line,run] of l){
+    let t=((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy||1);const side=t>0&&t<1;t=t<0?0:t>1?1:t;
+    const d=Math.hypot(x-ax-dx*t,y-ay-dy*t);
+    if(d<ch){if(line&&d<1.05)yellow=true;if(d<ch-1.2)inner=true;else edge=true;const n=Math.hypot(dx,dy)||1;if(!asphalt){ux=dx/n;uy=dy/n;asphalt=true;}else if(Math.abs(ux*dy-uy*dx)/n>.5)crossing=true;}else if(d<hw&&d-ch<walk)walk=d-ch;
+  }
+  if(asphalt){
+    const z=zebraAt(c,x,y);
+    if(z.stripe!==undefined)return z.stripe?4:1;
+    if(z.near)yellow=false;
+    for(const [px,py,fx,fy] of planSpotMap(c).get((Math.floor(x/64)+512)*1024+Math.floor(y/64)+512)||[]){
+      const along=(x-px)*fx+(y-py)*fy,lat=(y-py)*fx-(x-px)*fy;
+      if(Math.abs(lat)<5&&Math.abs(Math.abs(along)-PARK_LEN/2)<.6)mark=true;
+    }
+  }
+  return asphalt?(yellow&&!crossing?3:(edge&&!inner)||(mark&&!crossing)?4:1):walk<1e9?(walk<2?2:5):0;
+}
+
 function cityRoadClassRaw(ix,iz){
-  const list=chunkCities(ix>>5,iz>>5);if(!list.length)return 0;
+  const list=chunkCities(ix>>5,iz>>5);
   const wx=ix-HALF+.5,wz=iz-HALF+.5;let c=null,bd=Infinity;
   for(let i=0;i<list.length;i++){const k=list[i],d=Math.hypot(wx-k.cx,wz-k.cz);if(d<k.radius&&d<bd){bd=d;c=k;}}
-  if(!c||bd>c.radius*.94)return 0;
-  return roadClass(ix-(c.cx+HALF),iz-(c.cz+HALF));
+  if(!c||bd>c.radius*.94){const d=highwayDist(wx,wz);return d<1?3:d<HIGHWAY_HALF?1:0;}
+  return planClass(ix-(c.cx+HALF),iz-(c.cz+HALF),c);
 }
 function cityRoadKind(ix,iz,L){   // classe de route de la case (ix,iz) de niveau L, 0 si ce n'est pas une rue
   if(L!==CITY_LEVEL&&L!==CITY_WALK_LEVEL)return 0;               // rejet immédiat : seule la plateforme de ville est pavée
   const k=cityRoadClassRaw(ix,iz);
-  if(!k)return 0;
+  if(!k){   // centre et ville mixte : tout ce qui n'est pas chaussée est trottoir, jusqu'au pied des immeubles
+    if(L!==CITY_WALK_LEVEL)return 0;
+    const c=cityInfo(ix-HALF+.5,iz-HALF+.5);if(!c||cellBlockT(c,ix,iz)>=CITY_MID)return 0;
+    const [u,v]=cityUnwarp(ix-(c.cx+HALF),iz-(c.cz+HALF));   // un îlot « parc » reste en herbe
+    return cityLots(c,Math.floor(u/CITY_PITCH),Math.floor(v/CITY_PITCH)).pattern==='park'?0:5;
+  }
   return (k===2||k===5)===(L===CITY_WALK_LEVEL)?k:0;              // trottoir (2 et 5) ⇔ niveau 9 ; chaussée et marquage ⇔ niveau 8
 }
 // Détail d'une case de trottoir : dist = distance (en cases) à la chaussée, along = coordonnée le long de la rue, axis = 'x' (rue le long de x) ou 'z'.
@@ -1672,81 +2145,149 @@ function citySidewalkInfo(ix,iz){
   const wx=ix-HALF+.5,wz=iz-HALF+.5;let c=null,bd=Infinity;
   for(let i=0;i<list.length;i++){const k=list[i],d=Math.hypot(wx-k.cx,wz-k.cz);if(d<k.radius&&d<bd){bd=d;c=k;}}
   if(!c)return null;
-  let u=ix-(c.cx+HALF),v=iz-(c.cz+HALF);const h=CITY_PITCH/2;[u,v]=cityUnwarp(u,v);
+  let u=ix-(c.cx+HALF),v=iz-(c.cz+HALF);const h=CITY_PITCH/2,h0=h;[u,v]=cityUnwarp(u,v);
   const a=((u+h)%CITY_PITCH+CITY_PITCH)%CITY_PITCH-h,b=((v+h)%CITY_PITCH+CITY_PITCH)%CITY_PITCH-h;
-  const inA=a>=-CITY_HW&&a<CITY_HW,inB=b>=-CITY_HW&&b<CITY_HW;
+  const inA=a>=-CITY_HW&&a<CITY_HW&&streetOn(c,0,Math.floor((u+h)/CITY_PITCH),v),inB=b>=-CITY_HW&&b<CITY_HW&&streetOn(c,1,Math.floor((v+h)/CITY_PITCH),u);
   if(!inA&&!inB)return null;
-  const da=inA?(a<0?-CITY_CH-1-a:a-CITY_CH):1e9,db=inB?(b<0?-CITY_CH-1-b:b-CITY_CH):1e9;
+  const chA=chAt(c,0,Math.floor((u+h0)/CITY_PITCH),u,v),chB=chAt(c,1,Math.floor((v+h0)/CITY_PITCH),u,v);
+  const da=inA?(a<0?-chA-1-a:a-chA):1e9,db=inB?(b<0?-chB-1-b:b-chB):1e9;
   if(inA&&inB)return{dist:Math.min(da,db),along:0,axis:'corner',u,v};
   return inA?{dist:da,along:v,axis:'z',side:a<0?-1:1,u,v}:{dist:db,along:u,axis:'x',side:b<0?-1:1,u,v};   // inA : rue qui longe z (x = travers) ; side : -1 si la chaussée est du côté + de la case
 }
-function cityRoadAt(wx,wz){const ix=Math.floor(wx+HALF),iz=Math.floor(wz+HALF);return cityRoadKind(ix,iz,cellL(ix,iz))>0;}
+function cityRoadAt(wx,wz){const ix=Math.floor(wx+HALF),iz=Math.floor(wz+HALF),k=cityRoadClassRaw(ix,iz);return(k===1||k===3||k===4)&&cellL(ix,iz)===CITY_LEVEL;}
 
 // ---- lots : disposition déterministe des bâtiments d'un îlot (28 x 28 cases) ----
-function groundIsCityLevel(x0,z0,w,d){
-  for(let z=z0;z<z0+d;z++)for(let x=x0;x<x0+w;x++)if(cellL(x,z)!==CITY_LEVEL)return false;
+// Zones, en fraction du rayon : centre dense < CORE < ville mixte < MID < lotissements < RURAL < campagne.
+const CITY_CORE=.25,CITY_MID=.42,CITY_RURAL=.72,HIGHWAY_HALF=18;
+// Bord de ville : un tronçon n'existe que s'il longe au moins un îlot ENTIÈREMENT dans la ville. Les rues se terminent ainsi
+// toujours sur une autre rue (virage ou carrefour en T), jamais dans le vide.
+const CITY_EDGE=.9;
+function fullBlock(c,bi,bj){
+  return Math.hypot(Math.max(Math.abs(bi),Math.abs(bi+1)),Math.max(Math.abs(bj),Math.abs(bj+1)))*CITY_PITCH<c.radius*CITY_EDGE;
+}
+// Autour de chaque carrefour (impair, impair), certaines des 4 branches disparaissent : bits 1 nord, 2 sud, 4 ouest, 8 est.
+// Jamais 3 à la fois (pas d'impasse) et les lignes paires restent entières : tout le réseau reste raccordé.
+const CITY_SPOKES=[0,0,0,0,0,1,2,4,8,1,2,4,8,3,3,12,12,5,6,9,10,15,15];
+function spokeMask(c,x,z){return CITY_SPOKES[Math.floor(hsh(x*131+c.gx*977,z*173+c.gz*631,seed+1400)*CITY_SPOKES.length)%CITY_SPOKES.length];}
+function streetRemoved(c,axis,i,j){
+  if(!(i&1))return false;
+  const jc=j&1?j:j+1,bit=(axis?4:1)<<(j&1?1:0);
+  return !!(spokeMask(c,axis?jc:i,axis?i:jc)&bit);
+}
+function streetSegment(c,axis,i,j){   // axis 0 : rue n° i le long de z, tronçon j · axis 1 : le long de x
+  if(streetRemoved(c,axis,i,j))return false;
+  if(axis?fullBlock(c,j,i-1)||fullBlock(c,j,i):fullBlock(c,i-1,j)||fullBlock(c,i,j))return true;
+  // La rue centrale sort de la ville seulement s'il y a une ville voisine de ce côté (route de liaison).
+  if(i!==0)return false;
+  const side=j<0?-1:1;
+  return !!(axis?cityLattice(c.gx+side,c.gz):cityLattice(c.gx,c.gz+side));
+}
+function streetOn(c,axis,i,along){
+  const j=Math.round(along/CITY_PITCH),o=along-j*CITY_PITCH;
+  if(Math.abs(o)>=CITY_WALK)return streetSegment(c,axis,i,Math.floor(along/CITY_PITCH));
+  const side=o<0?j-1:j;
+  if(streetSegment(c,axis,i,side))return true;
+  // Au bout d'une rue : la chaussée s'arrête au bord de la rue croisée.
+  const u=axis?j*CITY_PITCH:i*CITY_PITCH,v=axis?i*CITY_PITCH:j*CITY_PITCH,w=chAt(c,1-axis,j,u,v);
+  return o>=-w&&o<w&&streetSegment(c,axis,i,o<0?j:j-1)&&(streetSegment(c,1-axis,j,i-1)||streetSegment(c,1-axis,j,i));
+}
+// En banlieue les rues sont étroites. La largeur est fixée PAR TRONÇON (d'après son milieu), pas case par case :
+// elle ne change donc qu'au cœur d'un carrefour, jamais au milieu d'une rue (sinon deux bordures se croisent).
+function chAt(c,axis,i,u,v){
+  const mid=(Math.floor((axis?u:v)/CITY_PITCH)+.5)*CITY_PITCH;
+  return Math.hypot(i*CITY_PITCH,mid)>c.radius*CITY_MID?CITY_CH_NARROW:streetCH(c,axis,i);
+}
+const blockT=(c,u,v)=>Math.hypot((Math.floor(u/CITY_PITCH)+.5)*CITY_PITCH,(Math.floor(v/CITY_PITCH)+.5)*CITY_PITCH)/c.radius;
+// Distance (au sens des zones) de l'îlot qui contient la case.
+function cellBlockT(c,ix,iz){const [u,v]=cityUnwarp(ix-(c.cx+HALF),iz-(c.cz+HALF));return blockT(c,u,v);}
+// Distance à l'axe de la route qui relie deux villes voisines (Infinity s'il n'y en a pas). Elle prolonge la rue centrale de chacune.
+function highwayDist(wx,wz){
+  let best=Infinity;
+  for(let axis=0;axis<2;axis++){
+    const along=axis?wz:wx,across=axis?wx:wz,row=Math.round(across/CITY_SPACING);
+    if(Math.abs(across-row*CITY_SPACING)>200)continue;
+    const i=Math.floor(along/CITY_SPACING),a=cityLattice(axis?row:i,axis?i:row),b=cityLattice(axis?row:i+1,axis?i+1:row);
+    if(!a||!b)continue;
+    const p=axis?a.cz:a.cx,q=axis?b.cz:b.cx;
+    if(along<p||along>q)continue;
+    const t=smooth01(p+a.radius*.94,q-b.radius*.94,along);
+    const mid=(axis?a.cx:a.cz)+cityShift(axis?along-p:0,axis?0:along-p)[axis]*(1-t)+cityShift(axis?along-q:0,axis?0:along-q)[axis]*t;
+    best=Math.min(best,Math.abs(across-mid));
+  }
+  return best;
+}
+// Ni arbres ni rochers en ville dense, sur les routes et sur les îlots bâtis ; la campagne reste verte.
+function cityBlocksNature(wx,wz){
+  if(highwayDist(wx,wz)<HIGHWAY_HALF+8)return true;
+  const c=cityInfo(wx,wz);if(!c)return false;
+  if(Math.hypot(wx-c.cx,wz-c.cz)<c.radius*CITY_RURAL)return true;
+  const ix=Math.floor(wx+HALF),iz=Math.floor(wz+HALF);
+  if(cityRoadClassRaw(ix,iz))return true;
+  const [u,v]=cityUnwarp(ix-(c.cx+HALF),iz-(c.cz+HALF));
+  return cityLots(c,Math.floor(u/CITY_PITCH),Math.floor(v/CITY_PITCH)).length>0;
+}
+function groundIsCityLevel(x0,z0,w,d,level){
+  for(let z=z0;z<z0+d;z++)for(let x=x0;x<x0+w;x++)if(cellL(x,z)!==level)return false;
   // Les lots sont déjà décalés à l'intérieur de l'îlot : 9 points suffisent à écarter un recouvrement de rue.
   for(const [a,b] of [[0,0],[w-1,0],[0,d-1],[w-1,d-1],[w>>1,0],[w>>1,d-1],[0,d>>1],[w-1,d>>1],[w>>1,d>>1]])if(cityRoadClassRaw(x0+a,z0+b))return false;
   return true;
 }
+// Bâtiments : chaque tuile de CITY_PITCH cases est remplie le long des rues du plan, selon le type de quartier.
+// [largeur min, variation, étages min, variation, maison ?, densité]
+const BUILD={centre:[46,14,8,14,false,.95],dense:[40,10,3,4,false,.92],residentiel:[36,10,1,2,true,.85],pavillons:[36,8,1,1,true,.5],industrie:[52,8,1,1,false,.6],campagne:[36,6,1,1,true,.04],parc:[0,0,0,0,false,0]};
 function genLots(c,bi,bj){
-  // Îlot de CITY_BLOCK x CITY_BLOCK cases (104). Intérieurs : maisons 36-48, immeubles 36-60 ; toutes les dimensions sont paires.
-  const out=[],B=CITY_BLOCK,S=CITY_STOREY,t=Math.hypot((bi+.5)*CITY_PITCH,(bj+.5)*CITY_PITCH)/c.radius;
-  if(t>.9)return out;
+  const out=[],P0=CITY_PITCH,t=Math.hypot((bi+.5)*P0,(bj+.5)*P0)/c.radius;
+  if(t>.93)return out;
   const R=k=>hsh(bi*73856093^(c.gx*19349663),bj*83492791^(c.gz*2654435),seed+1100+k);
-  const ox=c.cx+HALF+bi*CITY_PITCH+CITY_HW,oz=c.cz+HALF+bj*CITY_PITCH+CITY_HW,p=R(1);   // ox, oz : coin de l'îlot, en indice de case
-  const core=t<.38,mid=t<.7;
-  const pattern=core?(p<.32?'single':p<.56?'pair':p<.78?'quad':p<.9?'courtyard':'park'):mid?(p<.10?'single':p<.30?'pair':p<.60?'quad':p<.82?'houses':p<.93?'row':'park'):(p<.48?'houses':p<.68?'row':p<.82?'courtyard':p<.91?'pair':'park');
+  const type=cityPlan(c).typeAt((bi+.5)*P0,(bj+.5)*P0),[w0,wv,f0,fv,house,p]=BUILD[type];
+  out.pattern=type==='parc'?'park':type;
+  if(!p)return out;
+  const ox=c.cx+HALF+bi*P0,oz=c.cz+HALF+bj*P0,level=t>=CITY_RURAL?CITY_LEVEL:CITY_WALK_LEVEL;
   const pick=(list,r)=>list[Math.floor(r*list.length)%list.length];
-  const ev=v=>2*Math.floor(v/2),rr=(lo,span,r)=>ev(lo+r*span);   // entier pair dans [lo, lo+span)
-  // add(x, z, largeur, profondeur, étages, k, maison?)
-  const add=(x0,z0,w,d,floors,k,house)=>{   // (x0, z0) relatifs à l'îlot : 0 ou B-w = façade collée au trottoir
-    const courses=Math.max(1,floors)*(house?HOUSE_STOREY:S),kind=house?2:1;
-    const wall=kind===2?pick(CITY_HOUSE_WALLS,R(40+k)):courses>=18?pick(CITY_TOWER_WALLS,R(40+k)):pick(CITY_OFFICE_WALLS,R(40+k));
-    const doorSouth=z0+d/2>B/2,inset=(p,s)=>p===0?5:p===B-s?p-5:p;
-    x0=inset(x0,w);z0=inset(z0,d);
-    const gu=bi*CITY_PITCH+CITY_HW+x0+w/2,gv=bj*CITY_PITCH+CITY_HW+z0+d/2;
-    const lot={x0:ox+x0+cityOff(gv+cityOff(gu)),z0:oz+z0+cityOff(gu),w,d,courses,kind,wall,roof:pick(CITY_ROOFS,R(60+k)),k:R(80+k),doorSouth};
-    // Commerces au rez-de-chaussée : fréquents au centre, plus rares en périphérie.
-    if(!house&&R(120+k)<(core?.85:mid?.6:.3))lot.shop=Math.floor(R(140+k)*CITY_AWNINGS.length)%CITY_AWNINGS.length;   // porte côté rue la plus proche
-    const mxw=lot.x0+w/2-HALF,mzw=lot.z0+d/2-HALF,ci=cityInfo(mxw,mzw);
-    if(!ci||ci.gx!==c.gx||ci.gz!==c.gz||Math.hypot(mxw-c.cx,mzw-c.cz)>c.radius*.9)return;   // appartient à une autre ville, ou trop près de la lisière
-    if(!groundIsCityLevel(lot.x0,lot.z0,w,d))return;                                          // sol non aplani (eau, rivière, relief) : pas de bâtiment
-    out.push(lot);
-  };
-  if(R(90)<.08){out.pattern='park';return out;}   // squares de quartier
-  if(pattern==='single'){
-    const w=rr(44,18,R(2)),d=rr(44,18,R(3));
-    add(R(70)<.5?0:B-w,R(71)<.5?0:B-d,w,d,core?4+Math.floor(R(4)*5):2+Math.floor(R(4)*3),0,false);
-  }else if(pattern==='pair'){
-    const alongX=R(5)<.5,wA=rr(38,12,R(6));let wB=rr(38,12,R(7));wB=Math.min(wB,ev(B-12-wA));
-    const dA=rr(40,20,R(8)),dB=rr(40,20,R(9));
-    const fMax=core?5:3,fMin=core?3:1,hA=fMin+Math.floor(R(10)*fMax),hB=fMin+Math.floor(R(11)*fMax);
-    if(alongX){add(0,0,wA,dA,hA,1,false);add(B-wB,B-dB,wB,dB,hB,2,false);}
-    else{add(0,0,dA,wA,hA,1,false);add(B-dB,B-wB,dB,wB,hB,2,false);}
-  }else if(pattern==='quad'||pattern==='houses'){
-    // 2 x 2 bâtiments de 38-44 cases (intérieur 36-42) dans des cellules de 52, chacun avec son jardin
-    const houses=pattern==='houses',cell=B/2;
-    for(let i=0;i<4;i++){
-      if(R(12+i)<(houses?.22:.12))continue;
-      const sx=(i&1)*cell,sz=(i>>1)*cell;
-      const w=rr(38,7,R(16+i)),d=rr(38,7,R(20+i));
-      const floors=houses?1+(R(24+i)<.38?1:0)+(R(95+i)<.08?1:0):core?3+Math.floor(R(24+i)*5):mid?2+Math.floor(R(24+i)*4):1+Math.floor(R(24+i)*2);
-      add((i&1)?B-w:0,(i>>1)?B-d:0,w,d,floors,3+i,houses);   // chaque bâtiment est collé à l'angle extérieur de son îlot
+  // Magasins d'abord (ils réservent leur terrain au bord d'une rue) ; les autres bâtiments remplissent le reste.
+  const addStore=(name,salt)=>{
+    const {ws,ds,C}=STORE_TYPES[name],south=R(salt+3)<.5;
+    for(const [w,d] of [[ws[Math.floor(R(salt+1)*ws.length)%ws.length],ds[Math.floor(R(salt+2)*ds.length)%ds.length]],[ws[0],ds[0]]])
+    for(let i=0;i<=P0-4-d;i+=2)for(let x=2;x<=P0-2-w;x+=2){
+      const z=south?P0-2-d-i:2+i,x0=ox+x,z0=oz+z;
+      if(out.some(o=>x0<o.x0+o.w+4&&x0+w+4>o.x0&&z0<o.z0+o.d+4&&z0+d+4>o.z0))continue;
+      let free=true;
+      for(let j=0;free&&j<=d;j+=4)for(let a=0;a<=w;a+=4)if(cityRoadClassRaw(x0+Math.min(w-1,a),z0+Math.min(d-1,j))){free=false;break;}
+      if(!free||!groundIsCityLevel(x0,z0,w,d,level))continue;
+      const k=R(salt+4);
+      out.push({x0,z0,w,d,courses:C,kind:5,level,wall:pick([CITY_WHITE,CITY_SIDEWALK,CITY_OFFICE_WALLS[0],FACADE_WALLS[8]],R(salt+5)),
+        roof:CITY_ASPHALT,k,door:storeDoor(w,k),doorSouth:south,shop:storeTheme(k)});
+      return true;
     }
-  }else if(pattern==='row'){
-    // Deux grandes maisons voisines (intérieur 44-48) presque mitoyennes
-    const w1=rr(46,6,R(34));let w2=rr(46,6,R(35));w2=Math.min(w2,ev(B-12-w1));
-    const d1=rr(38,10,R(36)),d2=rr(38,10,R(37));
-    add(0,0,w1,d1,1+(R(46)<.3?1:0),40,true);
-    add(B-w2,B-d2,w2,d2,1+(R(47)<.3?1:0),41,true);
-  }else if(pattern==='courtyard'){
-    // Ensemble autour d'une cour : deux ailes parallèles, chacune coupée en deux immeubles de 36 x 48 (chacun a sa porte, sa cage d'escalier et ses logements ;
-    // l'ancienne aile unique de 32 x 104 n'avait qu'une porte et un intérieur trop étroit pour une cage + 2 logements)
-    const f=core?3+Math.floor(R(31)*4):2+Math.floor(R(31)*2),wing=36,dep=46,g2=()=>Math.max(1,f+Math.floor(R(32)*3)-1);
-    add(0,0,wing,dep,f,31,false);add(0,B-dep,wing,dep,g2(),34,false);add(B-wing,0,wing,dep,g2(),32,false);add(B-wing,B-dep,wing,dep,f,35,false);
+    return false;
+  };
+  if(type==='centre'||type==='dense'||type==='residentiel'){
+    const r=R(2100);
+    if(!(r<.12&&addStore('supermarche',2200))&&r<.34)addStore('superette',2300);
+    if(R(2101)<.35)addStore('epicerie',2400);
+  }else if(type==='pavillons'&&R(2102)<.25)addStore('epicerie',2400);
+  let n=0;
+  for(let z=2;z<P0-36;z+=12)for(let x=2;x<P0-36;x+=12){
+    const k=n++,w=2*Math.floor((w0+R(200+k)*wv)/2),d=2*Math.floor((w0+R(500+k)*wv)/2),x0=ox+x,z0=oz+z;
+    if(x+w>P0-2||z+d>P0-2)continue;
+    if(out.some(o=>x0<o.x0+o.w+2&&x0+w+2>o.x0&&z0<o.z0+o.d+2&&z0+d+2>o.z0))continue;
+    let free=true;
+    for(let j=0;free&&j<=d;j+=d/6)for(let i=0;i<=w;i+=w/6)if(cityRoadClassRaw(x0+Math.min(w-1,Math.round(i)),z0+Math.min(d-1,Math.round(j)))){free=false;break;}
+    if(!free||R(800+k)>p||!groundIsCityLevel(x0,z0,w,d,level))continue;
+    const courses=(f0+Math.floor(R(900+k)*fv))*(house?HOUSE_STOREY:CITY_STOREY),kind=house?2:1;
+    const wall=pick(courses>=36?CITY_TOWER_WALLS:FACADE_WALLS,R(1100+k));
+    const lot={x0,z0,w,d,courses,kind,level,wall,roof:pick(CITY_ROOFS,R(1300+k)),k:R(1500+k),doorSouth:z+d/2>P0/2};
+    out.push(lot);
   }
-  out.pattern=pattern;   // lu par props.js : un îlot « park » devient un parc
+  // Face des balcons : la première (côté porte, puis arrière, puis pignons) sans bâtiment à moins de 10 cases.
+  for(const l of out){
+    if(l.kind!==1)continue;
+    for(const side of [l.doorSouth?'S':'N',l.doorSouth?'N':'S','E','W']){
+      const r=side==='N'?[l.x0,l.z0-10,l.w,10]:side==='S'?[l.x0,l.z0+l.d,l.w,10]:side==='W'?[l.x0-10,l.z0,10,l.d]:[l.x0+l.w,l.z0,10,l.d];
+      if(r[0]<ox-2||r[1]<oz-2||r[0]+r[2]>ox+P0+2||r[1]+r[3]>oz+P0+2||out.some(o=>o!==l&&r[0]<o.x0+o.w&&r[0]+r[2]>o.x0&&r[1]<o.z0+o.d&&r[1]+r[3]>o.z0))continue;
+      (CITY_BALC||(CITY_BALC=new Map())).set((l.x0-HALF)+','+(l.z0-HALF),side);break;
+    }
+  }
   return out;
 }
 function cityLots(c,bi,bj){
@@ -1782,7 +2323,8 @@ function cityRow(L,c,opts,lensArr,wallC){   // une rangée d'un mur de longueur 
   }
   fill(0,L,wallC);return out;
 }
-function cityAddBrick(w,d,h,x,y,z,color,tier,shape,noCameraCollision){addBrick(w,d,h,x,y,z,color,null,shape||false,tier>0,noCameraCollision);}
+let cityRec=null;   // pendant le découpage : les pièces sont d'abord listées, puis posées par petits lots
+function cityAddBrick(w,d,h,x,y,z,color,tier,shape,noCameraCollision){if(cityRec){cityRec.push([w,d,h,x,y,z,color,null,shape||false,tier>0,noCameraCollision]);return;}addBrick(w,d,h,x,y,z,color,null,shape||false,tier>0,noCameraCollision);}
 // Dalle de plaques w x d (w et d pairs) : grandes plaques 4xN quand c'est possible, 2xN sinon. sink(w,d,x,z,color) reçoit chaque plaque.
 function cityPlatesInto(x0,z0,w,d,y,color,put){
   for(let r=0;r<d;){
@@ -1801,8 +2343,339 @@ function cityPlatesInto(x0,z0,w,d,y,color,put){
   }
 }
 // Liste de toutes les pièces d'un bâtiment (parois, ouvertures, toit) : put(w,d,h,cx,y,cz,color). Sert aux villes et aux maisons de départ.
+// ---- garages (kind 3) et parkings (kind 4) ----
+// Chaque place est inscrite dans window.BrickParking (clé "x,z") : {x,z,y,h,w,l,type,car}. h = cap du véhicule garé (radians, 0 = vers +z),
+// w / l = largeur / longueur de la place, car = null tant qu'elle est libre (à remplir par le système de véhicules).
+function planSpots(c){
+  const plan=cityPlan(c);if(plan.spots)return plan.spots;
+  const junctions=cityGraph(c).filter(n=>n.next.size>2),spots=[];
+  for(const r of plan.all){
+    if(r.ch<27)continue;
+    let run=0,next=PARK_LEN/2;
+    for(let i=1;i<r.pts.length;i++){
+      const [ax,ay]=r.pts[i-1],[bx,by]=r.pts[i],l=Math.hypot(bx-ax,by-ay),dx=(bx-ax)/l,dy=(by-ay)/l;
+      for(;next<run+l;next+=PARK_LEN)for(const side of [1,-1]){
+        const x=ax+dx*(next-run)-dy*21*side,y=ay+dy*(next-run)+dx*21*side;
+        const z=zebraAt(c,x,y);
+        if(z.stripe===undefined&&!z.near&&!junctions.some(n=>Math.hypot(n.x-x,n.y-y)<n.ch+22))spots.push([x,y,Math.atan2(dx*side,dy*side)]);
+      }
+      run+=l;
+    }
+  }
+  return plan.spots=spots;
+}
+function planSpotMap(c){
+  const plan=cityPlan(c);if(plan.spotMap)return plan.spotMap;
+  const map=new Map();
+  for(const [x,y,yaw] of planSpots(c)){
+    const s=[x,y,Math.sin(yaw),Math.cos(yaw)];
+    for(let i=Math.floor((x-16)/64);i<=Math.floor((x+16)/64);i++)for(let j=Math.floor((y-16)/64);j<=Math.floor((y+16)/64);j++){
+      const k=(i+512)*1024+j+512;if(!map.has(k))map.set(k,[]);map.get(k).push(s);}
+  }
+  return plan.spotMap=map;
+}
+function streetSpots(c,sx,sz){   // places en créneau du chunk (sx,sz) ; sens de circulation à droite
+  for(const [u,v,yaw] of planSpots(c)){
+    const x=c.cx+u,z=c.cz+v,ix=Math.floor(x+HALF),iz=Math.floor(z+HALF);
+    if(ix>=sx&&ix<sx+CS&&iz>=sz&&iz<sz+CS&&cityRoadClassRaw(ix,iz)===1)parkingSpot(x,z,CITY_LEVEL*P,yaw,9,PARK_LEN-1,'street');
+  }
+}
+function parkingSpot(x,z,y,h,w,l,type){
+  const M=window.BrickParking||(window.BrickParking=new Map()),key=x+','+z;
+  if(!M.has(key))M.set(key,{x,z,y,h,w,l,type,car:null});
+}
+function collectCarLot(x0,z0,w,d,base,courses,wallC,roof,kind,put,doorSouth){
+  const front=doorSouth?z0+d:z0,dir=doorSouth?-1:1;   // dir : de la rue vers le fond
+  const strip=(x,z,sw,sd,y,h,col)=>{if(hasBrickGeo(sw,sd,h))put(sw,sd,h,x+sw/2,y,z+sd/2,col,null);
+    else for(let i=0;i<sw;i++)for(let j=0;j<sd;j++)put(1,1,h,x+i+.5,y,z+j+.5,col,null);};
+  const run=(x,z,len,alongX,y,h,col)=>{for(let p=0;p<len;){const n=[8,6,4,3,2,1].find(v=>v<=len-p&&hasBrickGeo(alongX?v:1,alongX?1:v,h))||1;
+    strip(alongX?x+p:x,alongX?z:z+p,alongX?n:1,alongX?1:n,y,h,col);p+=n;}};
+  if(kind===3){   // garage : 3 murs, façade ouverte de 10 (sans seuil), linteau et toit plat
+    const back=doorSouth?z0:z0+d-1,top=base+courses*H;
+    for(let c=0;c<courses;c++){
+      const y=base+c*H;run(x0,z0,d,false,y,H,wallC);run(x0+w-1,z0,d,false,y,H,wallC);run(x0+1,back,w-2,true,y,H,wallC);
+      const fz=doorSouth?front-1:front;
+      if(c<courses-1){run(x0+1,fz,1,true,y,H,wallC);run(x0+w-2,fz,1,true,y,H,wallC);}
+      else run(x0+1,fz,w-2,true,y,H,roof);
+    }
+    cityPlatesInto(x0,z0,w,d,top,roof,put);
+    parkingSpot(x0+w/2,front+dir*d/2,base,doorSouth?Math.PI:0,w-4,d-2,'garage');
+  }else{   // parking : sol lisse gris, marquage blanc affleurant, modules de 2 rangées + allée de 12, voies libres aux deux bouts
+    const asphalt=palHex('Dark Bluish Gray',0x6D6E5C),white=palHex('White',0xF2F3F2);
+    const n=Math.floor((w-16)/10),off=(w-n*10)>>1,len=16,MOD=44,GAP=8,m=Math.floor((d+GAP)/(MOD+GAP)),zs=(d-m*MOD-(m-1)*GAP)>>1;
+    const ground=new Uint8Array(w*d).fill(1),lines=new Uint8Array(w*d),spots=[];
+    const paint=(x,z,sw,sd)=>{for(let j=z;j<z+sd;j++)for(let i=x;i<x+sw;i++){lines[j*w+i]=1;ground[j*w+i]=0;}};
+    for(let k=0;k<m;k++)for(let row=0;row<2;row++){
+      const z=zs+k*(MOD+GAP)+(row?MOD-len:0);
+      for(let i=0;i<=n;i++)paint(off+i*10,z,1,len);
+      paint(off,row?z+len-1:z,n*10+1,1);
+      for(let i=0;i<n;i++)spots.push([off+i*10+5.5,z+len/2,row?0:Math.PI]);
+    }
+    let sizes=houseSizes(P,true),tile=sizes.some(q=>q[0]===1&&q[1]===1);if(!tile)sizes=houseSizes(P,false);
+    for(const [mask,col] of [[ground,asphalt],[lines,white]])
+      packMask(mask,w,d,sizes,(a,b,sw,sd)=>put(sw,sd,P,x0+a+sw/2,base,z0+b+sd/2,col,tile?'TILE:'+sw+'x'+sd:null));
+    for(let k=0;k<m;k++)for(const z of [zs+k*(MOD+GAP),zs+k*(MOD+GAP)+MOD-1])for(let i=0;i<=n;i+=4){   // lampadaires
+      const x=x0+off+i*10+.5;for(let c=0;c<7;c++)put(1,1,H,x,base+P+c*H,z0+z+.5,asphalt,null);
+      if(hasBrickGeo(2,2,P))put(2,2,P,x+.5,base+P+7*H,z0+z+1,LAMP_ID,null);
+    }
+    for(const [sx,sz,h] of spots)parkingSpot(x0+sx,z0+sz,base+P,h,9,len-1,'parking');
+  }
+}
+// Position de la cage d'escalier d'un immeuble (mêmes tirages que houseInterior), ou null. Sert au trou dans la dalle du toit.
+function buildingStair(x0,z0,w,d,floors,S,doorSouth){
+  const rise=HOUSE_STAIR_RISE,n=Math.round(S*H/(rise*P)),SL=n/2+3,IW=w-2,ID=d-2;
+  if(floors<2||n%2||Math.abs(n*rise*P-S*H)>1e-6||IW<28||ID<6+SL||!hasBrickGeo(4,1,H)||!hasBrickGeo(4,1,P))return null;
+  const R=k=>hsh((x0|0)+k*37,(z0|0)-k*53,seed+9100+k),pds=[];
+  for(let p=6;p<=ID-SL;p++)if(p+SL===ID||ID-p-SL>=9)pds.push(p);
+  const a=(IW>>1)-5,b=IW>=42&&ID>=40?Math.min(19,ID-SL):pds[Math.floor(R(6)*pds.length)%pds.length];
+  return {x:x0+1+a,z:doorSouth?z0+1+ID-b-SL:z0+1+b,len:SL,exitZ:doorSouth?z0+1+ID-b:z0+b};
+}
+// Balcons : un seul grand par appartement (façades avant/arrière : deux logements ; pignons : un), sur la face dégagée.
+var CITY_BALC;   // var : genLots peut être appelé avant cette ligne
+function cityBalconies(x0,z0,w,d,wallC){
+  const side=CITY_BALC&&CITY_BALC.get(x0+','+z0),style=Math.floor(hsh(x0+393,z0-231,seed+5403)*5);
+  if(!side||style===1||style===3)return null;
+  const front=side==='N'||side==='S',L=front?w:d,off=front?0:1;
+  const spans=cityRow(front?w:d-2,0,{door:0,windows:true},cityLens(!front),wallC).filter(p=>p[3]==='window').map(p=>[p[0]+off,p[1]]);
+  const groups=(front?[spans.filter(p=>p[0]+p[1]/2<L/2),spans.filter(p=>p[0]+p[1]/2>=L/2)]:[spans]).filter(g=>g.length);
+  return {side,groups:groups.map(g=>({a:Math.max(0,g[0][0]-2),b:Math.min(L,g[g.length-1][0]+g[g.length-1][1]+2),door:g[g.length>>1]}))};
+}
+// Ouvre les portes-fenêtres dans une rangée de mur.
+function cityOpen(row,gaps,lens,wallC,c){
+  for(const [a,n] of gaps){const next=[];
+    for(const p of row){
+      if(p[0]+p[1]<=a||p[0]>=a+n){next.push(p);continue;}
+      if(p[3]==='window')continue;
+      cityFill(p[0],a,c&1,lens,next,wallC);cityFill(a+n,p[0]+p[1],c&1,lens,next,wallC);
+    }
+    row=next;}
+  return row;
+}
+// ---------- Décor de façade ----------
+const FACADE_WALLS=[palHex('Tan',0xE4CD9E),palHex('Dark Tan',0x958A73),palHex('Red',0xC91A09),palHex('Dark Red',0x720E0F),palHex('Dark Orange',0xA95500),palHex('Sand Blue',0x6074A1),palHex('Sand Green',0xA0BCAC),palHex('Medium Azure',0x36AEBF),palHex('Light Nougat',0xF6D7B3),palHex('White',0xF2F3F2),palHex('Dark Blue',0x0D325B),palHex('Dark Green',0x184632)];
+function cityFacade(x0,z0,w,d,base,courses,wallC,put,doorSouth,house){
+  const R=i=>hsh(x0+i*131,z0-i*77,seed+5400+i),pick=(l,i)=>l[Math.floor(R(i)*l.length)%l.length];
+  const white=palHex('White',0xF2F3F2),dark=palHex('Dark Bluish Gray',0x6C6E68),black=palHex('Black',0x05131D),wood=palHex('Reddish Brown',0x582A12);
+  const trim=colorLuma(wallC)>.6?pick([dark,wood],1):white,accent=pick(FACADE_WALLS,2),front=doorSouth?'S':'N',S=house?HOUSE_STOREY:CITY_STOREY,floors=Math.floor(courses/S);
+  // saillie sur un mur : abscisse t, longueur len, profondeur depth
+  const out=(side,t,len,y,h,color,depth=1)=>{
+    while(len>0){const n=len>=4?4:len>=2?2:1,c=t+n/2,o=depth/2;
+      if(side==='N')put(n,depth,h,x0+c,y,z0-o,color);else if(side==='S')put(n,depth,h,x0+c,y,z0+d+o,color);
+      else if(side==='W')put(depth,n,h,x0-o,y,z0+c,color);else put(depth,n,h,x0+w+o,y,z0+c,color);
+      t+=n;len-=n;}
+  };
+  const spans=cityRow(w,0,{door:0,windows:true},cityLens(false),wallC).filter(p=>p[3]==='window').map(p=>[p[0],p[1]]);
+  const top=base+courses*H,m=w>>1;
+  if(house){
+    out(front,m-3,6,base+6*H,P,accent,2);
+    return;
+  }
+  const style=Math.floor(hsh(x0+393,z0-231,seed+5403)*5);   // 0 haussmannien · 1 pilastres · 2 balcons · 3 bandeaux · 4 moderne
+  for(const side of ['N','S','W','E']){
+    const len=side==='N'||side==='S'?w:d;
+    out(side,0,len,base+S*H-P,P,trim);out(side,0,len,top,2*P,style===4?accent:trim);
+    if(style===3)for(let f=2;f<floors;f++)out(side,0,len,base+f*S*H-P,P,accent);
+  }
+  if(style===1){   // pilastres unis, au milieu des trumeaux
+    const cols=[0,w-1];for(let i=1;i<spans.length;i++)cols.push(spans[i][0]-3);
+    for(const t of cols)for(let y=S;y<courses;y++)out(front,t,t&&t<w-1?2:1,base+y*H,H,trim);
+  }
+  const bal=cityBalconies(x0,z0,w,d,wallC);
+  if(bal)for(let f=1;f<floors;f++){
+    const fy=base+f*S*H,side=bal.side,along=side==='N'||side==='S',rail=style===0?black:trim;
+    // (t, u) : abscisse le long du mur, distance vers l'extérieur → rectangle au sol
+    const rect=(t,u,len,dp)=>side==='N'?[x0+t,z0-u-dp,len,dp]:side==='S'?[x0+t,z0+d+u,len,dp]:side==='W'?[x0-u-dp,z0+t,dp,len]:[x0+w+u,z0+t,dp,len];
+    const box=(t,u,len,dp,y,h,col)=>{const [x,z,sx,sz]=rect(t,u,len,dp);put(sx,sz,h,x+sx/2,y,z+sz/2,col);};
+    const line=(t,u,len,y,h,col)=>{for(let q=0;q<len;q+=4)box(t+q,u,Math.min(4,len-q),1,y,h,col);};
+    for(const g of bal.groups){
+      const len=g.b-g.a,[x,z,sx,sz]=rect(g.a,0,len,8);
+      cityPlatesInto(x,z,sx,sz,fy,trim,put);
+      box(g.door[0],-1,g.door[1],1,fy,P,trim);   // seuil
+      for(let q=0;q<2;q++){
+        for(let t=0;t<len-1;t+=4)box(g.a+t,7,1,1,fy+P+q*H,H,rail);
+        for(const t of [g.a,g.b-1])for(const u of [0,4,7])box(t,u,1,1,fy+P+q*H,H,rail);
+      }
+      line(g.a,7,len,fy+P+2*H,P,rail);
+      for(const t of [g.a,g.b-1])for(const u of [0,4])box(t,u,1,u?3:4,fy+P+2*H,P,rail);
+    }
+  }
+  if(!(window.BrickShops&&BrickShops.has(x0+','+z0))&&R(5)<.5)for(const [a,n] of spans)if(a+n<=m-3||a>=m+3)out(front,a,n,base+5*H,P,accent,2);
+  // toit : parapet, cabine d'escalier ouverte sur la sortie, équipements
+  const ry=top+2*P,st=buildingStair(x0,z0,w,d,floors,S,doorSouth);
+  for(let q=0;q<2;q++){for(let t=0;t<w;t+=4){const n=Math.min(4,w-t);put(n,1,H,x0+t+n/2,ry+q*H,z0+.5,wallC);put(n,1,H,x0+t+n/2,ry+q*H,z0+d-.5,wallC);}
+    for(let t=1;t<d-1;t+=4){const n=Math.min(4,d-1-t);put(1,n,H,x0+.5,ry+q*H,z0+t+n/2,wallC);put(1,n,H,x0+w-.5,ry+q*H,z0+t+n/2,wallC);}}
+  if(st){
+    for(let q=0;q<6;q++){
+      const y=ry+q*H,backZ=doorSouth?st.z-.5:st.z+st.len+.5;
+      for(let t=-1;t<11;t+=4)put(4,1,H,st.x+t+2,y,backZ,accent);
+      for(let t=0;t<st.len;t+=2){const n=Math.min(2,st.len-t);put(1,n,H,st.x-.5,y,st.z+t+n/2,accent);put(1,n,H,st.x+10.5,y,st.z+t+n/2,accent);}
+      // côté sortie : porte devant la volée d'arrivée (colonnes 6 à 9), mur ailleurs
+      for(const [t,n] of [[-1,1],[0,4],[4,2],[10,1]])put(n,1,H,st.x+t+n/2,y,st.exitZ+.5,accent);
+    }
+    for(let t=-1;t<11;t+=4)for(let j=-1;j<=st.len;j+=2){const n=Math.min(2,st.len+1-j);put(4,n,P,st.x+t+2,ry+6*H,st.z+j+n/2,trim);}
+  }
+  const ex=x0+w-8,ez=z0+d-8,clear=!st||ex>st.x+12||ez>st.z+st.len+1||ez+5<st.z;
+  if(clear&&R(6)<.5){for(const [i,j] of [[0,0],[3,0],[0,3],[3,3]])for(let q=0;q<3;q++)put(1,1,H,ex+i+.5,ry+q*H,ez+j+.5,black);
+    for(let q=3;q<7;q++)for(const i of [1,3])for(const j of [1,3])put(2,2,H,ex+i,ry+q*H,ez+j,wood);}
+  else if(clear)for(let i=0;i<2;i++){put(4,2,H,ex+2,ry,ez+1+i*3,dark);put(4,2,P,ex+2,ry+H,ez+1+i*3,white);}
+}
+
+// ================= MAGASINS (kind 5) : bâtiments commerciaux de plain-pied =================
+// Le format découle de la largeur. Repère local : u le long de la façade, v vers le fond. C : rangées de briques sous toiture ; door : hauteur de la vitrine.
+const STORE_TYPES={
+  epicerie:  {ws:[44,48],   ds:[44,48],C:12,door:7,dh:3,tills:1,levels:2},
+  superette: {ws:[64,72],   ds:[58,66],C:14,door:8,dh:5,tills:3,levels:3},
+  supermarche:{ws:[96,100], ds:[86,94],C:16,door:8,dh:5,tills:6,levels:3}};
+const storeType=w=>w<56?'epicerie':w<84?'superette':'supermarche';
+const storeTheme=k=>Math.floor(k*97)%CITY_AWNINGS.length;
+// Abscisse de l'entrée : à gauche, au centre ou à droite (lue aussi par props.js via lot.door, pour ne rien poser devant).
+const storeDoor=(w,k)=>(w>>1)+(Math.floor(k*1013)%3-1)*2*Math.floor(w/8);
+function collectStore(x0,z0,w,d,base,wallC,roof,k,put,doorSouth,bare){
+  const type=storeType(w),T=STORE_TYPES[type],C=T.C,DOOR=T.door,dh=T.dh,theme=CITY_AWNINGS[storeTheme(k)],m=w>>1,e=storeDoor(w,k),lens=cityLens(false);
+  const white=CITY_WHITE,gray=CITY_SIDEWALK,dark=CITY_ASPHALT,wood=palHex('Reddish Brown',0x582A12),tan=palHex('Dark Tan',0x958A73);
+  const fill=(u,v,uw,vd,y,h,col)=>{   // rectangle local pavé avec les pièces réellement chargées
+    const x=x0+u,z=doorSouth?z0+d-v-vd:z0+v,along=uw>=vd,L=along?uw:vd,D=along?vd:uw;
+    for(let r=0;r<D;){
+      const t=D-r>=2?2:1;
+      for(let p=0;p<L;){
+        const n=[8,6,4,3,2,1].find(l=>l<=L-p&&(along?hasBrickGeo(l,t,h):hasBrickGeo(t,l,h)))||1;
+        if(along)put(n,t,h,x+p+n/2,y,z+r+t/2,col);else put(t,n,h,x+r+t/2,y,z+p+n/2,col);
+        p+=n;
+      }
+      r+=t;
+    }
+  };
+  const wall=(a,b,c,at,col)=>{const o=[];cityFill(a,b,c&1,lens,o,col);for(const p of o)at(p[0],p[1],p[2]);};
+  const front=(a,b,c,col)=>wall(a,b,c,(u,n,cl)=>fill(u,0,n,1,base+c*H,H,cl),col);
+  // baies vitrées entre a et b, montants tous les 6 tenons, sur les rangées [c0,c1)
+  const glazing=(a,b,c0,c1)=>{for(let u=a;u<b;){
+    const n=b-u<=7?b-u:6;put(n,1,(c1-c0)*H,x0+u+n/2,base+c0*H,doorSouth?z0+d-.5:z0+.5,GLASS_ID);u+=n;
+    if(u<b){for(let c=c0;c<c1;c++)fill(u,0,1,1,base+c*H,H,dark);u++;}
+  }};
+  // ---- enveloppe : murs, vitrine, bandeau haut vitré, enseigne ----
+  const s0=m-Math.min(m-3,type==='epicerie'?14:24),s1=w-s0;
+  for(let c=0;c<C;c++){
+    const y=base+c*H,high=c>DOOR&&c<C-4,sign=c>=C-4&&c<C-1;
+    wall(0,w,c,(u,n,cl)=>fill(u,d-1,n,1,y,H,cl),wallC);
+    for(const u of [0,w-1])wall(1,d-1,c,(v,n,cl)=>fill(u,v,1,n,y,H,cl),wallC);
+    if(c===0){front(0,e-dh,c,theme);front(e+dh,w,c,theme);}
+    else if(c<DOOR){for(const u of [0,w-1,e-dh-1,e+dh])fill(u,0,1,1,y,H,theme);}
+    else if(c===DOOR)front(0,w,c,theme);
+    else if(high){for(const u of [0,w-1])fill(u,0,1,1,y,H,wallC);}
+    else if(sign){
+      front(0,s0,c,wallC);front(s1,w,c,wallC);
+      for(let u=s0,i=0;u<s1;u+=2,i++)fill(u,0,Math.min(2,s1-u),1,y,H,c===C-3&&i%3!==2&&i>0&&u+4<=s1?white:theme);
+    }else front(0,w,c,wallC);
+  }
+  glazing(1,e-dh-1,1,DOOR);glazing(e+dh+1,w-1,1,DOOR);
+  if(C-4>DOOR+1)glazing(1,w-1,DOOR+1,C-4);
+  // ---- toiture plate, acrotère, climatisation ----
+  const top=base+C*H;
+  for(const y of [top,top+P])cityPlatesInto(x0,z0,w,d,y,roof,put);
+  for(const y of [top+2*P,top+2*P+H]){fill(0,0,w,1,y,H,theme);fill(0,d-1,w,1,y,H,wallC);fill(0,1,1,d-2,y,H,wallC);fill(w-1,1,1,d-2,y,H,wallC);}
+  for(let u=8;u+8<=w-8;u+=24){fill(u,d-14,6,4,top+2*P,H,gray);fill(u+1,d-13,4,2,top+2*P+H,P,dark);}
+  if(bare==='shell')return;
+  cityPlatesInto(x0+1,z0+1,w-2,d-2,base,type==='epicerie'?tan:gray,put);
+  if(bare)return;
+
+  // ---- aménagement : tiré au sort (mais identique à chaque reconstruction) ----
+  let a=(Math.floor(k*4294967295)^(w*73856093)^(d*19349663))>>>0;
+  const rnd=()=>{a=(a+0x6D2B79F5)>>>0;let t=Math.imul(a^a>>>15,a|1);t^=t+Math.imul(t^t>>>7,t|61);return((t^t>>>14)>>>0)/4294967296;};
+  const big=type==='supermarche',small=type==='epicerie';
+  const produceLeft=rnd()<.5,rows=rnd()<.45,bakeryLeft=rnd()<.5,coin=rnd()<.5;
+  const tillsRight=e<m?true:e>m?false:coin;
+  const y0=base+P,back=big?d-18:d-1,goods=i=>CITY_AWNINGS[((i%CITY_AWNINGS.length)+CITY_AWNINGS.length)%CITY_AWNINGS.length];
+  // Rayon : socle, niveaux de produits, tablettes. width 2 (mural) ou 4 (double face) ; alongU : parallèle à la façade.
+  const shelf=(u,v,len,width,seedI,alongU)=>{
+    const moduleId=width===4?'shop_shelf_double':'shop_shelf_wall',moduleLength=8;
+    if(len>=moduleLength&&len%moduleLength===0){
+      for(let p=0;p<len;p+=moduleLength)emitStoreProp(moduleId,x0,z0,u+(alongU?p:0),v+(alongU?0:p),y0,put,alongU?0:1);
+      return;
+    }
+    const box=(p,q,pl,qw,y,h,col)=>alongU?fill(u+p,v+q,pl,qw,y,h,col):fill(u+q,v+p,qw,pl,y,h,col);
+    box(0,0,len,width,y0,H,gray);
+    for(let lv=0;lv<T.levels;lv++){
+      const y=y0+H+lv*(H+P);
+      for(let p=0;p<len;p+=2){const n=Math.min(2,len-p);
+        box(p,0,n,2,y,H,goods(seedI+lv+(p>>1)));
+        if(width===4)box(p,2,n,2,y,H,goods(seedI+lv+3+(p>>2)));
+      }
+      box(0,0,len,width,y+H,P,white);
+    }
+  };
+  const fridge=(u,v,uw)=>{
+    if(uw>=8&&uw%8===0){for(let q=0;q<uw;q+=8)emitStoreProp('shop_fridge',x0,z0,u+q,v,y0,put);return;}
+    fill(u,v,uw,2,y0,H,dark);
+    for(let lv=0;lv<=T.levels;lv++){const y=y0+H+lv*(H+P);
+      for(let q=0;q<uw;q+=2)fill(u+q,v+1,Math.min(2,uw-q),1,y,H,(q+lv*2)%6<2?white:goods((q>>1)+lv));
+      for(let q=0;q<uw;q+=8)fill(u+q,v,1,1,y,H,white);
+      fill(u+uw-1,v,1,1,y,H,white);
+      fill(u,v,uw,2,y+H,P,white);
+    }
+  };
+  const bakery=(u,v,uw)=>{   // comptoir et étagères à pain
+    if(uw>=8&&uw%8===0){for(let q=0;q<uw;q+=8)emitStoreProp('shop_bakery',x0,z0,u+q,v,y0,put);return;}
+    fill(u,v,uw,1,y0,H,wood);fill(u,v,uw,1,y0+H,H,wood);fill(u,v,uw,1,y0+2*H,P,white);
+    for(let q=1;q+2<=uw-1;q+=4)fill(u+q,v,2,1,y0+2*H+P,P,tan);
+    for(let lv=0;lv<3;lv++){const y=y0+lv*(H+P);for(let q=0;q<uw;q+=4)fill(u+q,v+1,Math.min(3,uw-q),1,y,H,lv%2?tan:wood);fill(u,v+1,uw,1,y+H,P,white);}
+  };
+  const crate=(u,v,i)=>{if(emitStoreProp('shop_crate',x0,z0,u,v,y0,put))return;fill(u,v,4,4,y0,H,wood);for(let p=0;p<4;p++)for(let q=0;q<4;q++)if((p+q)%2===0)fill(u+p,v+q,1,1,y0+H,P,goods(i));};
+  const checkout=(u,v)=>{
+    if(emitStoreProp('shop_checkout',x0,z0,u,v,y0,put))return;
+    fill(u,v,2,6,y0,H,white);fill(u,v,2,6,y0+H,H,theme);
+    fill(u,v,2,4,y0+2*H,P,dark);fill(u,v+4,2,2,y0+2*H,H,gray);fill(u,v+5,2,1,y0+3*H,H,dark);
+  };
+  // caisses d'un côté de l'entrée
+  const doorA=e-dh-3,doorB=e+dh+3;
+  for(let i=0,u=tillsRight?doorB:doorA-2;i<T.tills&&u>=3&&u+2<=w-3;i++,u+=tillsRight?7:-7)checkout(u,5);
+  // de l'autre côté : chariots près de la porte, puis étals de saison
+  const left=tillsRight,lo=left?3:doorB,hi=left?doorA:w-3;
+  let cur=left?hi:lo;const step=(n,gap)=>{const u=left?cur-n:cur;if(u<lo||u+n>hi)return null;cur+=left?-(n+gap):n+gap;return u;};
+  if(!small)for(let i=0;i<(big?4:2);i++){const u=step(2,2);if(u===null)break;fill(u,3,2,3,y0,P,dark);fill(u,3,2,3,y0+P,H,gray);fill(u,6,2,1,y0+P+H,P,theme);}
+  for(let i=0;i<(big?5:2);i++){const u=step(4,3);if(u===null)break;crate(u,4,i+1);}
+  // fruits et légumes le long d'un mur, rayon mural le long de l'autre
+  for(let v=16,i=0;v+4<=back-6;v+=7,i++)crate(produceLeft?1:w-5,v,i);
+  shelf(produceLeft?w-3:1,16,back-22,2,2,false);
+  // fond : réfrigérés d'un côté, boulangerie de l'autre (allée centrale libre)
+  const spans=[[6,m-4],[m+4,w-6]];
+  spans.forEach(([p,q],i)=>{if((i===0)===bakeryLeft)bakery(p,back-2,q-p);else fridge(p,back-2,q-p);});
+  // rayons du milieu : en profondeur ou en travers
+  const U0=produceLeft?11:9,U1=produceLeft?w-9:w-11,vEnd=back-9;
+  if(rows){
+    for(let v=17,i=0;v+4<=vEnd;v+=11,i++)for(const [p,q] of [[U0,m-4],[m+4,U1]]){const len=q-p;if(len>=6)shelf(p,v,len,4,i+(p>m?3:0),true);}
+  }else{
+    for(let o=4,i=1;o<w;o+=11,i++){
+      if(m+o+4<=U1)shelf(m+o,17,vEnd-17,4,i,false);
+      if(m-o-4>=U0)shelf(m-o-4,17,vEnd-17,4,i+2,false);
+    }
+  }
+  if(big){   // réserve : cloison percée d'une porte, palettes
+    for(let c=0;c<C;c++){
+      const wallRow=(y,h,col)=>{wall(1,m-3,c,(u,n,cl)=>fill(u,back,n,1,y,h,cl),col);wall(m+3,w-1,c,(u,n,cl)=>fill(u,back,n,1,y,h,cl),col);};
+      if(c===0){wallRow(y0,P,white);wallRow(y0+P,P,white);}
+      else if(c<6)wallRow(base+c*H,H,white);
+      else wall(1,w-1,c,(u,n,cl)=>fill(u,back,n,1,base+c*H,H,cl),c===6?theme:white);
+    }
+    for(let u=4,i=0;u+6<=w-4;u+=10,i++){if(Math.abs(u+3-m)<9)continue;
+      for(const v of [d-6,d-12])for(let q=0;q<2+(i+(v&2))%3;q++)fill(u,v,6,4,y0+q*H,H,q%2?wood:tan);}
+  }
+  // panneaux d'allée suspendus : ils occupent la hauteur
+  if(!small)for(const u of [m-14,m+10]){
+    const v=Math.floor(back/2),y=base+(C-5)*H;
+    fill(u,v,4,1,y,H,theme);fill(u,v,4,1,y+H,P,white);
+    for(const q of [u,u+3]){for(let c=1;c<4;c++){if(c===1){fill(q,v,1,1,y+H+P,P,dark);fill(q,v,1,1,y+H+2*P,P,dark);}else fill(q,v,1,1,y+c*H,H,dark);}
+      fill(q,v,1,1,y+4*H,P,dark);fill(q,v,1,1,y+4*H+P,P,dark);}
+  }
+  // éclairage au plafond
+  for(let u=8;u+1<w-4;u+=12)for(let v=8;v+4<d-4;v+=12){
+    if(big&&v<=back&&v+4>back)continue;                       // pas à travers la cloison de la réserve
+    fill(u,v,1,4,top-P,P,LAMP_ID);
+  }
+}
 function collectBuilding(x0,z0,w,d,base,courses,wallC,roof,kind,k,put,doorSouthArg,bare=false){   // bare : coque vide (sol seul, ni cloisons ni meubles)
-  if(kind===2)return collectHouse(x0,z0,w,d,base,courses,wallC,roof,k,put,doorSouthArg,bare);   // maisons : murs texturés, bordures, fenêtres cadrées, porte, toit à pignons
+  if(kind===5)return collectStore(x0,z0,w,d,base,wallC,roof,k,put,doorSouthArg===undefined?k<.5:doorSouthArg,bare);
+  if(kind>=3)return collectCarLot(x0,z0,w,d,base,courses,wallC,roof,kind,put,doorSouthArg===undefined?k<.5:doorSouthArg);
+  if(kind===2){cityFacade(x0,z0,w,d,base,courses,wallC,put,doorSouthArg===undefined?k<.5:doorSouthArg,true);return collectHouse(x0,z0,w,d,base,courses,wallC,roof,k,put,doorSouthArg,bare);}   // maisons : murs texturés, bordures, fenêtres cadrées, porte, toit à pignons
   const shopX=window.BrickShops&&BrickShops.get(x0+','+z0);
   // Magasin : au rez-de-chaussée on ne garde que l'escalier.
   const shopPut=(...a)=>{const ground=a[4]>base+.1&&a[4]<base+(CITY_STOREY-1)*H,dz=doorSouth?z0+d-a[5]:a[5]-z0,dx=doorSouth?a[3]-x0:x0+w-a[3];if(!ground||(dx<7&&dz<21))put(...a);};
@@ -1839,7 +2712,7 @@ function collectBuilding(x0,z0,w,d,base,courses,wallC,roof,kind,k,put,doorSouthA
   const WIN_W=4, WIN_H=3*H;
   // sol intérieur (plaques d'une plaque d'épaisseur, couleur selon le bâtiment) + seuil devant la porte pour franchir la marche sans sauter
   const floorC=CITY_FLOORS[Math.floor(k*CITY_FLOORS.length)%CITY_FLOORS.length];
-  if(bare)cityPlatesInto(x0+1,z0+1,w-2,d-2,base,floorC,put);   // sinon le sol est posé par houseInterior() (ou par le repli ci-dessous)
+  if(bare&&bare!=='shell')cityPlatesInto(x0+1,z0+1,w-2,d-2,base,floorC,put);   // les coques détaillées reçoivent leur vrai sol avec l'intérieur différé
   // Plus de plaque de seuil au pas de la porte : comme pour les maisons, on pose la pièce d'encadrement de porte (LDraw 60596, 1 x 4 x 6).
   // Elle remplit exactement l'ouverture de 4 tenons ; les grandes portes (6 tenons) et les bâtiments trop bas restent sans cadre, sans plaque.
   {const frameKey='FRAME:60596:'+(doorSouth?'S':'N');
@@ -1853,7 +2726,8 @@ function collectBuilding(x0,z0,w,d,base,courses,wallC,roof,kind,k,put,doorSouthA
     [[0,z0+.5,false],[1,z0+d-.5,doorRow&&doorSouth]].forEach(([i,cz,isDoor])=>{
       const dr=i===1?isDoor:(doorRow&&!doorSouth);
       const dir=i===0?'N':'S';
-      cityRow(w,c,{door:dr?doorHalf:0,windows},lensX,wallC).forEach(p=>{
+      const B=kind===1&&!dr&&c>=S&&c%S<5&&c<Math.floor(courses/S)*S?cityBalconies(x0,z0,w,d,wallC):null,bal=B&&B.side===dir?B.groups.map(g=>g.door):[];
+      cityOpen(cityRow(w,c,{door:dr?doorHalf:0,windows},lensX,wallC),bal,lensX,wallC,c).forEach(p=>{
         const wx=p[0];
         if(p[3]==='window'){
           const wk=winKey[dir];
@@ -1871,7 +2745,8 @@ function collectBuilding(x0,z0,w,d,base,courses,wallC,roof,kind,k,put,doorSouthA
     });
     [x0+.5,x0+w-.5].forEach((cx,ix)=>{
       const dir=ix===0?'W':'E';
-      cityRow(d-2,c,{door:0,windows},lensZ,wallC).forEach(p=>{
+      const B=kind===1&&c>=S&&c%S<5&&c<Math.floor(courses/S)*S?cityBalconies(x0,z0,w,d,wallC):null;
+      cityOpen(cityRow(d-2,c,{door:0,windows},lensZ,wallC),B&&B.side===dir?B.groups.map(g=>[g.door[0]-1,g.door[1]]):[],lensZ,wallC,c).forEach(p=>{
         const wz=p[0];
         if(p[3]==='window'){
           const wk=winKey[dir];
@@ -1916,10 +2791,13 @@ function collectBuilding(x0,z0,w,d,base,courses,wallC,roof,kind,k,put,doorSouthA
   if(kind===2){   // maison : plafond plein puis toit en gradins (4 marches de 3 tenons)
     let y=yr;for(let s=0;s<5;s++){const ins=3*s,ww=w-2*ins,dd=d-2*ins;if(ww<6||dd<6)break;cityPlatesInto(x0+ins,z0+ins,ww,dd,y,roof,put);y+=P;}
   }else{          // immeuble / tour : dalle épaisse, local technique, antenne
-    cityPlatesInto(x0,z0,w,d,yr,roof,put);cityPlatesInto(x0,z0,w,d,yr+P,roof,put);
-    const a=2*Math.floor(w/8),b=2*Math.floor(d/8);
-    if(w-2*a>=2&&d-2*b>=2){for(let q=0;q<2;q++)cityPlatesInto(x0+a,z0+b,w-2*a,d-2*b,yr+2*P+q*P,CITY_ROOFS[0],put);}
-    if(courses>=30&&k>.4&&hasBrickGeo(2,2,H)){const mx=x0+w/2,mz=z0+d/2,top=yr+4*P;for(let q=0;q<10;q++)put(2,2,H,mx,top+q*H,mz,CITY_ROOFS[0]);}
+    const hole=buildingStair(x0,z0,w,d,Math.floor(courses/S),S,doorSouth);
+    for(const y of [yr,yr+P]){
+      if(!hole){cityPlatesInto(x0,z0,w,d,y,roof,put);continue;}
+      const {x,z,len}=hole;
+      for(const [px,pz,pw,pd] of [[x0,z0,w,z-z0],[x0,z+len,w,z0+d-z-len],[x0,z,x-x0,len],[x+10,z,x0+w-x-10,len]])if(pw>0&&pd>0)cityPlatesInto(px,pz,pw,pd,y,roof,put);
+    }
+    cityFacade(x0,z0,w,d,base,courses,wallC,put,doorSouth,false);
   }
 }
 // ==========================================================================
@@ -2024,26 +2902,11 @@ function houseFill(a,b,col,pm,c,o,out){   // [a,b) en briques ; pm = proportion 
 // ==========================================================================
 // INTÉRIEURS DES MAISONS (kind 2) : un vrai plan, généré par houseInterior() (remplace BrickProps.buildInterior pour les maisons).
 //
-//  · Plan (repère local : a = largeur, b = profondeur depuis la façade de la porte) : un couloir dans l'axe de la porte (largeur 8 à 12,
-//    éventuellement décalé), de chaque côté 1 à 3 pièces (4 à 6 par niveau) dont les cloisons tombent à des rangées tirées au sort.
-//    Le plan est retiré à chaque niveau (seuls le couloir et l'escalier sont communs). Portes de 4 tirées au sort entre couloir et pièces
-//    et entre pièces voisines, complétées pour que tout soit relié (jamais en face des marches). Rôles : salon (grande pièce ouverte sur le
-//    couloir) et cuisine au rez-de-chaussée, salle de bains = la plus petite pièce, le reste en chambres / bureaux / salle de jeux.
-//    Les cloisons évitent les vitres des murs extérieurs. Un étage fait HOUSE_STOREY (8) rangées : plafond à 9,2 tenons, portes de 6 rangées.
-//  · Étages : autant que le bâtiment en a (les fenêtres des étages = autant de niveaux). Même plan à chaque niveau, reliés par un escalier
-//    droit dans le couloir (une marche = HOUSE_STAIR_RISE plaques) ; la dalle de l'étage est percée au-dessus de l'escalier, avec garde-corps.
-//    Si les briques / plaques 1x4 manquent, pas d'escalier ni de dalle : jamais d'étage inaccessible.
-//  · IMMEUBLES (apt, intérieur >= 34 x 34) : plan d'après les immeubles collectifs réels (cage commune, 2 logements par palier, escalier à 2 volées par étage,
-//    logements en T2/T3 : entrée -> dégagement -> chambres + salle de bains d'un côté, séjour/cuisine ouverts de l'autre, ~55-70 m²). Plan identique à chaque niveau :
-//      - cage centrale de 10 cases (alignée sur la porte d'entrée) : palier de Pd (7-10) rangées contre la façade, puis volée A (gauche, monte), palier de repos, volée B (droite,
-//        revient) autour d'un noyau plein de 2 ; le rez-de-chaussée est le hall (même palier) ; trémie de toute la cage dans les dalles ; garde-corps au dernier palier ;
-//      - chaque logement s'ouvre par une porte palière (dans le mur de la cage) sur son dégagement de 3-4 cases ; il longe la cage, avec chambres / salle de bains sur le côté
-//        extérieur (cloisons loin des vitres) et, derrière la cage, séjour + cuisine ouverts qui occupent toute la largeur de la zone (logement en équerre) ; mur mitoyen au fond ;
-//      - trois dispositions de logement tirées au sort (le côté gauche et le côté droit d'un même palier peuvent différer) : salon d'entrée sans couloir (55 %), grand salon
-//        le long de la cage, ou dégagement étroit (voir buildSide) ;
-//      - on atteint donc tous les étages depuis le palier sans jamais traverser un logement (vérifié par simulation : marches <= 1 plaque, tête dégagée, portes palières closes) ;
-//      - volées en briques en porte-à-faux contre les murs de la cage (la volée de l'étage suivant passe 21 plaques plus haut) ; pas d'ascenseur.
-//    En dessous de 34 de large, retour au plan des maisons (couloir + escalier droit).
+//  · Plan (repère local : a = largeur, b = profondeur depuis la façade de la porte), sans couloir : voir buildPlan().
+//      - escalier à demi-tour (10 x 15) à gauche, à droite ou au fond selon le bâtiment, avec 4 rangées d'accès ;
+//      - le reste est découpé récursivement en pièces de tailles variées, différentes à chaque niveau ;
+//      - portes : arbre couvrant passant par le hall et le séjour ; cuisine / hall parfois ouverts sur le séjour ;
+//      - immeubles : hall commun et deux logements traversants, souvent inégaux.
 //  · Sols lisses : tuiles (3070b, 3069b, 3068b, 87079…) : parquet en lames dans les chambres / salons, damier dans cuisine et salle de bains,
 //    dalles dans le couloir. Sans tuiles chargées, repli sur des plaques.
 //  · Pièces : salon, cuisine, bureau, chambres, salle de bains, meublées en briques ordinaires (lit, armoire, canapé, bibliothèque, plan de
@@ -2148,244 +3011,176 @@ function houseInterior(o,realPut,out={}){
   const sideG=o.glass?o.glass.side.map(r=>doorSouth?[ID-r[1],ID-r[0]]:[r[0],r[1]]):sideW.map(g=>doorSouth?[ID-g-4,ID-g]:[g,g+4]);
   const near=(rs,c,mg)=>rs.some(r=>c>=r[0]-mg&&c<r[1]+mg);
   const overlap=(rs,a,b)=>rs.some(r=>a<r[1]+1&&b>r[0]-1);
-  // ---- plan : couloir central (largeur et position variables, toujours aligné sur la porte), puis 1 à 3 pièces de chaque côté ----
-  // Le couloir et l'escalier sont communs à tous les niveaux ; les cloisons, les portes et le rôle des pièces sont retirés à chaque niveau.
-  const hitFB=c=>[frontG,backG].some(rs=>near(rs,c,1));   // une cloison du couloir ne doit pas tomber sur une vitre de façade
-  let h=4,shift=0;
-  {
-    const cands=[];
-    for(const hh of [4,5,6])for(const sf of [0,-1,1,-2,2,-3,3]){
-      if(Math.abs(sf)>hh-dhw)continue;                      // la porte d'entrée (2*dhw de large, centrée) doit déboucher dans le couloir
-      const l=cx-hh-1+sf,r=cx+hh+sf;
-      if(l<10||IW-r-1<10||hitFB(l)||hitFB(r))continue;      // chaque côté garde au moins 10 tenons de large
-      cands.push([hh,sf,sf===0?2:1]);                       // couloir centré un peu plus fréquent
-    }
-    if(cands.length){
-      const tot=cands.reduce((t,c)=>t+c[2],0);let u=R(4)*tot;
-      for(const c of cands){u-=c[2];if(u<0||c===cands[cands.length-1]){h=c[0];shift=c[1];break;}}
-    }
+  // ---- plan : escalier à demi-tour (position variable) + pièces découpées librement, reliées par des portes (sans couloir) ----
+  const rise=HOUSE_STAIR_RISE,nSteps=Math.round(S*H/(rise*P)),rpf=nSteps/2,rows=rpf-1,LAND=4,SL=rows+LAND;
+  const minPd=apt?6:13;
+  const canStairs=floors>1&&nSteps%2===0&&Math.abs(nSteps*rise*P-S*H)<1e-6&&hasBrickGeo(4,1,H)&&hasBrickGeo(4,1,P)&&IW>=(apt?28:22)&&ID>=minPd+SL;
+  const nLevels=canStairs?floors:1,nFlights=canStairs&&apt?floors:nLevels-1;   // immeubles : une volée de plus, jusqu’au toit
+  const pick=(l,u)=>l[Math.floor(u*l.length)%l.length];
+  let stair=null;
+  const flats=apt&&IW>=42&&ID>=40;
+  if(canStairs){
+    const xs=apt?[cx-5]:IW>=28?[0,IW-10,cx-5]:[0,IW-10];
+    const pds=[];for(let p=minPd;p<=ID-SL;p++)if(p+SL===ID||ID-p-SL>=9)pds.push(p);
+    const c0=pick(xs,R(5)),Pd=pick(pds,R(6)),open=[];
+    const P0=flats?Math.min(19,ID-SL):Pd;for(let b=P0;b<P0+SL;b++)for(let a=c0;a<c0+10;a++)open.push(at(a,b));
+    stair={c0,Pd:flats?Math.min(19,ID-SL):Pd,LAND,rows,rpf,open,back:Math.floor(R(7)*3)};
   }
-  const hl=cx-h-1+shift,hr=cx+h+shift;
-  const rise=HOUSE_STAIR_RISE,nSteps=Math.round(S*H/(rise*P)),run=nSteps-1,sb=5;
-  const aptOn=apt&&IW>=34&&ID>=34&&nSteps%2===0&&nSteps>=6;   // immeuble assez grand : plan « cage commune + 2 logements par palier » (sinon repli sur le plan des maisons)
-  const stairsOk=floors>1&&hasBrickGeo(4,1,H)&&hasBrickGeo(4,1,P)&&Math.abs(nSteps*rise*P-S*H)<1e-6;
-  const canStairs=stairsOk&&(aptOn||(ID>=sb+run+6&&h>=4));
-  const nFlights=canStairs?floors-1:0,nLevels=canStairs?floors:1;
-  let i0=0;while(i0<run&&S*H-P-(i0+1)*rise*P>=5.8)i0++;   // première marche sans dalle au-dessus (tête dégagée avant)
-  const sideOf=f=>(R(1)<.5?0:1)^(f&1);                      // côté du couloir où monte la volée f (alternée)
-  const colsOf=f=>sideOf(f)?hr-4:hl+1;                      // première colonne (4 de large) de la volée
-  const stairSides=new Set();for(let f=0;f<nFlights;f++)stairSides.add(sideOf(f));
-  const single=floors===1||!canStairs;                      // un seul niveau meublé : il faut y loger salon, cuisine, chambre et salle de bains
   const buildPlan=f=>{
-    const q=n=>R(1000+f*301+n);
-    const wg=new Uint8Array(N),dg=new Uint8Array(N),occ0=new Uint8Array(N),regB=new Uint8Array(N);
-    for(let b=0;b<ID;b++){wg[at(hl,b)]=2;wg[at(hr,b)]=2;}
-    const full=f===0||apt,minRooms=(f===0&&single)||apt?4:3,minD=9;   // full : salon + cuisine sur ce niveau
-    // rangées des cloisons transversales d'une zone de n pièces (profondeur mini 9) ; jamais contre une vitre latérale
-    const cutsOf=(n,k)=>{
-      const out=[];let lo=minD;
-      for(let i=0;i<n-1;i++){
-        const hiI=ID-1-minD-(n-2-i)*(minD+1),cand=[];
-        for(let c=lo;c<=hiI;c++)if(!near(sideG,c,1))cand.push(c);
-        if(!cand.length)return null;
-        const c=cand[Math.floor(q(k+i)*cand.length)%cand.length];out.push(c);lo=c+minD+1;
+    let seq=1000+f*601;const q=()=>R(seq++);
+    const id=new Int16Array(N).fill(-1),rooms=[],full=apt||f===0;
+    const fill=(a0,a1,b0,b1,v)=>{for(let b=b0;b<b1;b++)for(let a=a0;a<a1;a++)id[at(a,b)]=v;};
+    const room=(a0,a1,b0,b1,unit,kind)=>{rooms.push({a0,a1,b0,b1,unit,side:0,zi:0,corr:-1,kind});fill(a0,a1,b0,b1,rooms.length-1);};
+    // découpe récursive d'une zone : coupe le grand côté à une position au hasard, jamais sur une vitre ni devant la porte d'entrée
+    const split=(a0,a1,b0,b1,unit,target)=>{
+      const w=a1-a0,h=b1-b0;if(w<4||h<4)return;
+      if(w*h>target){
+        for(const vert of (w>=h?[true,false]:[false,true])){
+          const lo=(vert?a0:b0)+8,hi=(vert?a1:b1)-9,cand=[];
+          for(let c=lo;c<=hi;c++){
+            if(vert&&((b0===0&&(near(frontG,c,1)||Math.abs(c-cx)<=dhw+1))||(b1===ID&&near(backG,c,1))))continue;
+            if(!vert&&(a0===0||a1===IW)&&near(sideG,c,1))continue;
+            cand.push(c);
+          }
+          if(!cand.length)continue;
+          const c=pick(cand,q());
+          if(vert){split(a0,c,b0,b1,unit,target);split(c+1,a1,b0,b1,unit,target);}
+          else{split(a0,a1,b0,c,unit,target);split(a0,a1,c+1,b1,unit,target);}
+          return;
+        }
       }
-      return out;
+      room(a0,a1,b0,b1,unit,'bedroom');
     };
-    const nOf=u=>(u<.2?1:u<.62?2:(u<.9||ID<46)?3:4)+(ID>=70?1:0);   // grands bâtiments : plus de pièces par côté
-    let cl=null,cr=null;
-    for(let t=0;t<16&&!(cl&&cr);t++){
-      const nl=nOf(q(t*7)),nr=nOf(q(t*7+1));
-      if(nl+nr<minRooms)continue;
-      cl=cutsOf(nl,t*7+2);cr=cutsOf(nr,t*7+4);
-    }
-    if(!(cl&&cr)){cl=[ID>>1];cr=[ID>>1];}                   // repli : deux pièces par côté
-    const rooms=[];
-    [[0,cl],[1,cr]].forEach(([side,cuts])=>{
-      const a0=side?hr+1:0,a1=side?IW:hl;let b0=0;
-      cuts.concat([ID]).forEach((c,i)=>{
-        rooms.push({a0,a1,b0,b1:c,side,zi:i,corr:-1,kind:'bedroom'});
-        if(c<ID)for(let a=a0;a<a1;a++)wg[at(a,c)]=1;
-        b0=c+1;
-      });
-    });
-    // portes : candidates (couloir ↔ pièce, pièce ↔ pièce voisine), tirées au sort, puis complétées pour que tout soit relié
-    const par=Array.from({length:rooms.length+1},(_,i)=>i),fnd=x=>{while(par[x]!==x)x=par[x]=par[par[x]];return x;};
-    const edges=[];
-    rooms.forEach((rm,i)=>{
-      const o=[];
-      for(let sp=rm.b0+1;sp+4<=rm.b1-1;sp++){if(stairSides.has(rm.side)&&sp<sb+run&&sp+4>sb)continue;o.push(sp);}   // jamais en face des marches
-      if(o.length)edges.push({u:0,v:i+1,corr:true,i,pos:o[Math.floor(q(60+i)*o.length)%o.length],p:.8});
-      const nx=rooms[i+1];
-      if(nx&&nx.side===rm.side&&nx.zi===rm.zi+1){
-        const lo=rm.a0+1,hi=rm.a1-5;
-        if(hi>=lo)edges.push({u:i+1,v:i+2,corr:false,i,pos:lo+Math.floor(q(80+i)*(hi-lo+1)),p:.55});
-      }
-    });
-    const chosen=[];
-    edges.forEach((e,k)=>{if(q(100+k)<e.p){chosen.push(e);par[fnd(e.u)]=fnd(e.v);}});
-    edges.forEach(e=>{if(!chosen.includes(e)&&fnd(e.u)!==fnd(e.v)){chosen.push(e);par[fnd(e.u)]=fnd(e.v);}});
-    chosen.forEach(e=>{
-      const rm=rooms[e.i];
-      if(e.corr){
-        rm.corr=e.pos;const ac=rm.side?hr:hl;
-        for(let b=e.pos;b<e.pos+4;b++){dg[at(ac,b)]=1;for(let k=1;k<=2;k++)occ0[at(rm.side?hr+k:hl-k,b)]=2;}
+    const target=()=>full&&!apt?170+q()*200:100+q()*130;
+    const zone=(a0,a1,b0,b1,unit)=>split(a0,a1,b0,b1,unit,target());
+    let hall=-1,plan=null;
+    // APPARTEMENTS : palier -> entrée -> séjour + cuisine, salle de bains, dégagement, chambres
+    const flat=(s,unit)=>{
+      const F=cx-6,X=(u0,u1)=>s?[IW-F+u0,IW-F+u1]:[F-u1,F-u0];   // u = distance au mur de la cage : l'entrée touche le palier
+      const add=(u0,u1,b0,b1,kind)=>{room(...X(u0,u1),b0,b1,unit,kind);return rooms.length-1;};
+      const more=(r,u0,u1,b0,b1)=>fill(...X(u0,u1),b0,b1,r);
+      const L=11+Math.floor(q()*2),M=L+9,D=M+7,kw=7+(F>16&&q()<.5?1:0),two=q()<.75,dw=two?12:9;
+      const sej=add(0,F-kw-1,0,L,'living'),cui=add(F-kw,F,0,L,'kitchen');
+      const ent=add(0,7,L+1,M,'hall'),sdb=add(8,F>=22?15:F,L+1,M,'bath'),deg=add(0,dw,M+1,D,'hall');
+      if(F>=22)more(cui,16,F,L,M);
+      const c1=add(0,two?7:F,D+1,ID,'bedroom'),c2=two?add(8,F,D+1,ID,q()<.7?'bedroom':'study'):-1;
+      if(F>dw+1)more(two?c2:c1,dw+1,F,M+1,D+1);
+      plan.push([hall,ent],[ent,sej,1],[ent,deg],[deg,sdb],[deg,c1],[sej,cui,q()<.6?1:0]);if(two)plan.push([deg,c2]);
+      return{sej,c1};
+    };
+    if(flats){
+      const c0=cx-5,c1=c0+10,Pd=stair?stair.Pd:19,WR=Pd+SL;plan=[];
+      // rez-de-chaussée : hall d'entrée ; aux étages : palier compact, et l'avant devient un bureau d'un des logements
+      const front=f>0&&stair?Pd-7:0;
+      hall=rooms.length;room(c0,c1,front,Pd,0,'hall');
+      const F=[flat(0,1),flat(1,2)],beds=F.map(x=>x.c1);
+      if(front){const s=Math.floor(q()*2);room(c0,c1,0,front-1,s+1,'study');plan.push([F[s].sej,rooms.length-1]);}
+      if(ID-WR-1>=8){const s=stair?stair.back&1:0;room(c0,c1,WR+1,ID,s+1,'study');plan.push([beds[s],rooms.length-1]);}
+      if(stair)for(const i of stair.open)id[i]=-2;
+    }else if(stair){
+      const {c0,Pd}=stair,c1=c0+10,WR=Pd+SL,y0=Pd-4;
+      hall=rooms.length;room(c0,c1,apt?0:y0,Pd,0,'hall');
+      if(apt){
+        // deux logements traversants ; la zone derrière la cage va à l'un, à l'autre, ou se partage (logements inégaux)
+        zone(0,c0-1,0,ID,1);zone(c1+1,IW,0,ID,2);
+        if(ID-WR-1>=8){
+          if(stair.back<2)zone(c0,c1,WR+1,ID,stair.back+1);
+          else{room(c0,c0+5,WR+1,ID,1,'bedroom');room(c0+6,c1,WR+1,ID,2,'bedroom');}
+        }
       }else{
-        const c=rm.b1;
-        for(let a=e.pos;a<e.pos+4;a++){dg[at(a,c)]=1;for(let k=1;k<=2;k++){occ0[at(a,c-k)]=2;occ0[at(a,c+k)]=2;}}
+        // à l'étage : un palier qui s'avance vers la façade et dessert les chambres
+        if(f>0&&y0>=17){
+          fill(c0,c1,y0-7,y0,hall);rooms[hall].b0=y0-7;
+          zone(0,IW,0,y0-8,0);
+          if(c0>8)zone(0,c0-1,y0-7,y0-1,0);
+          if(IW-c1>8)zone(c1+1,IW,y0-7,y0-1,0);
+        }else zone(0,IW,0,y0-1,0);
+        if(c0>0)zone(0,c0-1,y0,ID,0);
+        if(c1<IW)zone(c1+1,IW,y0,ID,0);
+        if(ID-WR-1>=8)zone(c0,c1,WR+1,ID,0);
       }
-    });
-    // régions de sol : 1 = couloir (et seuils des portes), 2+i = pièce i
-    for(let b=0;b<ID;b++)for(let a=0;a<IW;a++){
-      const i=at(a,b);
-      if(wg[i]){regB[i]=dg[i]?1:0;occ0[i]=1;}
-      else if(a>hl&&a<hr)regB[i]=1;
-      else{const ri=rooms.findIndex(rm=>a>=rm.a0&&a<rm.a1&&b>=rm.b0&&b<rm.b1);regB[i]=ri<0?0:2+ri;}
-    }
-    // rôle des pièces : le salon est une grande pièce ouverte sur le couloir, la salle de bains la plus petite
-    const free=new Set(rooms.map((_,i)=>i)),area=rm=>(rm.a1-rm.a0)*(rm.b1-rm.b0);
-    const pickBy=(score,k)=>{let bi=-1,bv=-Infinity;free.forEach(i=>{const v=score(rooms[i])*(1+.3*q(k+i*2));if(v>bv){bv=v;bi=i;}});return bi;};
-    const setK=(i,kind)=>{if(i>=0){rooms[i].kind=kind;free.delete(i);}};
-    if(full){setK(pickBy(rm=>area(rm)*(rm.corr>=0?1.2:1),200),'living');setK(pickBy(rm=>area(rm),230),'kitchen');}
-    setK(pickBy(rm=>1/area(rm),260),'bath');
-    if(f>0&&!apt&&free.size>=4)setK(pickBy(rm=>area(rm),320),'living');   // grand étage : une salle de jeux / salon d'étage
-    [...free].forEach((i,k)=>{
-      const u=q(290+k);
-      rooms[i].kind=f>0&&!apt?(k>1&&u<.35?'study':'bedroom'):single||apt?(k>0&&u<.35?'study':'bedroom'):(u<.6?'study':'bedroom');
-    });
-    return{wg,dg,occ0,regB,rooms};
-  };
-  // ---- IMMEUBLES : plan identique à chaque niveau = cage d'escalier commune au centre (palier + 2 volées) + un logement de chaque côté ----
-  const aptCore={};   // géométrie de la cage : lue par l'ouverture des dalles, les escaliers et les lampes
-  const buildAptPlan=()=>{
-    const q=n=>R(2000+n),hasCage=canStairs,rpf=nSteps/2,rows=rpf-1;   // rpf : marches par volée ; rows : rangées de marches d'une volée
-    const nearS=r=>near(sideG,r,1),nearF=c=>near(frontG,c,1),nearB=c=>near(backG,c,1);
-    const wg=new Uint8Array(N),dg=new Uint8Array(N),occ0=new Uint8Array(N),regB=new Uint8Array(N),rooms=[];
-    // profondeur du palier (Pd) et du palier de repos (LAND) : le mur du fond de la cage (rangée WR) ne doit pas tomber sur une vitre latérale ; il reste >= 10 rangées pour le séjour
-    const combos=[];for(const p of [7,8,9,10])for(const l of [4,5,6])combos.push([p,l]);   // sans escalier (1 étage) la cage reste un hall : mêmes proportions de logement
-    const cost=c=>Math.abs(c[0]-8)+c[1]-4;combos.sort((a,b)=>cost(a)-cost(b));
-    const roomy=c=>ID-(c[0]+rows+c[1]+1)>=10;
-    const [Pd,LAND]=combos.find(c=>roomy(c)&&!nearS(c[0]+rows+c[1]))||combos.find(roomy)||combos[0];
-    const WR=Pd+rows+LAND,Cd=WR+1;   // WR : mur du fond de la cage ; Cd : première rangée derrière la cage
-    // cage : 10 cases de large (volée de 4 + noyau plein de 2 + volée de 4), murs de 1 de chaque côté ; la porte d'entrée (2*dhw) doit déboucher sur le palier
-    let best=null;
-    for(const sh of [0,1,-1,2,-2,3,-3]){
-      if(sh>5-dhw||sh<dhw-5)continue;
-      const c0=cx+sh-5,cl=c0-1,cr=c0+10,Lw=cl,Rw=IW-1-cr;
-      if(Math.min(Lw,Rw)<11)continue;
-      for(const cw of [4,3]){   // cw : largeur du dégagement du logement (4 = 1,40 m)
-        if(cw===4&&Math.min(Lw,Rw)<13)continue;
-        const wl=cl-cw-1,wr=cr+cw+1;if(wl<7||IW-1-wr<7)continue;   // chambres d'au moins 7 de large
-        let bad=0;for(const c of [cl,cr,wl,wr])if(nearF(c))bad++;   // un mur de refend ne doit pas aboutir sur une vitre de façade
-        if(!best||bad<best.bad)best={c0,cl,cr,cw,bad};
+      for(const i of stair.open)id[i]=-2;   // volées et palier de repos : hors pièces
+    }else zone(0,IW,0,ID,0);
+    // voisinages : suites de cases de mur séparant deux pièces
+    const links=new Map();
+    for(const vert of [true,false]){
+      const L=vert?IW:ID,M=vert?ID:IW;
+      for(let l=1;l<L-1;l++){
+        let run=[],key='';
+        for(let m=0;m<=M;m++){
+          let k='',c=0;
+          if(m<M){
+            const a=vert?l:m,b=vert?m:l;c=at(a,b);
+            if(id[c]===-1){const u=id[vert?c-1:c-IW],v=id[vert?c+1:c+IW];if(u>=0&&v>=0&&u!==v)k=Math.min(u,v)+','+Math.max(u,v);}
+          }
+          if(k!==key){
+            if(key){const e=links.get(key)||{i:+key.split(',')[0],j:+key.split(',')[1],runs:[],all:[]};
+              e.all.push(...run);if(run.length>=4)e.runs.push({vert,cells:run});links.set(key,e);}
+            run=[];key=k;
+          }
+          if(k)run.push(c);
+        }
       }
     }
-    if(!best)throw new Error('immeuble trop étroit pour une cage centrale');
-    const {c0,cl,cr,cw}=best;
-    let pw;{const cands=[];for(let c=cl+2;c<=cr-2;c++)if(!nearB(c))cands.push(c);const mid=(cl+cr)>>1;cands.sort((p,r)=>Math.abs(p-mid)-Math.abs(r-mid));pw=cands.length?cands[0]:mid;}   // mur mitoyen derrière la cage
-    const vw=(a,b0,b1)=>{for(let b=b0;b<=b1;b++)wg[at(a,b)]=2;};                        // mur le long de b (a fixe)
-    const hw=(b,a0,a1)=>{for(let a=a0;a<=a1;a++)if(!wg[at(a,b)])wg[at(a,b)]=1;};        // mur le long de a (b fixe)
-    const addDoor=(vert,fix,start,len)=>{                                                 // porte de len cases ; 2 cases réservées de chaque côté (pas de meuble)
-      for(let t=start;t<start+len;t++){
-        if(vert){dg[at(fix,t)]=1;for(let k=1;k<=2;k++){occ0[at(fix-k,t)]=2;occ0[at(fix+k,t)]=2;}}
-        else{dg[at(t,fix)]=1;for(let k=1;k<=2;k++){occ0[at(t,fix-k)]=2;occ0[at(t,fix+k)]=2;}}
+    const E=[...links.values()],area=r=>(r.a1-r.a0)*(r.b1-r.b0),entry=id[at(cx,0)];
+    // rôles, logement par logement (les appartements ont déjà leurs rôles)
+    for(const unit of plan?[]:new Set(rooms.map(r=>r.unit))){
+      const free=rooms.map((r,i)=>i).filter(i=>rooms[i].unit===unit&&i!==hall);
+      const take=(score,kind,from=free)=>{let bi=-1,bv=-Infinity;for(const i of from){const v=score(i)*(1+.25*q());if(v>bv){bv=v;bi=i;}}
+        if(bi>=0){rooms[bi].kind=kind;free.splice(free.indexOf(bi),1);}return bi;};
+      if(full&&free.length){
+        const lv=take(i=>area(rooms[i])*(i===entry?1.6:1),'living');
+        const nb=free.filter(i=>E.some(e=>(e.i===lv&&e.j===i)||(e.j===lv&&e.i===i)));
+        take(i=>area(rooms[i]),'kitchen',nb.length?nb:free);
       }
+      if(free.length)take(i=>1/area(rooms[i]),'bath');
+      free.forEach((i,k)=>{rooms[i].kind=k>0&&q()<.3?'study':'bedroom';});
+    }
+    // portes : arbre couvrant qui passe d'abord par le hall et le séjour, jamais à travers la salle de bains si possible
+    const COST={hall:0,living:1,kitchen:3,study:6,bedroom:8,bath:30};
+    const occ0=new Uint8Array(N),dg=new Uint8Array(N),reached=new Set([hall>=0?hall:entry>=0?entry:0]),entered=new Set();
+    const openAll=(e,v)=>{for(const c of e.all)id[c]=v;};
+    const door=e=>{
+      const r=pick(e.runs,q()),p=Math.floor(q()*(r.cells.length-3)),step=r.vert?1:IW;
+      for(const c of r.cells.slice(p,p+4)){dg[c]=1;for(let k=1;k<=2;k++){occ0[c-k*step]=2;occ0[c+k*step]=2;}}
     };
-    const room=(a0,a1,b0,b1,kind)=>{rooms.push({a0,a1,b0,b1,side:0,zi:0,corr:-1,kind});return rooms.length-1;};
-    const doorPos=(b0,b1,k)=>{const lo=b0+1,hi=b1-5;return hi>=lo?lo+Math.floor(q(k)*(hi-lo+1)):b0+1;};   // porte de 4 : jamais dans un angle
-    // un logement : s=0 à gauche, s=1 à droite (repère u = distance au mur extérieur du côté) ; uc : mur de la cage ; upw : largeur de la zone séjour
-    // Trois dispositions, tirées au sort par logement :
-    //  'open' (55 %) : la porte palière ouvre directement sur le SALON ; une chambre et la salle de bains (aile ouest) s'y ouvrent, le salon s'élargit derrière elles
-    //                  et se prolonge sans mur dans la cuisine / coin repas : aucun couloir ;
-    //  'hub'  (20 %, bandes >= 16) : grand salon le long de la cage, chambres et salle de bains alignées sur son côté ;
-    //  'corr' : entrée + dégagement étroit le long de la cage, pièces de nuit alignées dessus.
-    const modes=[];
-    const buildSide=(s,uc,upw,k0)=>{
-      const A=u=>s?IW-1-u:u,rect=(u0,u1,b0,b1,kind)=>room(s?IW-u1:u0,s?IW-u0:u1,b0,b1,kind);
-      const resU=(u0,u1,b0,b1)=>{for(let u=u0;u<u1;u++)for(let b=b0;b<b1;b++){const i=at(A(u),b);if(!occ0[i])occ0[i]=2;}};
-      const rr=q(k0+90);
-      let mode='corr',cwS=cw,rw=0,e1=0,e2=0;
-      if(rr<.55){   // salon d'entrée : largeur de l'aile ouest rw (>= 6), il reste >= 4 d'entrée ; cloisons loin des vitres
-        const w1s=[7,8,6,9].filter(t=>t<=uc-5),w1=w1s.find(t=>!nearF(A(t)))??w1s[0];   // de préférence loin des vitres de façade
-        const x1=[10,9,11,12].find(t=>!nearS(t))??10;
-        const x2=[7,8,9].map(t=>x1+t).find(t=>!nearS(t))??x1+7;
-        if(w1!==undefined&&x2<=Cd-5){mode='open';rw=w1;e1=x1;e2=x2;}
+    const link=(i,j)=>E.find(e=>(e.i===i&&e.j===j)||(e.i===j&&e.j===i));
+    if(plan)for(const [i,j,wide] of plan){const e=link(i,j);if(e&&(wide||!e.runs.length))openAll(e,i);else if(e)door(e);}
+    while(!plan&&reached.size<rooms.length){
+      let best=null,bv=Infinity,to=-1,forced=false;
+      for(const e of E){
+        const x=reached.has(e.i),y=reached.has(e.j);if(x===y||!e.runs.length)continue;
+        const from=rooms[x?e.i:e.j],n=x?e.j:e.i,u=rooms[n].unit;
+        if(from.unit!==u&&(from.unit!==0||entered.has(u)))continue;   // une seule porte palière par logement
+        const v=COST[from.kind]*4+COST[rooms[n].kind]*(from.unit!==u?6:1)+q()*3;
+        if(v<bv){bv=v;best=e;to=n;}
       }
-      if(mode==='corr'&&rr<.75&&uc>=16){const t=[8,7,9].find(t=>uc-t-1>=7&&!nearF(A(uc-t-1)));if(t!==undefined){cwS=t;mode='hub';}}
-      modes.push(mode);
-      let uw=cwS===undefined?0:uc-cwS-1;   // mur de refend entre le dégagement (ou le salon) et les chambres
-      if(mode==='open'){
-        uw=rw;
-        vw(A(rw),0,e2);for(let u=0;u<rw;u++){hw(e1,A(u),A(u));hw(e2,A(u),A(u));}
-        rect(0,rw,0,e1,'bedroom');rect(0,rw,e1+1,e2,'bath');
-        addDoor(true,A(rw),doorPos(0,e1,k0+50),4);addDoor(true,A(rw),doorPos(e1+1,e2,k0+51),4);   // les deux pièces s'ouvrent sur le salon
-        rect(rw+1,uc,0,Cd,'living');if(e2+1<Cd)rect(0,rw+1,e2+1,Cd,'living');                      // salon en équerre, ouvert sur la cuisine derrière
-        resU(uc-4,uc,0,Cd+3);                                                                       // allée libre entre la porte palière et le fond
-        if(e2+1<Cd)resU(rw-1,rw+3,e2+1,e2+5);                                                       // raccord entre les deux parties du salon toujours libre
-      }else{
-        vw(A(uw),0,WR-1);for(let u=0;u<=uw;u++)hw(WR,A(u),A(u));    // refend + mur du fond des pièces de nuit
-        const cfgs=q(k0)<.55?[[['bed','bath','bed'],[8,6,6],[15,8,15]],[['bed','bath'],[9,6],[17,8]],[['bath','bed'],[6,9],[8,17]]]
-                            :[[['bed','bath'],[9,6],[17,8]],[['bath','bed'],[6,9],[8,17]],[['bed','bath','bed'],[8,6,6],[15,8,15]]];
-        const solve=(mins,maxs,k,strict)=>{
-          const n=mins.length,out=[];
-          const rec=(i,start)=>{
-            if(i===n-1){const sz=WR-start;return sz>=mins[i]&&sz<=maxs[i];}
-            let rest=0;for(let j=i+1;j<n;j++)rest+=mins[j]+1;
-            const lo=start+mins[i],hi=Math.min(WR-rest,start+maxs[i]),cand=[];
-            for(let c=lo;c<=hi;c++)if(!strict||!nearS(c))cand.push(c);
-            if(!cand.length)return false;
-            const r0=Math.floor(q(k+i*3)*cand.length);
-            for(let t=0;t<cand.length;t++){const c=cand[(r0+t)%cand.length];out[i]=c;if(rec(i+1,c+1))return true;}
-            return false;
-          };
-          return rec(0,0)?out:null;
-        };
-        let sel=null;
-        for(const strict of [true,false]){for(const [roles,mins,maxs] of cfgs){const cuts=solve(mins,maxs,k0+10,strict);if(cuts){sel={roles,cuts};break;}}if(sel)break;}
-        if(!sel)sel={roles:['bed','bath'],cuts:[WR-7]};
-        let start=0;
-        sel.roles.forEach((role,i)=>{
-          const end=i<sel.cuts.length?sel.cuts[i]:WR;
-          rect(0,uw,start,end,role==='bath'?'bath':(i>0&&q(k0+30+i)<.3?'study':'bedroom'));
-          if(i<sel.cuts.length)for(let u=0;u<uw;u++)hw(end,A(u),A(u));
-          addDoor(true,A(uw),doorPos(start,end,k0+50+i),4);       // chaque pièce s'ouvre sur le dégagement (ou le salon)
-          start=end+1;
-        });
-        rect(uc-cwS,uc,0,Cd,mode==='hub'?'living':'hall');
-        if(mode==='hub')resU(uc-4,uc,0,Cd);
+      if(!best){   // pièce sans place pour une porte : on abat la cloison
+        best=E.find(e=>reached.has(e.i)!==reached.has(e.j)&&rooms[e.i].unit===rooms[e.j].unit)||E.find(e=>reached.has(e.i)!==reached.has(e.j));
+        if(!best)break;
+        to=reached.has(best.i)?best.j:best.i;forced=true;
       }
-      // séjour + cuisine ouverts, derrière la cage (en équerre autour d'elle) ; une chambre de plus au fond si le bâtiment est profond
-      const Dz=ID-Cd;let kd=Dz,bed2=false;
-      if(Dz>=21){const ts=[11,12,13,10].filter(t=>Dz-t-1>=9),t=ts.find(t=>!nearS(Cd+t))??ts[0];if(t!==undefined){kd=t;bed2=true;}}
-      let kw=Math.min(uw,12,Math.max(7,Math.round(110/kd)));kw=Math.max(5,Math.min(kw,upw-6));
-      rect(0,kw,Cd,Cd+kd,'kitchen');rect(kw,upw,Cd,ID,mode==='corr'?'living':'study');   // avec un salon d'entrée, le fond devient coin repas / bureau
-      resU(uc-(mode==='corr'?cwS:4),uc,Cd,Cd+3);                   // l'entrée débouche dans le séjour du fond : rien devant
-      if(kd>=8)resU(kw-3,kw+3,Cd+2,Cd+6);                          // passage cuisine <-> séjour toujours libre
-      if(bed2){
-        const wrow=Cd+kd;for(let u=0;u<=kw;u++)hw(wrow,A(u),A(u));
-        vw(A(kw),wrow+1,ID-1);rect(0,kw,wrow+1,ID,'bedroom');
-        addDoor(true,A(kw),doorPos(wrow+1,ID,k0+70),4);            // la chambre du fond s'ouvre sur le séjour
-      }
-    };
-    buildSide(0,cl,pw,100);buildSide(1,IW-1-cr,IW-1-pw,200);
-    // cage : murs, mur du fond, mur mitoyen, portes palières (une par logement, décalées l'une de l'autre)
-    vw(cl,0,WR);vw(cr,0,WR);hw(WR,cl,cr);vw(pw,Cd,ID-1);
-    addDoor(true,cl,1+Math.floor(q(1)*Math.max(1,Pd-5)),4);addDoor(true,cr,1+Math.floor(q(2)*Math.max(1,Pd-5)),4);
-    for(let i=0;i<N;i++)if(wg[i])occ0[i]=1;
-    for(let b=0;b<ID;b++)for(let a=0;a<IW;a++){
-      const i=at(a,b);
-      if(wg[i]){regB[i]=dg[i]?1:0;continue;}
-      if(a>=c0&&a<c0+10&&b<WR){regB[i]=1;continue;}               // palier + cage : sol commun
-      const ri=rooms.findIndex(rm=>a>=rm.a0&&a<rm.a1&&b>=rm.b0&&b<rm.b1);
-      regB[i]=ri<0?0:2+ri;
+      reached.add(to);entered.add(rooms[to].unit);
+      if(forced)openAll(best,to);else door(best);
     }
-    const open=[];if(hasCage)for(let b=Pd;b<WR;b++)for(let a=c0;a<c0+10;a++)open.push(at(a,b));   // trémie des dalles d'étage : toute la cage derrière le palier
-    Object.assign(aptCore,{c0,cl,cr,cw,Pd,LAND,rows,rpf,WR,Cd,pw,open,modes});
+    // espaces ouverts : cuisine américaine, séjour ouvert sur le hall
+    for(const e of plan?[]:E){
+      const x=rooms[e.i],y=rooms[e.j],ks=[x.kind,y.kind].sort().join();
+      if(x.unit===y.unit&&((ks==='kitchen,living'&&q()<.55)||(ks==='hall,living'&&q()<.5)))openAll(e,x.kind==='living'?e.i:e.j);
+    }
+    const wg=new Uint8Array(N),regB=new Uint8Array(N);
+    for(let b=0;b<ID;b++)for(let a=0;a<IW;a++){
+      const i=at(a,b),v=id[i];
+      if(v===-1){wg[i]=(a>0&&id[i-1]===-1)||(a<IW-1&&id[i+1]===-1)?1:2;occ0[i]=1;regB[i]=dg[i]?1:0;}
+      else if(v===-2){occ0[i]=1;regB[i]=1;}
+      else regB[i]=v===hall?1:2+v;
+    }
+    for(let b=0;b<4;b++)for(let a=cx-3;a<cx+3;a++)if(!occ0[at(a,b)])occ0[at(a,b)]=2;   // entrée dégagée
     return{wg,dg,occ0,regB,rooms};
   };
   const plans=[];
-  if(aptOn){const pl=buildAptPlan();for(let f=0;f<nLevels;f++)plans.push(pl);}else for(let f=0;f<nLevels;f++)plans.push(buildPlan(f));
-  out.plans=plans;out.apt=aptOn?aptCore:null;   // lus seulement pour le débogage
+  for(let f=0;f<nLevels;f++)plans.push(buildPlan(f));
+  out.plans=plans;out.apt=stair;   // lus seulement pour le débogage
   const wood=HOUSE_WOODS[Math.floor(R(3)*HOUSE_WOODS.length)],woodFloor=wood===floorC?HOUSE_WOODS[(HOUSE_WOODS.indexOf(wood)+1)%HOUSE_WOODS.length]:wood;
   const partC=colorMix(wallC,HOUSE_WHITE,.7),stairC=colorShade(floorC,.8),treadC=colorMix(floorC,HOUSE_WHITE,.25);
   // ---- sols (et dalles d'étage) ----
@@ -2411,12 +3206,7 @@ function houseInterior(o,realPut,out={}){
       fl(a,b,sw,sd,y,col,tile?'TILE:'+sw+'x'+sd:null);
     });
   };
-  const openingOf=f=>{   // cases de la dalle du niveau f (f ≥ 1) à laisser vides au-dessus de la volée f-1
-    if(aptOn)return aptCore.open;   // immeuble : toute la cage (2 volées + palier de repos) derrière le palier
-    const c0=colsOf(f-1),set=[];
-    for(let b=sb+i0;b<sb+run;b++)for(let a=c0;a<c0+4;a++)set.push(at(a,b));
-    return set;
-  };
+  const openingOf=()=>stair.open;   // trémie des dalles : volées + palier de repos
   for(let f=0;f<nLevels;f++){
     const y=yF(f),pl=plans[f];
     const reg=Uint8Array.from(pl.regB);
@@ -2466,11 +3256,11 @@ function houseInterior(o,realPut,out={}){
         packMask(mask,aw,bd,sizes,(i,j,sw,sd)=>leanL(a0+i,b0+j,sw,sd,y+r*hh,hh,col,tile?'TILE:'+sw+'x'+sd:null,'surface'));
       }
     };
-    if(aptOn&&nFlights>0){
+    if(nFlights>0){
       // Escalier d'immeuble : 2 volées par étage, côte à côte autour d'un noyau plein, reliées par un palier de repos au fond de la cage.
       // Volée A (côté gauche) : de la dalle du niveau jusqu'au palier de repos ; volée B (côté droit) : retour jusqu'à la dalle du niveau suivant.
       // Les marches sont des briques en porte-à-faux contre le mur de la cage (un étage au-dessus, la volée de l'étage suivant passe 21 plaques plus haut : tête dégagée partout).
-      const {c0,Pd,rows,LAND,rpf}=aptCore,T=Math.round(S*H/P),colA=c0,colB=c0+6,Lt=rpf*rise;
+      const {c0,Pd,rows,LAND,rpf}=stair,T=Math.round(S*H/P),colA=c0,colB=c0+6,Lt=rpf*rise;
       const tread=(c,b,tp,yb)=>{
         if(tp<=3){const nb=Math.floor(tp/3),np=tp%3;let y=yb;for(let j=0;j<nb;j++){leanL(c,b,4,1,y,H,treadC,null,'surface');y+=H;}for(let j=0;j<np;j++){leanL(c,b,4,1,y,P,j===np-1?treadC:stairC,null,'surface');y+=P;}}
         else leanL(c,b,4,1,yb+(tp-3)*P,H,treadC,null,'surface');
@@ -2484,28 +3274,13 @@ function houseInterior(o,realPut,out={}){
       box(c0+4,Pd,2,rows,yF(0)+P,H,partC,N2-1);box(c0+4,Pd,2,rows,yF(0)+P+(N2-1)*H,P,partC,2);
       // dernier palier : garde-corps devant le vide de la volée montante (la volée B descend, elle reste libre)
       const yu=yF(nFlights)+P;for(let r=0;r<2;r++)putL(colA,Pd-1,4,1,yu+r*H,H,st.accent);
-    }else if(!aptOn)
-    for(let f=0;f<nFlights;f++){
-      const c0=colsOf(f),yb=yF(f)+P;
-      for(let i=0;i<run;i++){
-        const tp=(i+1)*rise,nb=Math.floor(tp/3),np=tp%3,b=sb+i;let y=yb;
-        for(let j=0;j<nb;j++){leanL(c0,b,4,1,y,H,(np===0&&j===nb-1)?treadC:stairC,null,'surface');y+=H;}
-        for(let j=0;j<np;j++){leanL(c0,b,4,1,y,P,j===np-1?treadC:stairC,null,'surface');y+=P;}
-      }
-      // garde-corps sur la dalle de l'étage : côté ouvert de la trouée et extrémité basse (jamais sur les marches de la volée suivante)
-      const yu=yF(f+1)+P,ao=sideOf(f)?hr-5:hl+5,e0=sb+i0-1,ea=sideOf(f)?hr-5:hl+1,rail=new Uint8Array(N);
-      for(let b=sb+i0;b<sb+run;b++)rail[at(ao,b)]=1;
-      if(e0>=0)for(let a=ea;a<ea+5;a++)rail[at(a,e0)]=1;
-      if(f+1<nFlights){const c1=colsOf(f+1);for(let b=sb;b<sb+run;b++)for(let a=c1;a<c1+4;a++)rail[at(a,b)]=0;}
-      const rs=houseSizes(H,false,(sw,sd)=>sw===1||sd===1);
-      packMask(rail,IW,ID,rs,(a,b,sw,sd)=>putL(a,b,sw,sd,yu,H,st.accent));
     }
     // ---- mobilier + lampes ----
     const FUR=houseFurniture(),lampOk=hasBrickGeo(2,2,P);
     const lamp=(a,b,f)=>{if(lampOk)putL(a,b,2,2,yF(f)+S*H-P,P,LAMP_ID);};
-    for(let f=0;f<nLevels;f++){
-      const pl=plans[f],occ=Uint8Array.from(pl.occ0),yb=yF(f)+P,lc=((hl+hr)>>1)-1;
-      if(aptOn)lamp(aptCore.c0+4,2,f);else{lamp(lc,2,f);lamp(lc,ID-5,f);}
+      const id0=new Set(stair?stair.open:[]);
+  for(let f=0;f<nLevels;f++){
+      const pl=plans[f],occ=Uint8Array.from(pl.occ0),yb=yF(f)+P;
       pl.rooms.forEach((rm,ri)=>{
         const kind=rm.kind,base0=FUR.rooms[kind]||[],rr=n=>R(200+f*97+ri*31+n);
         // variété : les 2 meubles principaux sont toujours là, les autres tirés au sort puis mélangés ; une grande pièce reçoit un meuble de plus
@@ -2535,7 +3310,26 @@ function houseInterior(o,realPut,out={}){
             }
           }
           if(!cand.length)return;
-          const [sd,a,b,aw,bd]=cand[Math.floor(rr(50+ii)*cand.length)%cand.length];
+          // un meuble ne doit jamais couper un passage : on essaie les emplacements jusqu'à en trouver un qui laisse tout accessible
+          const reach=()=>{
+            const ok=i=>{const x=i%IW,y=(i-x)/IW;return x>=rm.a0-2&&x<rm.a1+2&&y>=rm.b0-2&&y<rm.b1+2&&(!pl.wg[i]||pl.dg[i])&&occ[i]!==3&&!(stair&&id0.has(i));};
+            const seen=new Uint8Array(N);let parts=0;   // nombre de zones séparées : un meuble ne doit pas en créer une de plus
+            for(let s0=0;s0<N;s0++){
+              if(seen[s0]||!ok(s0))continue;
+              parts++;seen[s0]=1;const todo=[s0];
+              while(todo.length){const i=todo.pop(),x=i%IW;for(const j of [x?i-1:-1,x<IW-1?i+1:-1,i-IW,i+IW])if(j>=0&&j<N&&!seen[j]&&ok(j)){seen[j]=1;todo.push(j);}}
+            }
+            return parts;
+          };
+          const before=reach(),first=Math.floor(rr(50+ii)*cand.length)%cand.length;let spot=null;
+          for(let t=0;t<Math.min(cand.length,12)&&!spot;t++){
+            const c2=cand[(first+t*7)%cand.length],[,a2,b2,w2,d2]=c2,saved=[];
+            for(let j=0;j<d2;j++)for(let i=0;i<w2;i++){const k=at(a2+i,b2+j);saved.push([k,occ[k]]);occ[k]=3;}
+            if(reach()<=before)spot=c2;
+            for(const [k,v] of saved)occ[k]=v;
+          }
+          if(!spot)return;
+          const [sd,a,b,aw,bd]=spot;
           for(let j=0;j<bd;j++)for(let i=0;i<aw;i++)occ[at(a+i,b+j)]=3;
           if(yb===base&&(it===HOUSE_ITEMS.bed||/bed|^lit/i.test(it.id||''))){const x=ox+a+aw/2,z=zOf(b,bd)+bd/2;(window.BrickBeds=window.BrickBeds||new Map()).set(x+','+z,{x,z,y:base+1.2,h:aw>bd?Math.PI/2:0});}
           if(typeof it.entries==='function'){   // meuble importé depuis le builder : pièces LDraw orientées (face avant +z du build tournée vers la pièce)
@@ -2567,7 +3361,7 @@ function collectHouse(x0,z0,w,d,base,courses,wallC,roof,k,put,doorSouthArg,bare)
   const doorHalf=2,st=houseStyle(x0,z0,wallC,roof),plan=cityRoofPlan(x0,z0,w,d),floors=Math.max(1,Math.round(courses/S)),m=w>>1;
   // sol intérieur + seuil devant la porte (franchir la marche sans sauter)
   const floorC=CITY_FLOORS[Math.floor(k*CITY_FLOORS.length)%CITY_FLOORS.length];
-  if(bare)cityPlatesInto(x0+1,z0+1,w-2,d-2,base,floorC,put);   // coque vide seulement : sinon le sol (tuiles lisses) est posé par houseInterior()
+  if(bare&&bare!=='shell')cityPlatesInto(x0+1,z0+1,w-2,d-2,base,floorC,put);   // les coques détaillées reçoivent leur vrai sol avec l'intérieur différé
   // (plus de plaque de seuil au pas de la porte : l'encadrement de porte suffit)
   // ---- fenêtres : mêmes positions à chaque étage, une fenêtre centrée au-dessus de la porte ----
   const frontW=houseWindows(w,true,6),backW=houseWindows(w,false,8),sideW=houseWindows(d-2,false,st.sideGap);
@@ -2685,35 +3479,66 @@ function houseRoof(x0,z0,w,d,y0,courses,plan,roofC,st,wallC,wallDef,mk,emit,put,
   }
 }
 function buildCityBrickBuilding(lot,tier=0){
-  collectBuilding(lot.x0-HALF,lot.z0-HALF,lot.w,lot.d,CITY_LEVEL*P,lot.courses,lot.wall,lot.roof,lot.kind,lot.k,
+  const x0=lot.x0-HALF,z0=lot.z0-HALF,base=(lot.level||CITY_LEVEL)*P;
+  // La coque et les meubles ne partagent pas le même coût : poser la coque vide
+  // tout de suite, puis ne calculer l'intérieur qu'à l'approche d'une ouverture.
+  if(LOD_TIERS[tier].interior){
+    const shell=[];
+    collectBuilding(x0,z0,lot.w,lot.d,base,lot.courses,lot.wall,lot.roof,lot.kind,lot.k,
+      (w,d,h,x,y,z,col,shape)=>shell.push([w,d,h,x,y,z,col,shape||false]),lot.doorSouth,'shell');
+    for(const a of shell)cityAddBrick(a[0],a[1],a[2],a[3],a[4],a[5],a[6],tier,a[7]);
+    if(activeChunkBuild){
+      const shellCounts=new Map();
+      for(const a of shell){const key=interiorPieceKey(a);shellCounts.set(key,(shellCounts.get(key)||0)+1);}
+      activeChunkBuild.interiorJobs.push({lot,shellCounts,openings:buildingInteriorOpenings(lot)});
+    }
+    return;
+  }
+  collectBuilding(x0,z0,lot.w,lot.d,base,lot.courses,lot.wall,lot.roof,lot.kind,lot.k,
     (w,d,h,x,y,z,col,shape)=>cityAddBrick(w,d,h,x,y,z,col,tier,shape),lot.doorSouth,!LOD_TIERS[tier].interior);   // coque vide là où rien ne se voit à travers les vitres (voir LOD_TIERS)
 }
+function interiorPieceKey(a){return a[0]+','+a[1]+','+a[2]+','+a[3]+','+a[4]+','+a[5]+','+a[6]+','+(a[7]||'');}
 // Environnement fourni à props.js : tout ce qu'il doit savoir du monde, sans accès direct à ses variables.
 function cityPropsEnv(){
-  return{HALF,CS,pitch:CITY_PITCH,hw:CITY_HW,ch:CITY_CH,block:CITY_BLOCK,level:CITY_LEVEL,H,P,has:hasBrickGeo,plates:cityPlatesInto,off:cityOff,
+  return{HALF,CS,pitch:CITY_PITCH,hw:CITY_HW,ch:CITY_CH,block:CITY_BLOCK,level:CITY_LEVEL,H,P,has:hasBrickGeo,plates:cityPlatesInto,shift:cityShift,graph:cityGraph,
     hash:(a,b,k)=>hsh(a,b,seed+k),lots:cityLots,
-    walk:CITY_WALK_LEVEL,roadKind:(ix,iz)=>{const k=cityRoadKind(ix,iz,cellL(ix,iz));return k===5?2:k;},   // 5 (trottoir intérieur) reste « trottoir » (2) pour props.js
+    walk:CITY_WALK_LEVEL,yAt:(ix,iz)=>cellL(ix,iz)*P,roadKind:(ix,iz)=>{const k=cityRoadKind(ix,iz,cellL(ix,iz));return k===5?2:k;},   // 5 (trottoir intérieur) reste « trottoir » (2) pour props.js
     curb:CITY_CURB,sidewalkInfo:citySidewalkInfo,
     sidewalk:(ix,iz)=>{const L=cellL(ix,iz);if(L!==CITY_WALK_LEVEL)return false;const k=cityRoadKind(ix,iz,L);return k===2||k===5;},
-    ground:(c,ix,iz)=>{const L=cellL(ix,iz);if(L!==CITY_LEVEL)return false;const wx=ix-HALF+.5,wz=iz-HALF+.5,ci=cityInfo(wx,wz);
-      return!!ci&&ci.gx===c.gx&&ci.gz===c.gz&&Math.hypot(wx-c.cx,wz-c.cz)<=c.radius*.9&&cityRoadKind(ix,iz,L)===0;}};
+    ground:(c,ix,iz)=>{const L=cellL(ix,iz);if(L!==CITY_LEVEL&&L!==CITY_WALK_LEVEL)return false;const wx=ix-HALF+.5,wz=iz-HALF+.5,ci=cityInfo(wx,wz);
+      return!!ci&&ci.gx===c.gx&&ci.gz===c.gz&&Math.hypot(wx-c.cx,wz-c.cz)<=c.radius*.9&&cityRoadClassRaw(ix,iz)===0;}};
 }
-function buildCityBricks(cx,cz,tier=0){   // tous les LOD : seules les pièces et leur résolution changent
-  const list=chunkCities(cx,cz);if(!list.length)return;
+// Diagnostic des blocages : nomme la sous-étape d'un chunk qui dépasse 25 ms (une sous-étape ne peut pas être interrompue).
+function cityTimed(label,fn){const t=performance.now(),r=fn(),ms=performance.now()-t;if(ms>25)console.warn('[Détail chunk] '+label+' · '+Math.round(ms)+' ms');return r;}
+function* citySteps(cx,cz,tier=0){   // tous les LOD : seules les pièces et leur résolution changent
+  const list=cityTimed('recherche des villes',()=>chunkCities(cx,cz));if(!list.length)return;
+  yield;
   const env=cityPropsEnv(),putDecor=(w,d,h,x,y,z,col,shape)=>cityAddBrick(w,d,h,x,y,z,col,tier,shape,true),putBuilding=(w,d,h,x,y,z,col,shape)=>cityAddBrick(w,d,h,x,y,z,col,tier,shape,false);
   if(LOD_TIERS[tier].props&&window.BrickProps&&BrickProps.cityDecor){
-    for(const c of list){try{BrickProps.cityDecor(env,c,cx,cz,tier,putDecor);}catch(e){console.error('[Décor de ville] erreur :',e);}}
+    for(const c of list){
+      try{
+        const work=BrickProps.cityDecor(env,c,cx,cz,tier,putDecor);
+        if(work&&typeof work.next==='function'){
+          let step;do{step=work.next();if(!step.done)yield;}while(!step.done);
+        }else cityTimed('mobilier urbain niveau '+tier,()=>work);
+      }catch(e){console.error('[Décor de ville] erreur :',e);}
+      yield;
+    }
   }
-  const sx=cx*CS,sz=cz*CS;
-  for(const c of list){
-    const cix=c.cx+HALF,ciz=c.cz+HALF;
-    const bi0=Math.floor((sx-cix)/CITY_PITCH)-1,bi1=Math.floor((sx+CS-cix)/CITY_PITCH)+1,bj0=Math.floor((sz-ciz)/CITY_PITCH)-1,bj1=Math.floor((sz+CS-ciz)/CITY_PITCH)+1;
-    for(let bj=bj0;bj<=bj1;bj++)for(let bi=bi0;bi<=bi1;bi++)for(const lot of cityLots(c,bi,bj)){
-      const mx=lot.x0+lot.w/2,mz=lot.z0+lot.d/2;
-      if(mx<sx||mx>=sx+CS||mz<sz||mz>=sz+CS)continue;
-      if(lot.shop!==undefined){const x=lot.x0-HALF,z=lot.z0-HALF;(window.BrickShops=window.BrickShops||new Map()).set(x+','+z,lot.shop);
-        (window.BrickAisles=window.BrickAisles||new Map()).set(x+','+z,{x:x+lot.w/2,z:z+lot.d/2,y:CITY_LEVEL*P});}
-      buildCityBrickBuilding(lot,tier);cityAwning(lot,tier);
+  if(LOD_TIERS[tier].objects&&tier===0){   // niveaux ≥ 1 : voir makeFarScenery()
+    const sx=cx*CS,sz=cz*CS;
+    for(const c of list){
+      streetSpots(c,sx,sz);
+      const cix=c.cx+HALF,ciz=c.cz+HALF;
+      const bi0=Math.floor((sx-cix)/CITY_PITCH)-1,bi1=Math.floor((sx+CS-cix)/CITY_PITCH)+1,bj0=Math.floor((sz-ciz)/CITY_PITCH)-1,bj1=Math.floor((sz+CS-ciz)/CITY_PITCH)+1;
+      for(let bj=bj0;bj<=bj1;bj++)for(let bi=bi0;bi<=bi1;bi++)for(const lot of cityTimed('découpage des lots',()=>cityLots(c,bi,bj))){
+        const mx=lot.x0+lot.w/2,mz=lot.z0+lot.d/2;
+        if(mx<sx||mx>=sx+CS||mz<sz||mz>=sz+CS)continue;
+        if(lot.shop!==undefined){const x=lot.x0-HALF,z=lot.z0-HALF;(window.BrickShops=window.BrickShops||new Map()).set(x+','+z,lot.shop);
+          (window.BrickAisles=window.BrickAisles||new Map()).set(x+','+z,{x:x+lot.w/2,z:z+lot.d/2,y:(lot.level||CITY_LEVEL)*P});}
+        cityTimed('bâtiment '+lot.w+'x'+lot.d+' niveau '+tier,()=>{buildCityBrickBuilding(lot,tier);if(tier===0)cityAwning(lot,tier);});
+        yield;
+      }
     }
   }
 }
@@ -2728,8 +3553,16 @@ function cityJaywalk(wx,wz){
 window.BrickCities=Object.freeze({jaywalk:cityJaywalk,inCity:(x,z)=>!!cityInfo(x,z),isRoad:cityRoadAt,
   warp:(city,x,z)=>{const p=cityWarp(city,x-city.cx,z-city.cz);return [city.cx+p[0],city.cz+p[1]];}});
 window.BrickWorldRefreshDecor=()=>{
-  extensionChunks.forEach(c=>{c.dead=true;if(c.root)c.root.visible=false;for(const m of c.meshes)if(m)m.visible=false;for(const m of c.batches)if(m)m.visible=false;disposeQueue.push(c);});
-  extensionChunks.clear();chunkQueue=[];objectQueue=[];decorQueue=[];extCenter.x=NaN;syncExtensionChunks(true);
+  // Les chunks lointains restent affichés jusqu'à leur remplacement ; les chunks détaillés (collisions) sont refaits directement.
+  // Tout reste affiché jusqu'à son remplacement. Près du joueur, seules les collisions sont retirées pour permettre la reconstruction.
+  extensionChunks.forEach((c,key)=>{
+    if(c.replaces){const p=c.replaces;c.replaces=null;hideChunk(c);extensionChunks.set(key,p);c=p;}
+    if(c.tier===0)c.bricks.forEach(b=>{if(!b.noGrid){gridRemove(b);b.noGrid=true;}});
+    c.stale=true;
+  });
+  const live=j=>extensionChunks.get(j.key)===j.chunk&&!j.chunk.dead;
+  objectQueue=objectQueue.filter(live);decorQueue=decorQueue.filter(live);interiorQueue=interiorQueue.filter(live);
+  extCenter.x=NaN;syncExtensionChunks(true);
 };
 
 // Pose une liste de pièces : niveau 0 → vraies briques (collisions, recouvrement vérifié) ; niveaux lointains → mêmes pièces allégées, même contrôle du relief.
@@ -2739,24 +3572,25 @@ function placeDecor(chunk,list,noCam,checkTerrain){
   for(const a of list)if(!pieceOk(a)||(checkTerrain&&a[4]<terrMax(a[3]-a[0]/2,a[5]-a[1]/2,a[0],a[1])-.001))return;   // tout ou rien, comme tryBuild()
   for(const a of list)addFarPiece(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[8]||false);
 }
-function decorateChunk(cx,cz,chunk){   // arbres, décor de départ et cactus : même code à tous les niveaux (niveau 0 : file decorQueue ; au loin : synchrone)
+function decorateChunk(cx,cz,chunk){   // arbres et cactus : même code à tous les niveaux (niveau 0 : file decorQueue ; au loin : synchrone)
   if(!LOD_TIERS[chunk.tier].objects)return;
-  if(isStartingChunk(cx,cz)){
-    buildStartDecor(cx,cz,chunk);return;
-  }
   const sx=cx*CS,sz=cz*CS,lv=extLevels(cx,cz);
+  const density=chunk.tier===0?.04:chunk.tier===1?.02:chunk.tier===2?.007:.002;
   for(let z=4;z<CS-4;z++)for(let x=4;x<CS-4;x++){
     const ix=sx+x,iz=sz+z,roll=hsh(ix,iz,seed+101);
-    if(roll>=.04)continue;
+    if(roll>=density)continue;
     const L=lv[z*CS+x];if(L<1||isSlopeCell(ix,iz))continue;   // pas de décor sur une pente
     const type=terrainType(ix,iz,L),top=L*P,wx=ix-HALF+.5,wz=iz-HALF+.5,mo=climateAt(wx,wz).moisture;let list=null;
-    if(cityInfo(wx,wz))continue;
-    if(type===0&&L>=2&&L<=9&&roll<(mo>.5?.004:mo>.38?.002:.0005)){
+    if(cityBlocksNature(wx,wz))continue;
+    if(type===0&&L>=2&&L<=9&&roll<(mo>.5?.018:mo>.38?.010:.004)){
       const leaf=hsh(ix,iz,seed+102)<.6?G.leafLight:G.leafDark,trunk=G.trunk;
       const height=6+Math.floor(hsh(ix,iz,seed+103)*3);
-      list=treeBricks(wx,top,wz,height,leaf,trunk);
+      // Rayon détaillé : arbre complet. Hors de celui-ci : tronc et couronne cubiques.
+      list=chunk.tier>=1
+        ?[[1,1,height*H,wx,top+height*H/2,wz,trunk],[chunk.tier>=3?3:4,chunk.tier>=3?3:4,chunk.tier>=3?3*H:4*H,wx,top+(height+2)*H,wz,leaf]]
+        :treeBricks(wx,top,wz,height,leaf,trunk);
     }else if(type===1&&mo<.46&&L<=9&&roll<.04){
-      const n=2+Math.floor(hsh(ix,iz,seed+104)*3);list=[];
+      const n=chunk.tier>=2?1:2+Math.floor(hsh(ix,iz,seed+104)*3);list=[];
       for(let k=0;k<n;k++)list.push([1,1,H,wx,top+k*H,wz,G.cactus]);
     }
     if(list)placeDecor(chunk,list,true,true);
@@ -2765,7 +3599,7 @@ function decorateChunk(cx,cz,chunk){   // arbres, décor de départ et cactus : 
 // Libère un lot instancié (coquille de géométrie partagée : seul le VAO est libéré) ou un maillage fusionné (géométrie propre).
 function disposeBatch(m){aoDisposeLow(m);if(m.parent)m.parent.remove(m);else scene.remove(m);const g=m.geometry;if(g){if(g.userData&&g.userData.shell){g.attributes={};g.index=null;}g.dispose();}if(m.dispose)m.dispose();}
 const disposePart=m=>m.isInstancedMesh?disposeBatch(m):disposeMesh(m);
-function clearExtensionChunk(chunk){
+function clearExtensionChunk(chunk){farForget(chunk);
   chunk.dead=true;chunk.clearing=true;
   if(chunk.batches){chunk.batches.forEach(disposeBatch);chunk.batches.length=0;}
   if(chunk.heldDecor){chunk.heldDecor.forEach(disposePart);chunk.heldDecor=null;}   // décor de l'ancien niveau, jamais remplacé
@@ -2774,15 +3608,120 @@ function clearExtensionChunk(chunk){
   chunk.meshes.forEach(disposeMesh);chunk.meshes.length=0;
   if(chunk.root&&chunk.root.parent)chunk.root.parent.remove(chunk.root);
 }
+// ---------- Silhouettes lointaines (niveaux ≥ 1) ----------
+// Mêmes emprise, hauteur, couleurs, fenêtres, porte et toit que le bâtiment détaillé (voir collectBuilding / collectHouse), en faces planes.
+// Un seul maillage par chunk, construit avec le terrain : ni pièces, ni file d'attente, ni simplification.
+function makeFarScenery(cx,cz,chunk){
+  const P_=[],N_=[],C_=[],I=[];
+  const quad=(pts,n,color)=>{const rgb=linRGB(color),v=P_.length/3;for(const p of pts){P_.push(p[0],p[1],p[2]);N_.push(n[0],n[1],n[2]);C_.push(rgb[0],rgb[1],rgb[2]);}I.push(v,v+1,v+2,v,v+2,v+3);};
+  const box=(x0,y0,z0,x1,y1,z1,color)=>{
+    quad([[x0,y1,z1],[x1,y1,z1],[x1,y1,z0],[x0,y1,z0]],[0,1,0],color);
+    quad([[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]],[0,0,1],color);
+    quad([[x1,y0,z0],[x0,y0,z0],[x0,y1,z0],[x1,y1,z0]],[0,0,-1],color);
+    quad([[x1,y0,z1],[x1,y0,z0],[x1,y1,z0],[x1,y1,z1]],[1,0,0],color);
+    quad([[x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0]],[-1,0,0],color);
+  };
+  const sx=cx*CS,sz=cz*CS;
+  for(const c of chunkCities(cx,cz)){
+    const cix=c.cx+HALF,ciz=c.cz+HALF;
+    const bi0=Math.floor((sx-cix)/CITY_PITCH)-1,bi1=Math.floor((sx+CS-cix)/CITY_PITCH)+1,bj0=Math.floor((sz-ciz)/CITY_PITCH)-1,bj1=Math.floor((sz+CS-ciz)/CITY_PITCH)+1;
+    for(let bj=bj0;bj<=bj1;bj++)for(let bi=bi0;bi<=bi1;bi++)for(const lot of cityLots(c,bi,bj)){
+      const mx=lot.x0+lot.w/2,mz=lot.z0+lot.d/2;
+      if(mx>=sx&&mx<sx+CS&&mz>=sz&&mz<sz+CS)farBuilding(lot,box,quad);
+    }
+  }
+  // arbres et cactus du niveau « far » : mêmes emplacements que de près
+  if(chunk.tier===2)for(let z=4;z<CS-4;z++)for(let x=4;x<CS-4;x++){
+    const ix=sx+x,iz=sz+z,roll=hsh(ix,iz,seed+101);
+    if(roll>=.007)continue;
+    const wx=ix-HALF+.5,wz=iz-HALF+.5;if(cityBlocksNature(wx,wz))continue;
+    const L=farLevel(ix,iz);if(L<1)continue;
+    const type=terrainType(ix,iz,L),top=L*P,mo=climateAt(wx,wz).moisture;
+    if(type===0&&L>=2&&L<=9&&roll<(mo>.5?.018:mo>.38?.010:.004)){
+      const h=(6+Math.floor(hsh(ix,iz,seed+103)*3))*H,y=top+h+2*H;
+      box(wx-.5,top,wz-.5,wx+.5,top+h,wz+.5,G.trunk);
+      box(wx-2,y-2*H,wz-2,wx+2,y+2*H,wz+2,hsh(ix,iz,seed+102)<.6?G.leafLight:G.leafDark);
+    }else if(type===1&&mo<.46&&L<=9)box(wx-.5,top,wz-.5,wx+.5,top+H,wz+.5,G.cactus);
+  }
+  if(!I.length)return;
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(P_,3));geo.setAttribute('normal',new THREE.Float32BufferAttribute(N_,3));geo.setAttribute('color',new THREE.Float32BufferAttribute(C_,3));
+  geo.setIndex(I);geo.computeBoundingSphere();
+  const mesh=new THREE.Mesh(geo,terrainLowMat);mesh.matrixAutoUpdate=false;mesh.castShadow=false;mesh.receiveShadow=false;
+  mesh.userData.__brickChunkObject=true;scene.add(mesh);chunk.meshes.push(mesh);
+}
+function farBuilding(lot,box,quad){
+  const x0=lot.x0-HALF,z0=lot.z0-HALF,w=lot.w,d=lot.d,x1=x0+w,z1=z0+d,base=(lot.level||CITY_LEVEL)*P,courses=lot.courses,top=base+courses*H;
+  if(lot.kind===4){box(x0,base,z0,x1,base+P,z1,palHex('Dark Bluish Gray',0x6D6E5C));return;}
+  if(lot.kind===3){box(x0,base,z0,x1,top,z1,lot.wall);return;}
+  if(lot.kind===5){
+    const s=lot.doorSouth,c=CITY_AWNINGS[lot.shop],face=(y0,y1,col,out)=>{const z=s?z1+out:z0-out;
+      quad(s?[[x0+1,y0,z],[x1-1,y0,z],[x1-1,y1,z],[x0+1,y1,z]]:[[x1-1,y0,z],[x0+1,y0,z],[x0+1,y1,z],[x1-1,y1,z]],[0,0,s?1:-1],col);};
+    box(x0,base,z0,x1,top,z1,lot.wall);const dr=STORE_TYPES[storeType(lot.w)].door;face(base+H,base+dr*H,FAR_GLASS,.25);face(base+dr*H,base+(dr+1)*H,c,.3);face(top-4*H,top-H,c,.3);
+    box(x0,top,z0,x1,top+2*H,z1,lot.roof);return;
+  }
+  const house=lot.kind===2,doorSouth=lot.doorSouth===undefined?lot.k<.5:lot.doorSouth,m=w>>1;
+  // rectangle plaqué sur une façade : u le long du mur, « out » l'écarte du mur (assez pour ne pas scintiller au loin)
+  const panel=(side,u,y,wide,high,color,out=.25)=>{
+    const a=u,b=u+wide,y1=y+high;
+    if(side==='N')quad([[x0+b,y,z0-out],[x0+a,y,z0-out],[x0+a,y1,z0-out],[x0+b,y1,z0-out]],[0,0,-1],color);
+    else if(side==='S')quad([[x0+a,y,z1+out],[x0+b,y,z1+out],[x0+b,y1,z1+out],[x0+a,y1,z1+out]],[0,0,1],color);
+    else if(side==='W')quad([[x0-out,y,z0+1+a],[x0-out,y,z0+1+b],[x0-out,y1,z0+1+b],[x0-out,y1,z0+1+a]],[-1,0,0],color);
+    else quad([[x1+out,y,z0+1+b],[x1+out,y,z0+1+a],[x1+out,y1,z0+1+a],[x1+out,y1,z0+1+b]],[1,0,0],color);
+  };
+  box(x0,base,z0,x1,top,z1,lot.wall);
+  const door=doorSouth?'S':'N';
+  if(house){
+    const st=houseStyle(x0,z0,lot.wall,lot.roof),S=HOUSE_STOREY;
+    const front=houseWindows(w,true,6),back=houseWindows(w,false,8),side=houseWindows(d-2,false,st.sideGap);
+    for(const s of ['N','S','W','E']){
+      const len=s==='N'||s==='S'?w:d-2;
+      panel(s,0,base,len,H,st.trim,.15);panel(s,0,top-H,len,H,st.trim,.15);   // soubassement et corniche
+      for(let storey=0;storey*S+S-2<courses-1;storey++){
+        let wins=s===door?front:s==='N'||s==='S'?back:side;
+        if(s===door&&storey>0)wins=front.concat([m-2]);
+        for(const g of wins){const y=base+(storey*S+3)*H;panel(s,g,y,4,3*H,st.trim,.2);panel(s,g+.5,y+.2,3,3*H-.4,FAR_GLASS,.4);}
+      }
+    }
+    panel(door,m-2,base,4,Math.min(6,courses-1)*H,st.doorC,.3);
+    // toit à deux pans en gradins, pignons de la couleur du mur
+    const {alongX,span,len,J}=cityRoofPlan(x0,z0,w,d),acr0=(alongX?z0:x0)-1,lat0=(alongX?x0:z0)-1,Dt=span+2,Lr=len+2;
+    const slab=(a,b,l0,l1,y,color)=>alongX?box(l0,y,a,l1,y+H,b,color):box(a,y,l0,b,y+H,l1,color);
+    for(let j=0;j<J;j++){
+      const a=acr0+2*j,b=acr0+Dt-2*j,y=top+j*H;
+      if(b-a<=4){slab(a,b,lat0,lat0+Lr,y,lot.roof);break;}
+      slab(a,a+2,lat0,lat0+Lr,y,lot.roof);slab(b-2,b,lat0,lat0+Lr,y,lot.roof);
+      slab(a+2,b-2,lat0+1,lat0+1+len,y,lot.wall);
+    }
+    if(st.chimney&&Lr>=16){
+      const lat=lat0+2*Math.round(Lr*st.chimneyAt/2),acr=acr0+Dt/2,y=top+J*H;
+      if(alongX)box(lat-1,y,acr-1,lat+1,y+st.chimneyH*H,acr+1,st.chimneyC);else box(acr-1,y,lat-1,acr+1,y+st.chimneyH*H,lat+1,st.chimneyC);
+    }
+    return;
+  }
+  const S=CITY_STOREY,lensX=cityLens(false),lensZ=cityLens(true);
+  const spans=(L,lens)=>cityRow(L,0,{door:0,windows:true},lens,0).filter(p=>p[3]==='window');
+  const faces=[['N',spans(w,lensX)],['S',spans(w,lensX)],['W',spans(d-2,lensZ)],['E',spans(d-2,lensZ)]];
+  for(let c=0;c+4<courses-1;c+=S)for(const [s,list] of faces)for(const p of list){
+    if(c===0&&s===door&&Math.abs(p[0]+p[1]/2-m)<5)continue;
+    panel(s,p[0],base+(c+2)*H,p[1],3*H,FAR_GLASS);
+  }
+  const half=w>=30?3:2;
+  panel(door,m-half,base,2*half,Math.min(6,courses-1)*H,CITY_ACCENTS[Math.floor(hsh(x0|0,z0|0,seed+5302)*CITY_ACCENTS.length)%CITY_ACCENTS.length]);
+  box(x0,top,z0,x1,top+2*P,z1,lot.roof);
+  const a=2*Math.floor(w/8),b=2*Math.floor(d/8);
+  if(w-2*a>=2&&d-2*b>=2)box(x0+a,top+2*P,z0+b,x1-a,top+4*P,z1-b,CITY_ROOFS[0]);
+  if(courses>=30&&lot.k>.4){const mx=x0+w/2,mz=z0+d/2;box(mx-1,top+4*P,mz-1,mx+1,top+4*P+10*H,mz+1,CITY_ROOFS[0]);}
+}
 function createExtensionChunk(cx,cz,tier){
   const T=LOD_TIERS[tier],root=new THREE.Group();
   root.matrixAutoUpdate=false;root.userData.__brickChunkRoot=true;
-  const chunk={cx,cz,tier,lod:T.name,root,meshes:[],bricks:[],pending:[],batches:[],dead:false,clearing:false,richCity:tier<=1,farItems:tier>=2?[]:null,decorParts:null,heldDecor:null,needsObjects:!!T.objects};
+  const chunk={cx,cz,tier,lod:T.name,root,meshes:[],bricks:[],pending:[],batches:[],dead:false,clearing:false,richCity:tier<=1,farItems:tier>=2?[]:null,decorParts:null,heldDecor:null,interiorJobs:[],needsObjects:tier<2&&!!(T.objects||(T.props&&chunkCities(cx,cz).length)),pendingReveal:!!T.objects&&tier<2};
   activeChunkBuild=chunk;
-  try{if(tier===0)makeDetailedChunk(cx,cz,chunk);else makeFarBrickChunk(cx,cz,chunk,T.step);}
+  try{if(tier===0)makeDetailedChunk(cx,cz,chunk);else{makeFarBrickChunk(cx,cz,chunk,T.step);makeFarScenery(cx,cz,chunk);}}
   finally{activeChunkBuild=null;}
   updateChunkBounds(chunk);
-  scene.add(root);root.matrixWorldNeedsUpdate=false;   // matrices des enfants déjà calculées lors de leur ajout au root
+  scene.add(root);root.matrixWorldNeedsUpdate=false;farTouch(chunk);   // matrices des enfants déjà calculées lors de leur ajout au root
   return chunk;
 }
 function lodTier(d,cur){
@@ -2794,9 +3733,11 @@ function lodTier(d,cur){
   }
   return t;
 }
+// Distance pondérée d'une tâche de terrain : un chunk à alléger compte pour deux fois plus proche.
+function lodRank(j){const c=extensionChunks.get(j.key);return j.distance*(c&&j.tier>c.tier?.5:1);}
 function syncExtensionChunks(force){
   if(!worldReady)return;
-  if(!updateCenter(extCenter,force,.5))return;
+  if(!updateCenter(extCenter,force,.5))return;   // .25 = une resynchro complète toutes les 0,7 s en courant
   const fx=extCenter.fx,fz=extCenter.fz,span=Math.ceil(STREAM_RADIUS+LOD_HYST)+1,desired=new Map();
   for(let dz=-span;dz<=span;dz++)for(let dx=-span;dx<=span;dx++){
     const cx=extCenter.x+dx,cz=extCenter.z+dz;
@@ -2805,85 +3746,199 @@ function syncExtensionChunks(force){
     const tier=lodTier(d,cur?cur.tier:-1);
     desired.set(key,{cx,cz,tier,lod:LOD_TIERS[tier].name,distance:d});
   }
+  // Le niveau voulu est redevenu celui encore affiché : on le garde et on abandonne le remplacement en cours.
+  desired.forEach((w,key)=>{const c=extensionChunks.get(key),p=c&&c.replaces;
+    if(p&&p.complete&&!p.stale&&p.tier===w.tier){c.replaces=null;hideChunk(c);extensionChunks.set(key,p);}});
   extensionChunks.forEach((chunk,key)=>{
-    if(!desired.has(key)){extensionChunks.delete(key);chunk.dead=true;if(chunk.root)chunk.root.visible=false;for(const m of chunk.meshes)if(m)m.visible=false;for(const m of chunk.batches)if(m)m.visible=false;disposeQueue.push(chunk);}   // libération étalée sur plusieurs images
+    if(!desired.has(key)){extensionChunks.delete(key);hideChunk(chunk);}   // libération étalée sur plusieurs images
   });
-  const streamDir=cam.getWorldDirection(_chunkV0);streamDir.y=0;
-  const streamLen=Math.hypot(streamDir.x,streamDir.z)||1,sdx=streamDir.x/streamLen,sdz=streamDir.z/streamLen;
-  chunkQueue=Array.from(desired.entries()).filter(e=>{const c=extensionChunks.get(e[0]);return !c||c.tier!==e[1].tier;})
-    .map(e=>({key:e[0],...e[1]})).sort((a,b)=>{
-      const ax=a.cx*CS-HALF+CS/2-pl.x,az=a.cz*CS-HALF+CS/2-pl.z,bx=b.cx*CS-HALF+CS/2-pl.x,bz=b.cz*CS-HALF+CS/2-pl.z;
-      const as=a.distance-3*(ax*sdx+az*sdz)/(Math.hypot(ax,az)||1),bs=b.distance-3*(bx*sdx+bz*sdz)/(Math.hypot(bx,bz)||1);
-      return as-bs;
-    });
+  // Un déplacement invalide aussi les tâches partielles des chunks retirés ou d'un ancien LoD.
+  // Les laisser dans les files pouvait retarder le LoD cible et conserver longtemps un niveau trop coûteux.
+  const liveJob=j=>{const target=desired.get(j.key);return !!target&&!j.chunk.dead&&extensionChunks.get(j.key)===j.chunk&&target.tier===j.chunk.tier;};
+  objectQueue=objectQueue.filter(liveJob);decorQueue=decorQueue.filter(liveJob);interiorQueue=interiorQueue.filter(liveJob);
+  chunkQueue=[];
+  desired.forEach((w,key)=>{const c=extensionChunks.get(key);
+    if(!c||c.stale||c.tier!==w.tier){const job={key,...w};job.rank=lodRank(job);chunkQueue.push(job);}});
+  chunkQueue.sort((a,b)=>a.rank-b.rank);   // du plus proche au plus loin, baisses de LoD avancées
   syncPlacedBricks(desired);
 }
+// Tant que l'ancienne zone est affichée, les maillages de la nouvelle restent hors de la scène, puis y reviennent d'un coup.
+function parkChunk(c){
+  if(c.root&&c.root.parent===scene)scene.remove(c.root);
+  const list=c.parked||(c.parked=[]);
+  for(const m of c.meshes.concat(c.batches))if(m&&m.parent===scene){scene.remove(m);list.push(m);}
+  farTouch(c);
+}
+function showChunk(c){scene.add(c.root);if(c.parked){c.parked.forEach(m=>scene.add(m));c.parked=null;}farTouch(c);}
+function hideChunk(c){
+  c.dead=true;farTouch(c);if(c.root)c.root.visible=false;for(const m of c.meshes)if(m)m.visible=false;for(const m of c.batches)if(m)m.visible=false;disposeQueue.push(c);
+  if(c.replaces){const p=c.replaces;c.replaces=null;hideChunk(p);}
+}
+function retireChunk(chunk,old){
+  if(chunk.tier===0&&old.decorParts&&old.decorParts.length){
+    for(const m of old.decorParts){const arr=old.batches.includes(m)?old.batches:old.meshes,i=arr.indexOf(m);if(i>=0)arr.splice(i,1);}
+    chunk.heldDecor=old.decorParts;old.decorParts=null;
+    for(const m of chunk.heldDecor){m.layers.set(0);chunk.root.add(m);m.updateMatrixWorld(true);}
+    updateChunkBounds(chunk);
+  }
+  hideChunk(old);
+}
+const TERRAIN_MS=3;   // temps par image réservé au terrain (baisser si la caméra saccade, monter pour charger plus vite)
+const FAR_MS=3;   // temps par image réservé au relief intermédiaire et lointain
 // Exécute les tâches de streaming dans un budget de temps (ms) par image — au moins une tâche par appel.
 function processChunkQueue(ms){
   if(!worldReady)return;
+  if(!disposeQueue.length&&!waterQueue.length&&!chunkQueue.length&&!objectQueue.length&&!decorQueue.length&&!interiorQueue.length)return;
   const t0=performance.now(),limit=ms==null?2.2:Math.max(0,ms);
   // Une image déjà lente ne doit pas recevoir un nouveau travail de streaming.
   if(limit<=0)return;
   const markTask=(kind,job,start)=>{
     const elapsed=performance.now()-start;
+    if(elapsed>40)(elapsed>100?console.warn:console.debug)('[Zone lente] '+kind+' · niveau '+(job&&(job.chunk||job).tier)+' · zone '+(job&&job.key)+' · '+Math.round(elapsed)+' ms');
     window.__brickLastChunkTask={kind,ms:elapsed,key:job&&job.key||'',tier:job&&job.tier!=null?job.tier:-1};
   };
-  if(disposeQueue.length&&performance.now()-t0<Math.min(.35,limit*.18)){
+  // Libérer plusieurs petits chunks retirés dans une tranche bornée, au lieu de
+  // ne vider qu'un élément par image quand un déplacement invalide une bande entière.
+  const disposeUntil=t0+Math.min(1.25,Math.max(.35,limit*.45));
+  while(disposeQueue.length&&performance.now()<disposeUntil){
     const old=disposeQueue.shift(),ts=performance.now();clearExtensionChunk(old);markTask('libération',old,ts);
   }
   let waterSteps=0;
-  while(waterQueue.length&&waterSteps<1&&performance.now()-t0<Math.min(.35,limit*.18)){
+  while(waterQueue.length&&performance.now()-t0<Math.max(.35,limit*.18)&&(limit>4||waterSteps<1)){
     const w=waterQueue.shift(),ts=performance.now();waterMaskStep(w);markTask('masque eau',w.job,ts);waterSteps++;
   }
+  const view=cam.getWorldDirection(_chunkV0),viewY=view.y;view.y=0;const viewLen=Math.hypot(view.x,view.z)||1,viewX=view.x/viewLen,viewZ=view.z/viewLen;
+  const propEligible=()=>true;
+  const interiorEligible=j=>j.chunk.complete&&buildingInteriorInView(j,viewX,viewZ,viewY);
+  // 1) TERRAIN D'ABORD : les bâtiments et le décor n'attendent plus devant les chunks manquants.
+  const terrainLimit=limit<=1?limit:Math.max(limit,TERRAIN_MS);
+  const dists=new Map();
+  const dist=(j)=>{let v=dists.get(j.chunk);if(v===undefined)dists.set(j.chunk,v=distOf(j));return v;};
+  const distOf=(j)=>{const c=j.chunk,d=Math.hypot((c.cx+.5)*CS-HALF-pl.x,(c.cz+.5)*CS-HALF-pl.z);
+    if(c.replaces&&c.tier>c.replaces.tier)return d*.35;   // baisse de LoD en attente : elle libère un chunk lourd
+    return d*(chunkPropsInView(c,viewX,viewZ)?1:3);};   // hors champ : après le reste
+  const nearestDetail=()=>{let m=Infinity;for(const j of objectQueue){if(!propEligible(j))continue;const d=dist(j);if(d<m)m=d;}for(const j of decorQueue){if(!propEligible(j))continue;const d=dist(j);if(d<m)m=d;}for(const j of interiorQueue){if(!interiorEligible(j))continue;const d=Math.hypot(j.lot.x0+j.lot.w/2-HALF-pl.x,j.lot.z0+j.lot.d/2-HALF-pl.z);if(d<m)m=d;}return m;};
+  let built=0;
+  const buildTerrain=job=>{
+      const old=extensionChunks.get(job.key);
+      if(old&&!old.stale&&old.tier===job.tier)return false;
+      const ts=performance.now(),chunk=createExtensionChunk(job.cx,job.cz,job.tier);
+      markTask('terrain',job,ts);
+      let prev=old;
+      if(prev&&prev.replaces){const shown=prev.replaces;prev.replaces=null;hideChunk(prev);prev=shown;}
+      // En s'éloignant, le terrain grossier est disponible dès la création du chunk.
+      // Retirer tout de suite l'ancien LoD détaillé évite qu'un nouveau remplacement
+      // en attente de ses props le maintienne affiché plusieurs secondes.
+      // L'ancienne version reste à l'écran tant que la nouvelle n'est pas complète (terrain, bâtiments, décor), qu'on s'approche ou qu'on s'éloigne.
+      extensionChunks.set(job.key,chunk);
+      const onScreen=!!prev&&prev.root.parent===scene;
+      if(onScreen&&chunk.needsObjects){chunk.replaces=prev;chunk.pendingReveal=true;parkChunk(chunk);}
+      else{
+        if(prev){if(onScreen)chunk.pendingReveal=false;retireChunk(chunk,prev);}
+        else if(chunk.tier>0)chunk.pendingReveal=false;   // rien à remplacer : le sol s'affiche tout de suite, les bâtiments suivent
+        if(chunk.pendingReveal)parkChunk(chunk);
+      }
+      if(chunk.needsObjects)objectQueue.push({key:job.key,chunk,queuedAt:performance.now()});else chunk.complete=true;
+      return true;
+  };
+  while(chunkQueue.length&&(!built||performance.now()-t0<terrainLimit)&&
+        nearestDetail()>lodRank(chunkQueue[0])*CS){
+    if(buildTerrain(chunkQueue.shift()))built++;
+  }
+  // Relief intermédiaire et lointain : sa propre tranche, sans attendre les détails proches (quelques dizaines de points par chunk).
+  const f0=performance.now(),farLimit=Math.min(limit,limit>=6?5:FAR_MS);   // démarrage (budget large) : 5 ms comme avant ; en jeu : 3 ms
+  for(let i=0;i<chunkQueue.length&&performance.now()-f0<farLimit;i++){
+    if(chunkQueue[i].tier<1)continue;
+    buildTerrain(chunkQueue.splice(i--,1)[0]);
+  }
+  // 2) DÉTAILS : quand un chunk proche a du travail, il passe devant le front terrain.
+  const d0=performance.now(),detailLimit=built?Math.min(limit,2.5):limit;
   let stages=0;
-  // Une seule étape de génération par image : les anciennes boucles pouvaient enchaîner jusqu'à
-  // quatre constructions synchrones et provoquer des pics de 50–100 ms pendant les déplacements.
-  while(stages<1&&performance.now()-t0<limit){
-    if(objectQueue.length){
-      const j=objectQueue.shift(),chunk=j.chunk;
+  // Effet sonar : finir les objets et le décor au centre avant d'élargir le front.
+  // L'ancienneté ne peut jamais faire passer un chunk lointain devant un chunk proche.
+  const nearest=q=>{let k=-1,m=Infinity;for(let i=0;i<q.length;i++){
+    if(!propEligible(q[i]))continue;
+    const d=dist(q[i]);
+    if(d<m){m=d;k=i;}
+  }return {k,m};};
+  const nearestInterior=()=>{let k=-1,m=Infinity;for(let i=0;i<interiorQueue.length;i++){
+    const j=interiorQueue[i];if(!interiorEligible(j))continue;
+    const d=Math.hypot(j.lot.x0+j.lot.w/2-HALF-pl.x,j.lot.z0+j.lot.d/2-HALF-pl.z);
+    if(d<m){m=d;k=i;}
+  }return {k,m};};
+  while(!stages||performance.now()-d0<detailLimit){
+    const no=nearest(objectQueue),nd=nearest(decorQueue),ni=nearestInterior();
+    if(ni.k>=0&&ni.m<=Math.min(no.m,nd.m)){
+      const j=interiorQueue.splice(ni.k,1)[0],chunk=j.chunk;
       if(chunk.dead||extensionChunks.get(j.key)!==chunk)continue;
-      activeChunkBuild=chunk;const ts=performance.now();
-      try{buildCityBricks(chunk.cx,chunk.cz,chunk.tier);flushChunkBatches(chunk);flushFarItems(chunk);}
-      finally{activeChunkBuild=null;}
-      markTask('objets',j,ts);
+      const ts=performance.now();
+      if(!j.parts){
+        j.parts=[];
+        try{
+          collectBuilding(j.lot.x0-HALF,j.lot.z0-HALF,j.lot.w,j.lot.d,(j.lot.level||CITY_LEVEL)*P,j.lot.courses,j.lot.wall,j.lot.roof,j.lot.kind,j.lot.k,
+            (w,d,h,x,y,z,col,shape)=>{
+              const a=[w,d,h,x,y,z,col,shape||false],key=interiorPieceKey(a),n=j.shellCounts.get(key)||0;
+              if(n)j.shellCounts.set(key,n-1);else j.parts.push(a);
+            },j.lot.doorSouth,false);
+        }catch(e){console.error('[Intérieur différé] génération impossible :',e);j.parts.length=0;}
+        j.shellCounts=null;j.next=0;
+      }
+      activeChunkBuild=chunk;
+      const spent=()=>performance.now()-d0>=detailLimit;
+      try{
+        while(j.next<j.parts.length){const a=j.parts[j.next++];addBrick(a[0],a[1],a[2],a[3],a[4],a[5],a[6],null,a[7],false,false);if(!(j.next&3)&&spent())break;}
+        if(j.next>=j.parts.length){const n0=chunk.batches.length;flushChunkBatches(chunk);const l=j.lot,x0=l.x0-HALF,z0=l.z0-HALF;
+          for(let n=n0;n<chunk.batches.length;n++){chunk.batches[n].userData.indoor=[x0,z0,x0+l.w,z0+l.d];chunk.batches[n].userData.indoorDist=l.kind===5?64:12;}}   // lots de pièces d'intérieur : masqués de loin   // une seule reconstruction de la zone, pas une par tranche
+      }finally{activeChunkBuild=null;}
+      markTask('intérieur',j,ts);
+      if(j.next<j.parts.length){interiorQueue.unshift(j);break;}
+      stages++;continue;
+    }
+    if(no.k>=0&&(nd.k<0||no.m<=nd.m)){
+      // La liste des pièces d'un autre chunk, commencée mais inachevée, repart de zéro (deux listes ne sont jamais entrelacées).
+      if(no.k)for(const q of objectQueue)if(q.parts&&!q.listed){q.parts=null;q.list=null;}
+      const j=objectQueue.splice(no.k,1)[0],chunk=j.chunk;
+      if(chunk.dead||extensionChunks.get(j.key)!==chunk)continue;
+      activeChunkBuild=chunk;const ts=performance.now(),spent=()=>performance.now()-d0>=detailLimit;
+      let done=false,phase;
+      try{
+        if(!j.listed&&(!j.parts||j.next>=j.parts.length)){phase='liste';if(!j.parts){j.parts=[];j.next=0;j.list=citySteps(chunk.cx,chunk.cz,chunk.tier);}
+          cityRec=j.parts;try{do j.listed=j.list.next().done;while(!j.listed&&!spent()&&j.parts.length-j.next<64);}finally{cityRec=null;}}
+        else if(j.next<j.parts.length){phase='pose';while(j.next<j.parts.length){addBrick(...j.parts[j.next++]);if(!(j.next&3)&&spent())break;}}
+        else if(!j.far){phase='regroupement';flushChunkBatches(chunk);j.far=farSteps(chunk);}
+        else{phase='maillage lointain';do done=j.far.next().done;while(!done&&!spent());}
+      }finally{activeChunkBuild=null;}
+      markTask('objets ('+phase+')',j,ts);
+      if(chunk.pendingReveal)parkChunk(chunk);
+      if(!done){objectQueue.unshift(j);if(spent())break;continue;}   // suite tout de suite s'il reste du budget
+      for(const interior of chunk.interiorJobs)interiorQueue.push({key:j.key,chunk,lot:interior.lot,shellCounts:interior.shellCounts,openings:interior.openings,next:0});
+      chunk.interiorJobs.length=0;
+      const swap=!!chunk.replaces;
       updateChunkBounds(chunk);
       chunk.needsObjects=false;chunk.decorStart={batches:chunk.batches.length,meshes:chunk.meshes.length};
-      decorQueue.push(j);stages++;continue;
+      // Remplacement : arbres et cactus dans la même image que l'échange, sinon ils disparaissent un moment.
+      if(swap){j.queuedAt=performance.now();decorQueue.unshift(j);nd.k=0;}else{j.queuedAt=performance.now();decorQueue.push(j);stages++;continue;}
     }
-    if(decorQueue.length){
-      const j=decorQueue.shift(),chunk=j.chunk;
+    if(nd.k>=0){
+      const j=decorQueue.splice(nd.k,1)[0],chunk=j.chunk;
       if(chunk.dead||extensionChunks.get(j.key)!==chunk)continue;
       activeChunkBuild=chunk;const ts=performance.now();
       try{decorateChunk(chunk.cx,chunk.cz,chunk);flushChunkBatches(chunk);flushFarItems(chunk);}
       finally{activeChunkBuild=null;}
+      if(chunk.pendingReveal)parkChunk(chunk);
       markTask('décor',j,ts);
       if(chunk.tier>0){
         const b0=chunk.decorStart?chunk.decorStart.batches:0,m0=chunk.decorStart?chunk.decorStart.meshes:0;
         chunk.decorParts=chunk.batches.slice(b0).concat(chunk.meshes.slice(m0));
       }
-      chunk.decorStart=null;
+      chunk.decorStart=null;chunk.complete=true;
       if(chunk.heldDecor){chunk.heldDecor.forEach(disposePart);chunk.heldDecor=null;}
       updateChunkBounds(chunk);
-      stages++;continue;
-    }
-    if(chunkQueue.length){
-      const job=chunkQueue.shift(),old=extensionChunks.get(job.key);
-      if(old&&old.tier===job.tier)continue;
-      const ts=performance.now(),chunk=createExtensionChunk(job.cx,job.cz,job.tier);
-      markTask('terrain',job,ts);
-      extensionChunks.set(job.key,chunk);
-      if(old){
-        if(job.tier===0&&old.decorParts&&old.decorParts.length){
-          for(const m of old.decorParts){const arr=old.batches.includes(m)?old.batches:old.meshes,i=arr.indexOf(m);if(i>=0)arr.splice(i,1);}
-          chunk.heldDecor=old.decorParts;old.decorParts=null;
-          for(const m of chunk.heldDecor){chunk.root.add(m);m.updateMatrixWorld(true);}
-          updateChunkBounds(chunk);
-        }
-        for(const m of old.meshes)if(m)m.visible=false;
-        for(const m of old.batches)if(m)m.visible=false;
-        old.dead=true;if(old.root)old.root.visible=false;disposeQueue.push(old);
+      if(chunk.pendingReveal){
+        const previous=chunk.replaces;chunk.replaces=null;
+        if(previous)retireChunk(chunk,previous);
+        chunk.pendingReveal=false;showChunk(chunk);
       }
-      if(chunk.needsObjects)objectQueue.push({key:job.key,chunk});
       stages++;continue;
     }
     break;
@@ -2947,15 +4002,6 @@ function relax(lock){   // raccord du terrain autour des zones aplanies : pente 
       if(L!==Lv[i]){Lv[i]=L;ch=true;}}
     if(!ch)break;}
 }
-function flatSpot(w,d,m){   // zone presque plate (±2 plaques) sur terre ferme, loin de la côte, hors zones occupées
-  const ex=m+4;
-  for(let t=0;t<600;t++){
-    const ix=ex+2+Math.floor(rnd()*(GN-w-2*ex-4)),iz=ex+2+Math.floor(rnd()*(GN-d-2*ex-4));let ok=true,mn=99,mx=-1;
-    for(let z=iz-ex;z<iz+d+ex&&ok;z++)for(let x=ix-ex;x<ix+w+ex;x++){const L=cellL(x,z);if(L<1||occ[z*GN+x]){ok=false;break;}
-      if(x>=ix-m&&x<ix+w+m&&z>=iz-m&&z<iz+d+m){if(L<2){ok=false;break;}mn=Math.min(mn,L);mx=Math.max(mx,L);}}
-    if(ok&&mx-mn<=(w>=24?6:4))return{ix,iz,L:Math.round((mn+mx)/2)};}
-  return null;
-}
 function pickSpawn(){
   // Le point d'apparition est choisi dans le relief naturel, loin d'une préférence centrale.
   // On exige une petite zone sèche et praticable, mais on ne modifie aucune hauteur autour du joueur.
@@ -2978,51 +4024,11 @@ function pickSpawn(){
 }
 function generateWorld(newSeed){
   worldReady=false;waterFar.visible=false;waterMaskReset();
-  extensionChunks.forEach(c=>{c.dead=true;if(c.root)c.root.visible=false;for(const m of c.meshes)if(m)m.visible=false;for(const m of c.batches)if(m)m.visible=false;disposeQueue.push(c);});
+  extensionChunks.forEach(hideChunk);
   extensionChunks.clear();
-  chunkQueue=[];objectQueue=[];decorQueue=[];waterQueue=[];extCenter.x=NaN;waterCenter.x=NaN;resetLevelCache(false);
-  startDecor.clear();seed=newSeed;rs=seed;climateCache.clear();bricks.slice().forEach(removeBrick);placedBricks.clear();placedVersion++;occ.fill(0);genTerrain();
-  const lock=new Uint8Array(GN*GN),wallC=CITY_HOUSE_WALLS,roofC=Palette.lists.roofs,hs=[];
-  const nh=1+Math.floor(rnd()*2),ev2=v=>2*Math.floor(v/2);
-  for(let h=0;h<nh;h++){
-    // intérieur réaliste (36-44 tenons) ; si le relief ne laisse pas assez de place, on essaie des maisons un peu plus petites
-    const W0=ev2(38+rnd()*8),D0=ev2(38+rnd()*8);let sp=null,W=W0,D=D0;
-    for(const [w,d] of [[W0,D0],[38,38],[36,36]]){sp=flatSpot(w,d,3);if(sp){W=w;D=d;break;}}
-    if(!sp)break;
-    for(let z=sp.iz-3;z<sp.iz+D+3;z++)for(let x=sp.ix-3;x<sp.ix+W+3;x++){Lv[z*GN+x]=sp.L;occ[z*GN+x]=1;lock[z*GN+x]=1;}
-    relax(lock);   // terrassement + rampes
-    hs.push([sp.ix-HALF,sp.iz-HALF,sp.L*P,wallC[Math.floor(rnd()*wallC.length)],roofC[Math.floor(rnd()*roofC.length)],W,D,1+(rnd()<.3?1:0)]);}
-  resetLevelCache(true);   // relief mondial déterministe : les chunks utilisent exactement les mêmes champs
+  chunkQueue=[];objectQueue=[];decorQueue=[];interiorQueue=[];waterQueue=[];extCenter.x=NaN;waterCenter.x=NaN;resetLevelCache(false);
+  seed=newSeed;rs=seed;climateCache.clear();bricks.slice().forEach(removeBrick);placedBricks.clear();placedVersion++;occ.fill(0);genTerrain();
   pickSpawn();classify();
-  // Chaque structure est construite pour valider les chevauchements, mémorisée par chunk, puis tout est retiré en fin de génération.
-  const record=mark=>{const bs=bricks.slice(mark);if(!bs.length)return;const key=chunkKeyForWorld(bs[0].x,bs[0].z);let l=startDecor.get(key);if(!l)startDecor.set(key,l=[]);l.push(bs.map(b=>[b.w,b.d,b.h,b.x,b.y,b.z,b.color,null,b.shape||false,b.noCameraCollision]));};
-  const plan=list=>{const m=bricks.length;if(!tryBuild(list,true))return false;record(m);return true;};
-  hs.forEach(a=>{const m=bricks.length;if(buildHouse(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]))record(m);});
-  liteBricks=true;   // rochers, arbres, fleurs : matériau allégé (pièces LDraw)
-  let rocks=0;
-  for(let t=0;t<400&&rocks<14;t++){const x=2+Math.floor(rnd()*(GN-4)),z=2+Math.floor(rnd()*(GN-4)),i=z*GN+x;
-    if(Lv[i]<3||Ty[i]===1||occ[i]||isSlopeCell(x,z))continue;
-    const cx=x-HALF,cz=z-HALF,y0=terrMax(cx-2,cz-2,4,4);if(!isFinite(y0))continue;
-    const dx=rnd()<.5?-1:1,sz=rnd()<.5?-1:1,g=rnd()<.5?G.rockLight:G.rockDark,g2=rnd()<.5?G.rockLight:G.rockDark;
-    if(plan([...brickRect(4,4,cx,cz,y0,g,true),[2,4,H,cx+dx,y0+H,cz,g2],[2,2,H,cx+dx,y0+2*H,cz+sz,g]])){rocks++;markOcc(x,z,2);}}
-  let trees=0;
-  for(let t=0;t<1400&&trees<55;t++){const x=Math.floor(rnd()*GN),z=Math.floor(rnd()*GN),i=z*GN+x,L=Lv[i];
-    if(L<2||occ[i]||isSlopeCell(x,z))continue;
-    const wx=x-HALF+.5,wz=z-HALF+.5,mo=moist(wx,wz),y0=L*P;let list=null;
-    if(Ty[i]===0&&L<=9){
-      if(rnd()>(mo>.5?.5:mo>.38?.1:.015))continue;
-      const leaf=rnd()<.6?G.leafLight:G.leafDark,trunk=G.trunk;
-      const height=6+Math.floor(rnd()*3);list=treeBricks(wx,y0,wz,height,leaf,trunk);
-    }else if(Ty[i]===1&&mo<.32&&L<=4&&rnd()<.04){   // cactus du désert
-      const n=2+Math.floor(rnd()*3);list=[];for(let k=0;k<n;k++)list.push([1,1,H,wx,y0+k*H,wz,G.cactus]);
-    }
-    if(list&&plan(list)){trees++;markOcc(x,z,Ty[i]===0?6:2);}}
-  let fl=0;const fc=Palette.lists.flowers;
-  for(let t=0;t<600&&fl<80;t++){const x=Math.floor(rnd()*GN),z=Math.floor(rnd()*GN),i=z*GN+x,L=Lv[i];
-    if(Ty[i]!==0||L<2||L>7||occ[i]||isSlopeCell(x,z))continue;
-    if(plan([[1,1,P,x-HALF+.5,L*P,z-HALF+.5,fc[Math.floor(rnd()*fc.length)]]]))fl++;}
-  liteBricks=false;
-  bricks.slice().forEach(removeBrick);   // le décor sera recréé chunk par chunk (startDecor)
   worldReady=true;
   syncWaterChunks(true);
   const el=document.getElementById('seed');if(el)el.textContent='Graine du monde : '+seed;

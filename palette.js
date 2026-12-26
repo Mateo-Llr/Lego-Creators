@@ -168,7 +168,7 @@ const BRICK_RECTS=[   // repli plat : [colonne, rangée, largeur, hauteur] sur u
 ];
 const PaletteBricks=(()=>{
   const CFG=()=>Object.assign({part:'3022',cols:8,gap:1,library:'official',
-    partDirs:['assets/items/','assets/ldraw/official/parts/','assets/tiles/','assets/heads/']},window.PaletteConfig||{});
+    partDirs:['assets/tiles/','assets/ldraw/official/parts/','assets/items/','assets/heads/']},window.PaletteConfig||{});
   const PH=.4,BRICK=2,TILT=.5;                                   // 1 plaque = 0,4 tenon ; brique 2×2 = 2 tenons de côté
   const toSRGB=new Uint8ClampedArray(256);
   for(let i=0;i<256;i++){const v=i/255;toSRGB[i]=255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055);}

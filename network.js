@@ -251,7 +251,9 @@
     const root=fig.clone(true),dst=[];root.traverse(o=>dst.push(o));
     if(src.length!==dst.length)return null;
     const node=new Map(),origin=new Map();src.forEach((o,i)=>{node.set(o,dst[i]);origin.set(dst[i],o);});
-    const drop=[face,backFace];
+    // `backFace` n'existe pas dans toutes les versions du modèle de visage.
+    // La résolution avec `typeof` évite qu'un avatar distant échoue avant le clonage.
+    const drop=[typeof face!=='undefined'?face:null,typeof backFace!=='undefined'?backFace:null].filter(Boolean);
     headModels.forEach(m=>{if(m!==assets.head)drop.push(m);});
     hairGroups.forEach(g=>{if(g!==assets.hair)drop.push(g);});
     helmetGroups.forEach(g=>{if(g!==assets.helmet)drop.push(g);});
@@ -339,9 +341,15 @@
         }
       }
     }
+    // Le conducteur IA peut avoir un modèle de jambes différent de celui du joueur.
+    // Son pivot de hanches doit suivre l'alignement appliqué à CE clone, pas celui
+    // de activeLegModel (getCharacterDimensions), qui appartient au personnage local.
+    const legsCopy=node.get(assets.legs),fallbackDims=typeof window.getCharacterDimensions==='function'?window.getCharacterDimensions():null,
+      hipHeight=legsCopy&&Number.isFinite(uLegPivot.value)?legsCopy.position.y+uLegPivot.value
+        :(fallbackDims&&Number.isFinite(fallbackDims.hip)?fallbackDims.hip:1.45);
     A.forEach(o=>o.rotation.set(0,0,0));
     let top=4.6;try{const bx=new THREE.Box3().setFromObject(root);if(isFinite(bx.max.y)&&bx.max.y>1&&bx.max.y<20)top=bx.max.y;}catch(e){}
-    return {root,upper:node.get(upperBody),head:node.get(assets.head)||null,hair:node.get(assets.hair)||null,helmet:node.get(assets.helmet)||null,arms:A,uAL,uAR,top,mats:[...mats.values(),...extra]};
+    return {root,upper:node.get(upperBody),head:node.get(assets.head)||null,hair:node.get(assets.hair)||null,helmet:node.get(assets.helmet)||null,arms:A,uAL,uAR,hipHeight,top,mats:[...mats.values(),...extra]};
   }
   function makeAvatar(p){
     const col='hsl('+hue(p.id)+' 85% 64%)',g=new THREE.Group();g.rotation.order='YXZ';scene.add(g);

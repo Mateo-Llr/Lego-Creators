@@ -53,6 +53,131 @@
     spinSpeed:14,        // vitesse de rotation visuelle supplémentaire d'une roue qui patine
     flipTime:1.6         // temps retourné et immobile avant la remise sur roues
   };
+  // MOTO : châssis portant le trait « bike » (voir moto-parts.js). La physique la tient droite ; l'inclinaison en virage est ajoutée au rendu.
+  const BIKE={balance:12,maxLean:.6,leanRate:7,frontTurn:.25,barTurn:.45,driverLean:.45};
+  const isBikeFrame=o=>!!traitsOf(o).bike;
+  // Châssis à essieux fins (reconnus par connectors.js) : deux roues suffisent, il n'en attend pas quatre.
+  const hasStubMount=o=>connectorsOf(o).some(c=>c.type==='wpin'&&c.role==='output'&&Math.abs(c.radius-2*LDRAW_SCALE)<1e-3);
+  const riderTuning={};
+
+  // ---------- MOTO : « essayage » du pilote ----------
+  // Aucun réglage par modèle. On coupe le châssis (carénage compris) par des plans verticaux pour obtenir son profil plein, puis on y fait
+  // glisser des hanches et des jambes de minifig à tous les angles. La bonne pose est celle où rien ne traverse, avec le plus de matière
+  // qui les soutient : berceau sous les hanches, appui sous les pieds, cuisses calées contre le réservoir ou le carénage.
+  // Coordonnées en LDU : y vers le BAS, z vers l'ARRIÈRE, origine au milieu des deux moyeux.
+  const SCAN_PLANES=[-5.987,-2.987,3.013,6.013];
+  const SIDE_PLANES=[-16.013,-11.013,11.013,16.013],SEAT_MIN_CONTACT=12;
+  function sideProfile(triangles,y0,z0,height,width,planes=SCAN_PLANES){
+    const occupied=new Uint8Array(height*width),votes=new Uint8Array(height*width);
+    for(const plane of planes){
+      const segments=[];
+      for(const t of triangles){
+        const points=[];
+        for(let i=0;i<3;i++){
+          const a=i*3,b=((i+1)%3)*3,sa=t[a]-plane,sb=t[b]-plane;
+          if((sa<0)!==(sb<0)){const k=sa/(sa-sb);points.push(t[a+1]+(t[b+1]-t[a+1])*k,t[a+2]+(t[b+2]-t[a+2])*k);}
+        }
+        if(points.length===4)segments.push(points);
+      }
+      // Plein = parité impaire dans les DEUX directions de balayage (les .dat ne sont pas parfaitement fermés).
+      votes.fill(0);
+      for(const across of [0,1]){
+        const rows=across?width:height,cells=across?height:width,origin=across?z0:y0,start=across?y0:z0;
+        for(let r=0;r<rows;r++){
+          const line=origin+r+.517,hits=[];
+          for(const s of segments){
+            const a=s[across],b=s[2+across];
+            if((a<line)!==(b<line))hits.push(s[1-across]+(line-a)/(b-a)*(s[3-across]-s[1-across]));
+          }
+          hits.sort((x,y)=>x-y);
+          for(let c=0,n=0;c<cells;c++){
+            const at=start+c+.519;
+            while(n<hits.length&&hits[n]<at)n++;
+            if(n%2)votes[across?c*width+r:r*width+c]++;
+          }
+        }
+      }
+      for(let i=0;i<votes.length;i++)if(votes[i]===2)occupied[i]=1;
+    }
+    return occupied;
+  }
+  function bestRiderPose(triangles,half,hubY,legLength){
+    const y0=Math.floor(hubY)-110,z0=Math.floor(-half)-50,height=170,width=Math.ceil(2*half)+110;
+    const profile=sideProfile(triangles,y0,z0,height,width);
+    // Plans latéraux : c'est là que se trouvent les repose-pieds et les logements de jambes (invisibles sur les plans du centre).
+    const flanks=sideProfile(triangles,y0,z0,height,width,SIDE_PLANES);
+    // Pour chaque angle : les cases occupées par le corps (interdites) et celles qui doivent le soutenir, relatives à la hanche.
+    const shapes=[];
+    for(let angle=0;angle<=90;angle+=5){
+      const c=Math.cos(angle*Math.PI/180),s=Math.sin(angle*Math.PI/180),shape={angle,body:[],leg:[],seat:[],rest:[],side:[]};
+      for(let dy=-44.5;dy<45;dy++)for(let dz=-44.5;dz<45;dz++){
+        const along=dy*c-dz*s,across=dy*s+dz*c,r=Math.hypot(dy,dz),offset=(dy-.5)*width+(dz-.5);
+        if(r<8.5||(dy<-6&&dy>-36&&Math.abs(dz)<7))shape.body.push(offset);   // hanches et buste
+        else if(along>0&&along<legLength-1.5&&Math.abs(across)<8.5)shape.leg.push(offset);
+        if(r>=8.5&&r<13&&dy>3)shape.seat.push(offset);
+        if(along>=legLength-2&&along<legLength+5&&Math.abs(across)<10)shape.rest.push(offset);
+        if(along>2&&along<legLength-2&&Math.abs(across)>=8.5&&Math.abs(across)<12.5)shape.side.push(offset);
+      }
+      shapes.push(shape);
+    }
+    const count=(list,base,grid=profile)=>{let n=0;for(let i=0;i<list.length;i++)n+=grid[base+list[i]];return n;};
+    let best=null;
+    for(let z=Math.ceil(-half+30);z<=half+8;z+=2)for(let y=Math.round(hubY)-55;y<=hubY-5;y+=2){
+      const base=(y-y0)*width+(z-z0);
+      for(const shape of shapes){
+        const seat=count(shape.seat,base);
+        if(seat<SEAT_MIN_CONTACT)continue;   // les hanches doivent reposer sur quelque chose
+        const score=seat+.8*Math.min(count(shape.rest,base,flanks),60)+.3*count(shape.side,base)   // assise, pieds, cuisses calées
+          -4*count(shape.body,base)-2.5*count(shape.leg,base)-1.5*count(shape.leg,base,flanks)    // rien ne doit traverser
+          +3*y-3*Math.max(0,shape.angle-50);   // y vers le bas : on s'assoit au plus bas ; jambes tendues en dernier recours
+        if(!best||score>best.score)best={score,y,z,angle:shape.angle};
+      }
+    }
+    return best;
+  }
+  function scanRider(root,body,physical){
+    const fwd=state.forward.clone(),left=new THREE.Vector3().crossVectors(UPV,fwd).normalize();
+    const middle=physical[0].localCenter.clone().add(physical[1].localCenter).multiplyScalar(.5);
+    const half=Math.abs(physical[0].localCenter.clone().sub(physical[1].localCenter).dot(fwd))/2/LDRAW_SCALE;
+    const frameRot=new THREE.Matrix4().makeBasis(left,UPV,fwd).setPosition(middle);
+    root.updateMatrixWorld(true);
+    const toBike=frameRot.clone().invert().multiply(root.matrixWorld.clone().invert()),triangles=[],point=new THREE.Vector3();
+    body.filter(o=>!isSteeringPart(o)).forEach(o=>{
+      o.updateWorldMatrix(true,true);
+      o.traverse(node=>{
+        const position=node.isMesh&&node.geometry&&node.geometry.attributes.position;
+        if(!position)return;
+        const index=node.geometry.index,total=index?index.count:position.count,matrix=toBike.clone().multiply(node.matrixWorld);
+        for(let i=0;i+2<total;i+=3){
+          const t=[];
+          for(let k=0;k<3;k++){
+            point.fromBufferAttribute(position,index?index.getX(i+k):i+k).applyMatrix4(matrix);
+            t.push(point.x/LDRAW_SCALE,-point.y/LDRAW_SCALE,-point.z/LDRAW_SCALE);
+          }
+          triangles.push(t);
+        }
+      });
+    });
+    const dims=typeof characterDimensions==='function'?characterDimensions():{};
+    const legLength=clamp((dims.hip!==undefined?dims.hip:1.45)/LDRAW_SCALE-1,20,40);
+    const found=bestRiderPose(triangles,half,0,legLength)||{y:-24,z:0,angle:45,score:0};
+    // Guidon moulé avec la fourche (pas de pièce volant) : les extrémités les plus écartées, devant et au-dessus des hanches.
+    if(!state.steerRig){
+      const reach=[];
+      for(const t of triangles)for(let i=0;i<9;i+=3)if(Math.abs(t[i])>18&&t[i+2]<found.z-10&&t[i+1]<found.y-2&&t[i+1]>found.y-52)reach.push([t[i],t[i+1],t[i+2]]);
+      const out=reach.reduce((m,p)=>Math.max(m,Math.abs(p[0])),0),ends=reach.filter(p=>Math.abs(p[0])>out-5);
+      if(ends.some(p=>p[0]>0)&&ends.some(p=>p[0]<0)){
+        const mean=a=>ends.reduce((sum,p)=>sum+p[a],0)/ends.length,y=mean(1),z=mean(2);
+        const center=ldu([0,y,z]).applyMatrix4(frameRot);
+        const rim=[-1,1].map(side=>ldu([side*(out-3),y,z]).applyMatrix4(frameRot).sub(center));
+        state.steerRig={bar:true,fixed:true,center,axis:UPV.clone(),radius:(out-3)*LDRAW_SCALE,rim,group:null,split:null};
+      }
+    }
+    try{console.info('[Moto] pose du pilote trouvée : hanches y',found.y,'z',found.z,'· jambes',found.angle,'°');}catch(_){}
+    return {kind:'auto',legs:found.angle,hip:[0,found.y,found.z],frameRot};
+  }
+   // essais en direct depuis la console : VehicleSystem.rider({legs,height,back})
+  const ldu=a=>new THREE.Vector3(a[0],-a[1],-a[2]).multiplyScalar(LDRAW_SCALE);   // coordonnées .dat → repère local de la pièce en jeu
   const SIT_LIFT=.23;     // le pivot des hanches est au-dessus de la surface d'assise (était .38 : le conducteur flottait légèrement au-dessus du siège)
   const LEG_SIT=-Math.PI/2; // angle des jambes assises : cuisses exactement horizontales, à 90° du buste (était -1,32 rad ≈ 76°)
   // Le conducteur garde sa place d'origine (distance au volant et jambes réglées par computeSeat / fitSeatToLegs) : buste presque droit (≈ 6° maxi), pas de glissement
@@ -171,6 +296,15 @@
       const c=centerOf(o);
       if(wheelCenters.some(w=>w.distanceTo(c)<1.2)){members.push(o);wheelCenters.push(c);}
     });
+    // Rattrapage : une roue dont le pion ou l'axe n'est pas reconnu reste « non reliée ». Si le groupe en a moins de 4, on adopte
+    // les roues libres qui touchent son emprise, dans sa moitié basse.
+    if(members.length&&clusterWheels(members.filter(isWheelPart)).length<(members.some(o=>isBikeFrame(o)||hasStubMount(o))?2:4)){
+      const hull=new THREE.Box3();members.forEach(m=>hull.union(boxOf(m)));
+      const limit=(hull.min.y+hull.max.y)/2,reach=hull.clone().expandByScalar(.6);
+      all.forEach(o=>{
+        if(!members.includes(o)&&o.parent===scene&&isWheelPart(o)&&centerOf(o).y<limit&&reach.intersectsBox(boxOf(o)))members.push(o);
+      });
+    }
     // Une entrée par ROUE (jante + pneu = une seule), et non par pièce : « au moins deux roues » ne doit pas être satisfait par une seule jante et son pneu.
     const wheels=clusterWheels(members.filter(isWheelPart)).map(cl=>cl.objects[0]);
     // Vaisseau = un volant (poste de conduite obligatoire) + au moins un réacteur relié à lui.
@@ -709,6 +843,46 @@
       if(forward.dot(columnForward)<0)forward.negate();
     }else if(side<-.15)forward.negate();
     else if(Math.abs(side)<=.15&&forward.z<0)forward.negate();
+    // MOTO = deux roues EN LIGNE (l'une derrière l'autre), quel que soit le modèle. Deux roues côte à côte sur un essieu n'en sont pas une.
+    let frame=null,frameRot=null,bike=false;
+    if(!ship&&wheelClusters.length===2){
+      const [first,second]=wheelClusters.map(cl=>cl.objects.reduce((sum,o)=>sum.add(root.worldToLocal(centerOf(o))),new THREE.Vector3()).multiplyScalar(1/cl.objects.length));
+      const line=first.clone().sub(second);line.y=0;
+      const flat=forward.clone().setY(0).normalize();
+      bike=line.length()>1&&Math.abs(line.clone().normalize().dot(flat))>.85;
+      if(bike){
+        frame=members.find(isBikeFrame)||null;
+        if(frame){   // fiche : l'avant est celui du châssis
+          frame.updateMatrixWorld(true);
+          frameRot=root.matrixWorld.clone().invert().multiply(frame.matrixWorld);
+          forward=new THREE.Vector3(0,0,1).transformDirection(frameRot);
+        }else{       // sans fiche : l'avant est du côté du guidon, sinon du côté le plus haut (fourche, carénage)
+          line.normalize();
+          const middle=first.clone().add(second).multiplyScalar(.5);
+          const bar=members.find(isSteeringPart);
+          let side=bar?root.worldToLocal(centerOf(bar)).sub(middle).dot(line):0;
+          if(Math.abs(side)<.3){
+            let top=-Infinity;
+            members.filter(o=>!wheelObjects.has(o)).forEach(o=>{
+              // Les vrais sommets : une moto d'une seule pièce a la même boîte englobante à l'avant et à l'arrière.
+              o.updateWorldMatrix(true,true);
+              o.traverse(node=>{
+                const position=node.isMesh&&node.geometry&&node.geometry.attributes.position;
+                if(!position)return;
+                const point=new THREE.Vector3(),toRoot=root.matrixWorld.clone().invert().multiply(node.matrixWorld);
+                for(let i=0;i<position.count;i++){
+                  point.fromBufferAttribute(position,i).applyMatrix4(toRoot);
+                  const along=point.clone().sub(middle).dot(line);
+                  if(Math.abs(along)>.5&&point.y>top+1e-3){top=point.y;side=along;}
+                }
+              });
+            });
+          }
+          forward=line.multiplyScalar(side<0?-1:1);
+        }
+      }
+    }
+    state.bike=bike;state.lean=0;state.bikeRider=null;
     // Repère du conducteur strictement orthonormé et direct (gauche, haut, avant) : un « avant » légèrement penché (axe de roue pas tout à fait
     // horizontal) donnait une base oblique, donc un quaternion déformé : personnage couché ou retourné.
     forward.addScaledVector(UPV,-forward.dot(UPV));
@@ -736,7 +910,7 @@
     // Les roues et la physique gardent le repère du véhicule ci-dessus.
     let earlySplit=null;
     const drv=state.drv;drv.left.copy(leftDir);drv.up.copy(UPV);drv.fwd.copy(forward);drv.fromWheel=false;
-    if(!candidate.virtual&&candidate.steering.parent===root){
+    if(!bike&&!candidate.virtual&&candidate.steering.parent===root){
       try{earlySplit=splitSteeringWheel(candidate.steering);}catch(error){console.warn('[Véhicule] séparation du volant et du socle impossible, toute la pièce tournera :',error);earlySplit=null;}
       if(earlySplit){
         const so=candidate.steering;so.updateMatrixWorld(true);
@@ -788,6 +962,8 @@
       // 3829c01 (socle 3829a + volant 3828) : on sépare les deux, seul le volant tournera. L'axe, le centre et le rayon du volant sont alors
       // ceux du volant lui-même (et non plus déduits de la boîte de toute la pièce).
       let split=null,rimRadius=0;
+      const bar=bike&&traitsOf(so).handlebar;
+      if(bar)axis=UPV.clone().multiplyScalar(44).addScaledVector(state.forward,-20).normalize();   // axe de la fourche
       split=earlySplit;
       if(split){
         axis=split.axis.clone().transformDirection(toRoot);
@@ -797,18 +973,20 @@
       }
       let pivotPoint=steerLocal.clone();   // le volant tourne autour de sa colonne (connecteur), pas du centre de sa boîte
       if(split)pivotPoint=split.pivot.clone().applyMatrix4(toRoot);
-      else if(axis){
+      else if(axis&&!bar){
         const hubW=junctionLine([so],axis.clone().transformDirection(root.matrixWorld),root.localToWorld(steerLocal.clone()),1.5);
         if(hubW)pivotPoint=root.worldToLocal(hubW);
       }
       const size=toRootBox(steeringBox).getSize(new THREE.Vector3());
       const ext=.5*(Math.abs(drv.left.x)*size.x+Math.abs(drv.left.y)*size.y+Math.abs(drv.left.z)*size.z);
       const radius=split?clamp(rimRadius*.93,.25,1.1):clamp(ext*.85,.25,1.1);   // avec le volant isolé : les mains sur la jante
-      const rim=[-1,1].map(sgn=>{
+      if(bar)pivotPoint=new THREE.Vector3().setFromMatrixPosition(toRoot);
+      let rim=[-1,1].map(sgn=>{
         const base=drv.left.clone().multiplyScalar(sgn);
         if(axis){base.addScaledVector(axis,-base.dot(axis));if(base.lengthSq()<.04)base.copy(new THREE.Vector3().crossVectors(axis,drv.up).multiplyScalar(sgn));}
         return base.normalize().multiplyScalar(radius);
       });
+      if(bar)rim=bar.grips.map(g=>ldu(g).applyMatrix4(toRoot).sub(pivotPoint));
       const group=new THREE.Group();group.name='SteeringWheelPivot';group.position.copy(pivotPoint);root.add(group);
       root.updateMatrixWorld(true);
       if(split){
@@ -824,7 +1002,7 @@
         root.updateMatrixWorld(true);
         split.parts.forEach(part=>group.attach(part.wheelMesh));
       }else group.attach(so);
-      state.steerRig={center:pivotPoint.clone(),axis,radius,rim,group,split:split?split.parts:null};
+      state.steerRig={bar:!!bar,center:pivotPoint.clone(),axis,radius,rim,group,split:split?split.parts:null};
     }
 
     // ----- Corps rigide : repère du corps = repère local du groupe, origine au centre de masse -----
@@ -848,10 +1026,21 @@
       w.axisLocal=[a[0],a[1],a[2]];
     });
     state.physical=physical;
+    if(bike){
+      const pose=frame?traitsOf(frame).bike:null;
+      if(pose&&Array.isArray(pose.hip)){   // fiche : pose imposée (facultatif)
+        state.bikeRider={kind:'fiche',legs:pose.legs,hip:pose.hip.slice(),frameRot};
+      }else{
+        state.bikeRider=scanRider(root,members.filter(o=>!wheelObjects.has(o)),physical);
+      }
+      const tuned=riderTuning[state.bikeRider.kind];
+      if(tuned){state.bikeRider.legs=tuned.legs;state.bikeRider.hip=tuned.hip.slice();}
+      state.bikeHeight=state.comLocal.y-Math.min(...physical.map(w=>w.localCenter.y-w.radius));
+    }
     {   // répartition de la motricité : propulsion biaisée (une part sur l'avant), ou égale si un seul essieu
       const nF=physical.filter(w=>w.isFront).length,nR=physical.length-nF;
       physical.forEach(w=>{w.drive=nF&&nR?(w.isFront?TUNE.frontDrive/nF:(1-TUNE.frontDrive)/nR):1/physical.length;w.slide=0;w.smokeT=0;w.contact=null;
-      w.grip=TUNE.grip*clamp(Math.pow(Math.max(.2,w.width)/TUNE.tireWidthRef,.25),.85,1.25);});
+      w.grip=TUNE.grip*(state.bike?1:clamp(Math.pow(Math.max(.2,w.width)/TUNE.tireWidthRef,.25),.85,1.25));});
     }
     state.body=BrickBuilder.RigidBody.create({
       position:[com.x,com.y,com.z],mass:description.mass,inertia:description.inertia,points,
@@ -970,6 +1159,7 @@
     if(state.ship&&!shipPrepareExit(force===true))return false;   // vaisseau : doit être (presque) posé ; remis à plat
     const root=state.root,objects=state.objects,body=state.body;
     state.driving=false;state.steer=0;
+    state.lean=0;
     syncRoot();
     root.updateMatrixWorld(true);
     // Le conducteur descend côté gauche, à côté de la caisse (et non au milieu des briques).
@@ -1003,7 +1193,7 @@
     if(root&&root.parent)root.parent.remove(root);
     if(state.ship&&state.prevDist!==null&&typeof dist==='number')dist=state.prevDist;
     state.ship=false;state.flight=null;state.levelQ=null;state.thrusterPts=[];state.prevDist=null;
-    state.spec=null;state.root=null;state.objects=[];state.wheels=[];state.physical=[];state.seatHip=null;state.steerRig=null;state.body=null;state.world=null;state.driverRig=null;
+    state.bike=false;state.bikeRider=null;state.spec=null;state.root=null;state.objects=[];state.wheels=[];state.physical=[];state.seatHip=null;state.steerRig=null;state.body=null;state.world=null;state.driverRig=null;
     vel.x=vel.z=0;pl.vy=0;
     // Le conducteur avait la matrice de la voiture (penchée, roulée, retournée) : on le remet debout en gardant seulement son cap, et on
     // redresse jambes et buste, sinon il restait assis ou couché en descendant.
@@ -1193,6 +1383,14 @@
     state.slide=groundedCount?slideSum/groundedCount:0;
   }
 
+  // Moto : deux roues en ligne n'ont aucun appui latéral. On annule le roulis du corps rigide (le tangage et le lacet restent libres).
+  function bikeForces(b,h){
+    wheelForces(b,h);
+    const RB=BrickBuilder.RigidBody,f=RB.mulMV(b.R,state.fwdLocal),up=[b.R[1],b.R[4],b.R[7]],fh=norm([f[0],0,f[2]]);
+    const error=up[0]*fh[2]-up[2]*fh[0],delta=(BIKE.balance*error-dot(b.w,f))*Math.min(1,h*60);
+    for(let i=0;i<3;i++)b.w[i]+=f[i]*delta;
+  }
+
   // Place le groupe visuel d'après le corps rigide (le groupe est positionné par son origine, pas par le centre de masse).
   const quat=new THREE.Quaternion(),offset=new THREE.Vector3();
   function syncRoot(){
@@ -1201,6 +1399,13 @@
     root.quaternion.copy(quat);
     offset.copy(state.comLocal).applyQuaternion(quat);
     root.position.set(b.pos[0]-offset.x,b.pos[1]-offset.y,b.pos[2]-offset.z);
+    if(state.bike&&state.lean){   // inclinaison autour de la ligne de contact des pneus
+      const axis=new THREE.Vector3(...state.fwdLocal).applyQuaternion(quat).normalize();
+      const ground=new THREE.Vector3(0,-state.bikeHeight,0).applyQuaternion(quat).add(new THREE.Vector3(...b.pos));
+      const lean=new THREE.Quaternion().setFromAxisAngle(axis,state.lean);
+      root.position.sub(ground).applyQuaternion(lean).add(ground);
+      root.quaternion.premultiply(lean);
+    }
     root.updateMatrixWorld(true);
   }
 
@@ -1229,8 +1434,9 @@
     if(!state.driving||!state.root||!state.body)return;
     if(state.ship){updateShip(dt);return;}
     const b=state.body,RB=BrickBuilder.RigidBody;
-    state.input.forward=!!(k.z||k.w||k.arrowup);state.input.reverse=!!(k.s||k.arrowdown);state.input.handbrake=!!k[' '];
-    const steerInput=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0);
+    const GP=window.GamepadState,hasPad=!!(GP&&GP.connected);
+    state.input.forward=!!(k.z||k.w||k.arrowup)||(hasPad&&GP.moveY<-.2)||(hasPad&&GP.accelerate);state.input.reverse=!!(k.s||k.arrowdown)||(hasPad&&GP.moveY>.2)||(hasPad&&GP.reverse);state.input.handbrake=!!k[' ']||(hasPad&&GP.handbrake);
+    const keySteer=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0);const steerInput=Math.max(-1,Math.min(1,keySteer+(hasPad?GP.moveX:0)));
     heightCache.clear();                                   // les cellules peuvent changer d'une image à l'autre (chunks, pose de pièces)
     state.world=smoothWorld(BrickBuilder.getWorld());
 
@@ -1255,9 +1461,13 @@
     const total=Math.min(.05,Math.max(0,dt)),steps=Math.min(8,Math.max(1,Math.ceil(total*120),Math.ceil(speed*total/.12))),h=total/steps;
     // Le trafic n'est pas un mur pour ce véhicule : traffic.js résout ces chocs avec transfert d'élan.
     window.__vehicleStepping=true;
-    try{for(let i=0;i<steps;i++)RB.step(b,h,state.world,wheelForces);}finally{window.__vehicleStepping=false;}
+    try{for(let i=0;i<steps;i++)RB.step(b,h,state.world,state.bike?bikeForces:wheelForces);}finally{window.__vehicleStepping=false;}
     if(!Number.isFinite(b.pos[0]+b.pos[1]+b.pos[2]+b.q[0]+b.q[3])){exit();return;}   // garde-fou : ne jamais laisser un NaN contaminer la scène
     if(b.pos[1]<-30){b.pos[1]=20;b.v=[0,0,0];b.w=[0,0,0];}
+    if(state.bike){   // on se penche vers l'intérieur du virage, selon la vitesse et la vitesse de rotation
+      const target=clamp(Math.atan(-dot(b.w,[b.R[1],b.R[4],b.R[7]])*vf/b.gravity),-BIKE.maxLean,BIKE.maxLean);
+      state.lean+=(target-state.lean)*Math.min(1,dt*BIKE.leanRate);
+    }
     syncRoot();
 
     // Retourné et immobile : remis sur ses roues (cap conservé) après quelques secondes.
@@ -1274,7 +1484,7 @@
     state.wheels.forEach(w=>{
       if(w.grounded||w.hardRel)w.visualOffset+=((w.hardRel?w.offset:0)-w.visualOffset)*k1;
       w.steerPivot.position.set(w.localCenter.x,w.localCenter.y-w.visualOffset,w.localCenter.z);
-      if(w.isFront)w.steerPivot.rotation.y=-state.steerAngle;
+      if(w.isFront)w.steerPivot.rotation.y=state.bike?-clamp(state.steerAngle,-BIKE.frontTurn,BIKE.frontTurn):-state.steerAngle;
       const r=w.grounded?w.rolling:(w.rate||0)*.98;
       w.rate=r;
       w.spinPivot.rotateOnAxis(w.axis,w.spinSign*r*dt/Math.max(.18,w.radius));
@@ -1283,7 +1493,7 @@
         if(w.smokeT<=0){w.smokeT=.045;emitSmoke(w.contact[0],w.contact[1],w.contact[2],b.v[0],b.v[2],w.slide);}
       }
     });
-    if(state.steerRig&&state.steerRig.group&&state.steerRig.axis)state.steerRig.group.quaternion.setFromAxisAngle(state.steerRig.axis,state.steerVisual);
+    if(state.steerRig&&state.steerRig.group&&state.steerRig.axis)state.steerRig.group.quaternion.setFromAxisAngle(state.steerRig.axis,state.steerVisual*(state.steerRig.bar?BIKE.barTurn:1));
 
     // Caméra de poursuite : se place doucement derrière la voiture (cap + un peu de la direction réelle, pour voir la glisse).
     // Si le joueur touche à la caméra (A, souris, joystick), on s'efface un instant.
@@ -1359,8 +1569,9 @@
   function updateShip(dt){
     const b=state.body,RB=BrickBuilder.RigidBody,fl=state.flight,c=fl.ctl;
     fl.t+=dt;
-    const fwdIn=(k.z||k.w||k.arrowup?1:0)-(k.s||k.arrowdown?1:0);
-    const yawIn=(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0);
+    const GP=window.GamepadState,hasPad=!!(GP&&GP.connected);
+    const fwdIn=hasPad?(GP.moveY<-.2||GP.accelerate?1:GP.moveY>.2||GP.reverse?-1:0):(k.z||k.w||k.arrowup?1:0)-(k.s||k.arrowdown?1:0);
+    const yawIn=hasPad?GP.moveX:(k.d||k.arrowright?1:0)-(k.q||k.arrowleft?1:0);
     const vIn=(k[' ']?1:0)-(k.shift?1:0);
     c.fwdIn=fwdIn;c.vIn=vIn;
     fl.fwdS+=(fwdIn-fl.fwdS)*Math.min(1,dt*6);fl.yawS+=(yawIn-fl.yawS)*Math.min(1,dt*5);fl.vS+=(vIn-fl.vS)*Math.min(1,dt*6);
@@ -1652,6 +1863,7 @@
   function computeSeat(){
     const rig=measureDriver(),dims=characterDimensions(),hipH=dims.hip!==undefined?dims.hip:1.45,sr0=state.steerRig;
     state.driverRig=rig;colCache=new Map();colRays=true;
+    if(state.bikeRider){placeRider();return;}   // moto : hanches sur la selle, position fixée par la fiche du châssis
     // Repère du conducteur : root ← conducteur = base (gauche, haut, avant) déduite du volant.
     const drv=state.drv;
     seatM.makeBasis(drv.left,drv.up,drv.fwd);seatMinv.copy(seatM).invert();
@@ -1735,8 +1947,9 @@
     }
     pl.x=fig.position.x;pl.y=fig.position.y-dims.offset;pl.z=fig.position.z;pl.vy=0;vel.x=vel.z=0;
     // Jambes assises (le décalage est lu par le shader des jambes : on met aussi à jour ses uniformes, app.js les a déjà copiés)
-    if(typeof legs!=='undefined'&&legs.length>=2){legs[0].rotation.x=LEG_SIT;legs[1].rotation.x=LEG_SIT;}
-    const U=window.__brickLegAnimationUniforms;if(U){U.uAL.value=LEG_SIT;U.uAR.value=LEG_SIT;}
+    const legAngle=state.bikeRider?-state.bikeRider.legs*Math.PI/180:LEG_SIT;   // moto : jambes pliées vers l'avant, dans le carénage
+    if(typeof legs!=='undefined'&&legs.length>=2){legs[0].rotation.x=legAngle;legs[1].rotation.x=legAngle;}
+    const U=window.__brickLegAnimationUniforms;if(U){U.uAL.value=legAngle;U.uAR.value=legAngle;}
     if(typeof upperBody!=='undefined'){upperBody.rotation.set(0,0,0);upperBody.position.set(0,.25,0);}
     fig.updateMatrixWorld(true);
     const sr=state.steerRig,rig=state.driverRig;
@@ -1754,6 +1967,7 @@
         down.addScaledVector(sr.axis,-down.dot(sr.axis));
         if(down.lengthSq()<1e-5)down.copy(state.drv.up).negate();
         else down.normalize();
+        if(sr.bar)return root.localToWorld(g.applyAxisAngle(sr.axis,sr.fixed?0:state.steerVisual*BIKE.barTurn).add(sr.center));
         g.applyAxisAngle(sr.axis,state.steerVisual);
         down.applyAxisAngle(sr.axis,state.steerVisual);
       }
@@ -1785,7 +1999,7 @@
       if(gap(0)>reach){
         const dir=gap(.25)<gap(-.25)?1:-1;   // sens du buste qui rapproche les épaules du volant (indépendant de l'orientation du repère)
         let best=0,bestGap=gap(0);
-        for(let phi=.02;phi<=MAX_DRIVER_LEAN+1e-6;phi+=.02){
+        for(let phi=.02;phi<=(state.bike?BIKE.driverLean:MAX_DRIVER_LEAN)+1e-6;phi+=.02){
           const g=gap(dir*phi);
           if(g<bestGap){bestGap=g;best=phi;}
           if(g<=reach){best=phi;break;}
@@ -1878,5 +2092,35 @@
     return {body:state.body,root:state.root,hitBox:state.hitBox,forward:state.fwdLocal,objects:state.objects};
   }
   window.VehicleBody=getBody;   // accès direct : d'autres scripts recopient VehicleSystem et perdraient cette fonction
-  window.VehicleSystem=Object.freeze({getBody,toggle,enter,exit:()=>exit(true),isFlying:()=>state.driving&&state.ship,canEnter,update,applyDriverPose,getHazards,cameraLead,isDriving:()=>state.driving,getSpec:()=>state.spec});
+  // Pose d'assise partagée : même convention de pivot des hanches et même hauteur que le conducteur joueur.
+  // Utilisée aussi par les conducteurs du trafic afin d'éviter une seconde convention de placement.
+  function seatFigure(parent,figure,hipLocal){
+    if(!parent||!figure||!figure.root||!hipLocal)return false;
+    const dims=characterDimensions(),hipH=Number.isFinite(figure.hipHeight)?figure.hipHeight:(dims.hip!==undefined?dims.hip:1.45);
+    figure.root.position.set(hipLocal.x,hipLocal.y-hipH,hipLocal.z);
+    figure.root.rotation.set(0,0,0);
+    figure.root.scale.set(1,1,1);
+    if(figure.uAL)figure.uAL.value=LEG_SIT;
+    if(figure.uAR)figure.uAR.value=LEG_SIT;
+    if(typeof figure.root.updateMatrix==='function')figure.root.updateMatrix();
+    return true;
+  }
+  function placeRider(){
+    const r=state.bikeRider;
+    state.seatHip=ldu(r.hip).applyMatrix4(r.frameRot);
+  }
+  // Réglage à l'œil, moto en route : legs = angle des jambes en degrés (0 = droites, 90 = à l'horizontale),
+  // height = hauteur des hanches en LDU (plus grand = plus haut), back = recul des hanches en LDU (plus grand = plus en arrière).
+  function rider(change={}){
+    const r=state.bikeRider;
+    if(!r)return 'Montez d’abord sur la moto (E).';
+    if(Number.isFinite(change.legs))r.legs=change.legs;
+    if(Number.isFinite(change.height))r.hip[1]=-change.height;
+    if(Number.isFinite(change.back))r.hip[2]=change.back;
+    riderTuning[r.kind]={legs:r.legs,hip:r.hip.slice()};
+    placeRider();state.driverLean=null;
+    return `${r.kind==='fiche'?'bike:{hip:['+r.hip.join(',')+'],legs:'+r.legs+'}  ':'moto sans fiche  '}(réglage actuel : legs ${r.legs}, height ${-r.hip[1]}, back ${r.hip[2]})`;
+  }
+
+  window.VehicleSystem=Object.freeze({rider,getBody,toggle,enter,exit:()=>exit(true),isFlying:()=>state.driving&&state.ship,canEnter,update,applyDriverPose,seatFigure,getHazards,cameraLead,isDriving:()=>state.driving,getSpec:()=>state.spec});
 })();

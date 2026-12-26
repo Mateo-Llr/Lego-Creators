@@ -62,7 +62,7 @@
     d.innerHTML=`<canvas></canvas><aside>
 <input class="name" maxlength="64" aria-label="Nom du modèle">
 <p>La flèche jaune indique l’avant. Tourne le modèle pour l’aligner dessus.</p>
-<fieldset><legend>Modèle entier</legend><div class="r"><button data-a="level">Mettre à plat</button></div>${row('g','Rotation (X Y Z)',1)}<div class="r">${quick}</div></fieldset>
+<fieldset><legend>Modèle entier</legend><div class="r"><button data-a="level">Mettre à plat</button><button data-a="mirror">Inverser en miroir</button></div>${row('g','Rotation (X Y Z)',1)}<div class="r">${quick}</div></fieldset>
 <fieldset><legend>Pièces choisies : <span class="n">0</span></legend>
 <p>Clic : choisir. Maj + clic : ajouter.</p>
 <div class="r"><button data-a="same">Toutes les identiques</button><button data-a="none">Aucune</button></div>
@@ -187,6 +187,20 @@ ${row('r','Rotation',1)}${row('t','Position',.1)}
         msg(r.tilt?'Modèle redressé de '+r.tilt.toFixed(1)+'°.':'Le modèle est déjà à plat.');
       }
       if(a==='cancel')return close();
+      if(a==='mirror'){
+        // on inverse ce qui est affiché (retouches comprises) ; « Réinitialiser » revient en arrière
+        const save=q('[data-a=save]'),current=items.map(it=>({...it.spec,color:it.color,matrix:it.o.matrix.toArray()}));
+        b.disabled=save.disabled=true;msg('Inversion…');
+        try{
+          const {specs,doubtful}=await BrickBuilder.mirrorSpecs(current);
+          if(closed)return;
+          await load(specs);
+          msg('Modèle inversé (gauche ↔ droite).'+(doubtful?' '+doubtful+' pièce(s) sans jumelle exacte : à vérifier.':''));
+          save.disabled=false;
+        }catch(err){msg('Miroir impossible : '+err.message);save.disabled=false;}
+        b.disabled=false;
+        return;
+      }
       if(a==='none')sel.clear();
       if(a==='same'){const ids=new Set([...sel].map(it=>it.spec.id));items.forEach(it=>ids.has(it.spec.id)&&sel.add(it));}
       if(a==='reset')return load(source).catch(err=>msg(err.message));

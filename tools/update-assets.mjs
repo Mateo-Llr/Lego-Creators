@@ -332,7 +332,7 @@ async function indexAssets(dir = ASSETS) {
 // Résout une référence : fichier local déjà présent (assets/ldraw/ puis pièces à plat). Jamais de réseau ici.
 async function resolveLocal(ref, library) {
   for (const c of candidates(ref, library)) { const full = path.join(LDRAW, c); if (await exists(full)) return full; }
-  for (const dir of ['tiles', 'heads', 'custom_heads', 'body', 'legs', 'hairs', 'helmet', 'neck']) { const full = path.join(ASSETS, dir, ref.toLowerCase()); if (await exists(full)) return full; }
+  for (const dir of ['animals', 'tiles', 'heads', 'custom_heads', 'body', 'legs', 'hairs', 'helmet', 'neck']) { const full = path.join(ASSETS, dir, ref.toLowerCase()); if (await exists(full)) return full; }
   return null;
 }
 
@@ -375,6 +375,7 @@ async function cmdFetch({ characters = false, world = true, extra = positional, 
   if (world && !flag('--characters')) {
     if (!extraIds.length) {
       WORLD_PARTS.forEach(id => addTask(id, 'tiles', 'monde'));
+      ['95342p01', '87621p01', '64779p01c01', '64835p02c01', '4494c01', '4492p02'].forEach(id => addTask(id + '.dat', 'animals', 'animaux'));
       (await loadBuildCatalog()).parts.forEach(p => addTask(p.file, 'tiles', 'catalogue de construction'));
     }
     for (const id of extraIds) {
@@ -1261,7 +1262,7 @@ async function cmdTest() {
   r = await hold(hbar(-15, 30));
   ok(r.bars.length === 1 && near(r.bars[0].length, 30) && r.bars[0].center.join() === '0,0,0' && r.bars[0].axis.join() === '1,0,0' && r.bars[0].radius === 4,
     'barre Ø8 (4-4cyli rayon 4) : 1 barre de 30 LDU, centre à l\u2019origine, axe X');
-  const barConns = r.connectors.filter(c => c.type === 'bar');
+  const barConns = r.connectors.filter(c => c.type === 'bar' && c.mid);
   ok(barConns.length === 2 && barConns.every(c => c.role === 'output' && c.holdable && c.bar === 0 && c.position.join() === '0,0,0') && barConns.map(c => c.axis.join()).sort().join('|') === '-1,0,0|1,0,0',
     'barre : 2 connecteurs « bar » (un par sens, au centre), même format que la détection par maillage');
   r = await LDrawScan.scan(hbar(-15, 30), async () => null);
@@ -1289,7 +1290,7 @@ async function cmdTest() {
     { type: 'bar', role: 'output', position: [0, 0, 0], axis: [-1, 0, 0], radius: 4, depth: 3, confidence: 1 },
     { type: 'bar', role: 'output', position: [0, 40, 0], axis: [0, 1, 0], radius: 4, depth: 3, confidence: 1 }] };
   LDrawScan.merge(holdMesh, { connectors: (await hold(hbar(-15, 30))).connectors.filter(c => c.type === 'bar'), unknown: [], studCount: 0 });
-  ok(holdMesh.connectors.filter(c => c.type === 'bar' && c.fromSource).length === 2 && holdMesh.connectors.filter(c => c.type === 'bar').length === 3,
+  ok(holdMesh.connectors.filter(c => c.type === 'bar' && c.fromSource).length === 4 && holdMesh.connectors.filter(c => c.type === 'bar').length === 5,
     'fusion : les barres du .dat remplacent celles du maillage sur la même droite, les autres sont conservées');
 
   // B. Pièces réelles (assets/ local, ou --online).
